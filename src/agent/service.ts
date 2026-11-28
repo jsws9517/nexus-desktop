@@ -4562,7 +4562,7 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     return { msgs: msgs.length, compressed, summary, cleared };
   }
 
-  async listSessions(options?: { limit?: number; offset?: number; excludeMock?: boolean; excludeEmpty?: boolean; search?: string }): Promise<{ items: Session[]; total: number }> {
+  async listSessions(options?: { limit?: number; offset?: number; excludeMock?: boolean; excludeEmpty?: boolean; search?: string; includeAcp?: boolean }): Promise<{ items: Session[]; total: number }> {
     // Read-only: when the Agent is not yet built (fresh install, or the global
     // worker's earlyInit is still racing / timed out), there is simply nothing
     // to list yet. Return an empty page instead of throwing — the main process
@@ -4575,12 +4575,12 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     const offset = options?.offset ?? 0;
     const q = options?.search?.trim().toLowerCase();
     if (!options?.excludeMock && !options?.excludeEmpty && !q) {
-      return this.agent.session.list({ limit, offset });
+      return this.agent.session.list({ limit, offset, includeAcp: options?.includeAcp });
     }
     // Desktop-side filtering (the core SQL is untouched): fetch the full
     // candidate set, apply the filters, then slice + recount so pagination and
     // the page numbers stay exact for the filtered list.
-    const all = this.agent.session.list({}).items ?? [];
+    const all = this.agent.session.list({ includeAcp: options?.includeAcp }).items ?? [];
     let items = all;
     if (options?.excludeMock) {
       // Inner-test/beta sessions use mock models (model id contains "mock").

@@ -169,8 +169,9 @@ export const WORKER_METHODS = {
       excludeMock: S.bool(),
       excludeEmpty: S.bool(),
       search: S.str(200),
+      includeAcp: S.bool(),
     },
-    optional: ['limit', 'offset', 'excludeMock', 'excludeEmpty', 'search'],
+    optional: ['limit', 'offset', 'excludeMock', 'excludeEmpty', 'search', 'includeAcp'],
   },
   getMessages: {
     fields: { sessionId: S.str(), last: S.num(), limit: S.num(), offset: S.num() },

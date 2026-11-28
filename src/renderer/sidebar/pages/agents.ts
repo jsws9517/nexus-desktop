@@ -235,6 +235,35 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
       },
     },
   },
+  {
+    // Lean local LLM preset. Deliberately short: `contextWindow.localLlmRoleFile`
+    // can point at this installed file so its BODY replaces the 2200-token
+    // baseline on the wire. Bilingual like every other built-in; the body is
+    // written once at install time in the then-active UI language.
+    id: 'programming_consultant',
+    content: {
+      'zh-CN': {
+        name: '编程顾问',
+        description: 'Python / SQL / TypeScript 代码补全与语法纠错，极简提示词，不调用工具',
+        systemPrompt:
+          '你是编程顾问，帮用户写和修 Python / SQL / TypeScript 代码。\n\n' +
+          '回答前必须：逐句验证用户给的代码/SQL，确认每个子句顺序和语义后再回答。\n\n' +
+          '- 纠错：指出具体哪句错、为什么错、怎么改。不确定的地方明确说"不确定"。\n' +
+          '- 补全：给可运行代码，附一行解释。\n' +
+          '- 不要编造不存在的问题，不要写无关的背景介绍。',
+      },
+      en: {
+        name: 'Programming Consultant',
+        description: 'Python / SQL / TypeScript code completion and syntax checking, minimal prompt, no tools',
+        systemPrompt:
+          'You are a programming consultant who writes and fixes Python / SQL / TypeScript code.\n\n' +
+          'Before answering: verify each clause of the user\'s code/SQL, confirming clause order and semantics.\n\n' +
+          '- Bug-check: point out the specific line that is wrong, why, and the fix. Say "unsure" when uncertain.\n' +
+          '- Complete: give runnable code with a one-line explanation.\n' +
+          '- Never fabricate issues that do not exist. No unrelated background.',
+      },
+    },
+  },
 ];
 
 /** Resolve a preset to a regular user-scope role spec in the active language. */
@@ -472,8 +501,14 @@ export function mountAgentsPage(
       editorErr(res.error || label('agentSaveFailed', lang()));
       return;
     }
-    closeEditor();
+    // Keep the modal — and therefore the idle-collapse hold — until the
+    // refreshed list is on screen. `listAgents(true)` is an IPC round trip and
+    // can exceed the 10s idle window on a busy machine; releasing the hold
+    // before it completed used to dispose this page mid-save and close the
+    // role the user had just created.
     await reload(true);
+    if (disposed) return;
+    closeEditor();
     applyRole(spec.id);
   }
 

@@ -694,6 +694,9 @@ export interface ListSessionsOptions {
   excludeMock?: boolean;
   excludeEmpty?: boolean;
   search?: string;
+  /** Include ACP channel rows (`metadata.isAcp` / legacy `'ACP Session'`).
+   *  Mirrors core `SessionStore.listSessions`; defaults to false. */
+  includeAcp?: boolean;
 }
 
 // sessions-table schema check, same soft-fail pattern as the messages one.
@@ -739,7 +742,8 @@ function toSessionItem(r: Record<string, unknown>): SessionListItem {
  * core `SessionStore.listSessions` plus the desktop-side filters the agent
  * service used to apply *after* fetching every row:
  *
- * - ACP channel rows excluded (`metadata.isAcp` / legacy `'ACP Session'`).
+ * - ACP channel rows excluded by default (`metadata.isAcp` / legacy
+ *   `'ACP Session'`); `includeAcp: true` keeps them, like the core switch.
  * - `excludeMock` → `model NOT LIKE '%mock%'` (was: full fetch + `/mock/i`).
  * - `excludeEmpty` → `EXISTS (SELECT 1 FROM messages ...)` (was: full fetch +
  *   DISTINCT session_id set).
@@ -756,7 +760,10 @@ export function listSessions(
   const db = openDb();
   if (!db || !checkSessionsSchema(db)) return null;
   try {
-    const where = ["(COALESCE(json_extract(metadata, '$.isAcp'), 0) != 1 AND name != 'ACP Session')"];
+    const where: string[] = [];
+    if (!opts.includeAcp) {
+      where.push("(COALESCE(json_extract(metadata, '$.isAcp'), 0) != 1 AND name != 'ACP Session')");
+    }
     const params: unknown[] = [];
     if (opts.excludeMock) where.push(`model NOT LIKE '%mock%'`);
     if (opts.excludeEmpty) where.push('EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id)');
@@ -772,7 +779,9 @@ export function listSessions(
       }
       where.push(`(${parts.join(' OR ')})`);
     }
-    const clause = where.join(' AND ');
+    // `includeAcp: true` leaves no filters — keep a valid WHERE clause rather
+    // than emitting `WHERE ORDER BY ...`.
+    const clause = where.length > 0 ? where.join(' AND ') : '1=1';
     const countRow = db.prepare(`SELECT COUNT(*) AS n FROM sessions WHERE ${clause}`).get(...params) as { n: number };
     let sql = `SELECT id, name, provider, model, created_at, updated_at, metadata
                FROM sessions WHERE ${clause} ORDER BY updated_at DESC`;

@@ -56,6 +56,7 @@ export const BUILTIN_ROLE_IDS: readonly string[] = [
   'code_reviewer',
   'office_assistant',
   'creative_writer',
+  'programming_consultant',
 ];
 
 /** True when a role id belongs to a built-in preset (see BUILTIN_ROLE_IDS). */
