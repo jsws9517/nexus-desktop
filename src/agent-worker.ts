@@ -25,7 +25,7 @@ type WorkerRequest =
   | { id: number; method: 'abort' }
   | { id: number; method: 'startSession'; params?: { name?: string; sessionId?: string; metadata?: Record<string, unknown>; prevSessionId?: string } }
   | { id: number; method: 'prepareParentMemory' }
-  | { id: number; method: 'listSessions'; params?: { limit?: number; offset?: number; excludeMock?: boolean; excludeEmpty?: boolean } }
+  | { id: number; method: 'listSessions'; params?: { limit?: number; offset?: number; excludeMock?: boolean; excludeEmpty?: boolean; includeAcp?: boolean } }
   | { id: number; method: 'getMessages'; params: { sessionId: string; last?: number; limit?: number; offset?: number } }
   | { id: number; method: 'getSlashLog'; params: { sessionId: string } }
   | { id: number; method: 'getSlashLogPath'; params: { sessionId: string } }

@@ -288,6 +288,18 @@ test('listSessions drops ACP rows by default and orders newest-first', () => {
   assert.equal(real.model, 'claude-3');
 });
 
+test('listSessions keeps ACP rows when includeAcp is set', () => {
+  const res = listSessions({ limit: 1000, includeAcp: true });
+  assert.ok(res, 'returns a result (not null) on a readable DB');
+  const ids = res.items.map((s) => s.id);
+  assert.ok(ids.includes('ls-acp-meta'), 'metadata.isAcp rows kept');
+  assert.ok(ids.includes('ls-acp-legacy'), "legacy 'ACP Session' name rows kept");
+  assert.equal(res.total, ids.length, 'total counts the ACP rows too');
+  const hidden = listSessions({ limit: 1000, includeAcp: false }).items.map((s) => s.id);
+  assert.ok(!hidden.includes('ls-acp-meta'));
+  assert.ok(!hidden.includes('ls-acp-legacy'));
+});
+
 test('listSessions pushes excludeMock / excludeEmpty into SQL', () => {
   const noMock = listSessions({ limit: 1000, excludeMock: true }).items.map((s) => s.id);
   assert.ok(!noMock.includes('ls-mock'), 'mock model rows dropped');

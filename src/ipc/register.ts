@@ -187,6 +187,22 @@ export interface IpcContext extends DesktopStateAccess {
 }
 
 /**
+ * The core's `includeAcpSessions` switch lives in ~/.nexus/config.json and can
+ * be flipped from the config web UI. Read it in the main process on every list
+ * call — like `getLanguage` — so the sidebar picks the change up without a
+ * worker reload or an app restart. An explicit IPC param always wins.
+ */
+async function readIncludeAcpSessions(): Promise<boolean> {
+  try {
+    const raw = await readFile(join(homedir(), '.nexus', 'config.json'), 'utf-8');
+    const cfg = JSON.parse(raw) as { includeAcpSessions?: unknown };
+    return cfg.includeAcpSessions === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Coerce `nexus:listSessions` params for the direct DB read. Runs the same
  * spec the worker would (`validateWorkerParams`) so an invalid payload produces
  * the identical error message, then clamps the numeric pagination fields so a
@@ -198,6 +214,7 @@ function normalizeListSessionsParams(params?: Record<string, unknown>): {
   excludeMock?: boolean;
   excludeEmpty?: boolean;
   search?: string;
+  includeAcp?: boolean;
 } {
   const err = validateWorkerParams('listSessions', params);
   if (err) throw new Error(`invalid request: ${err}`);
@@ -207,12 +224,14 @@ function normalizeListSessionsParams(params?: Record<string, unknown>): {
   const limit = isFiniteNumber(rawLimit) ? Math.max(0, Math.min(100000, Math.floor(rawLimit))) : undefined;
   const offset = isFiniteNumber(rawOffset) ? Math.max(0, Math.min(100000000, Math.floor(rawOffset))) : undefined;
   const search = isString(rawSearch) && rawSearch ? rawSearch.slice(0, 200) : undefined;
+  const includeAcp = typeof params?.includeAcp === 'boolean' ? params.includeAcp : undefined;
   return {
     limit,
     offset,
     excludeMock: params?.excludeMock === true,
     excludeEmpty: params?.excludeEmpty === true,
     search,
+    includeAcp,
   };
 }
 
@@ -404,9 +423,11 @@ export function registerIpc(ctx: IpcContext): void {
   // The rows come from the same SQL the core runs (ACP filter, ordering,
   // pagination, mock/empty/search filters pushed down); when the DB cannot be
   // read (fresh install before the first session, schema drift) we fall back to
-  // the worker path below.
+  // the worker path below. The ACP filter follows the shared core config switch
+  // (`includeAcpSessions`) so the desktop sidebar matches `agent session list`.
   ipcMain.handle(CHANNELS.listSessions, async (_e, params?: Record<string, unknown>) => {
     const opts = normalizeListSessionsParams(params);
+    if (opts.includeAcp === undefined) opts.includeAcp = await readIncludeAcpSessions();
     try {
       const { listSessions } = await import('../session-db.js');
       const direct = listSessions(opts);
@@ -415,7 +436,7 @@ export function registerIpc(ctx: IpcContext): void {
     } catch (err) {
       log(`listSessions: direct DB read failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-    return call('listSessions')(_e, params);
+    return call('listSessions')(_e, { ...(params ?? {}), includeAcp: opts.includeAcp });
   });
   // P0: history restore used to queue behind the global worker's single event
   // loop (and its earlyInit gate), so opening a tab while other tabs were busy

@@ -143,7 +143,7 @@ test('BUILTIN_ROLE_IDS matches the shipped preset ids; isBuiltinRole guards type
   // The main-side protection set must stay in lockstep with the UI preset list.
   assert.deepEqual(
     [...BUILTIN_ROLE_IDS].sort(),
-    ['code_reviewer', 'creative_writer', 'office_assistant', 'project_developer'],
+    ['code_reviewer', 'creative_writer', 'office_assistant', 'programming_consultant', 'project_developer'],
   );
   for (const id of BUILTIN_ROLE_IDS) assert.equal(isBuiltinRole(id), true);
   assert.equal(isBuiltinRole('reviewer'), false);

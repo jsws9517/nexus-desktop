@@ -352,7 +352,7 @@ declare global {
       sideChat(messages: Array<{ role: string; content: string }>): Promise<{ reply: string }>;
       abort(opts?: { sessionId?: string }): Promise<unknown>;
       startSession(name?: string, sessionId?: string, metadata?: Record<string, unknown>): Promise<string>;
-      listSessions(options?: { limit?: number; offset?: number; excludeMock?: boolean; excludeEmpty?: boolean; search?: string }): Promise<{ items: SessionInfo[]; total: number }>;
+      listSessions(options?: { limit?: number; offset?: number; excludeMock?: boolean; excludeEmpty?: boolean; search?: string; includeAcp?: boolean }): Promise<{ items: SessionInfo[]; total: number }>;
       getMessages(
         sessionId: string,
         options?: { last?: number; limit?: number; offset?: number },
@@ -800,8 +800,14 @@ const SIDEBAR_AUTO_HIDE_DEFAULT_MS = 10_000;
 let SIDEBAR_AUTO_HIDE_MS = SIDEBAR_AUTO_HIDE_DEFAULT_MS;
 let sidebarAutoHideTimer: number | null = null;
 /** A page-owned modal (e.g. the role editor) suspends idle collapse so the
- *  workbench cannot fold — and dispose the page — mid-edit. */
-let sidebarAutoHidePaused = false;
+ *  workbench cannot fold — and dispose the page — mid-edit. Refcounted: a
+ *  nested `closeEditor()` inside `openEditor()` must not release a hold that
+ *  the *new* modal is about to take, and two modals must not clobber each
+ *  other. */
+let sidebarAutoHideHolds = 0;
+function sidebarAutoHidePaused(): boolean {
+  return sidebarAutoHideHolds > 0;
+}
 /** Live handle of the mounted right-panel file browser (set at startup). */
 let fileBrowserHandle: FileBrowserHandle | null = null;
 
@@ -816,7 +822,7 @@ function applyPanelIdleMs(ms: number): void {
 
 /** Collapse the open workbench back to its entry (dispose + hide the page). */
 function hideSidebarPage(): void {
-  sidebarAutoHidePaused = false;
+  sidebarAutoHideHolds = 0;
   cancelSidebarAutoHide();
   setWorkbenchOpen(false);
   if (activeSidebarTabId === null) return;
@@ -831,19 +837,33 @@ function hideSidebarPage(): void {
  *  holding a modal suspends this entirely — no idle folding while editing. */
 function armSidebarAutoHide(): void {
   cancelSidebarAutoHide();
-  if (sidebarAutoHidePaused || activeSidebarTabId === null) return;
+  if (sidebarAutoHidePaused() || activeSidebarTabId === null) return;
+  // Belt and braces: a modal lives on <body>, outside the sidebar's activity
+  // listeners, so an unrelated re-arm (idle-delay change, pointer event on the
+  // tab strip) must never fold the panel — and dispose the page — while one is
+  // open. This also covers older/optional page contexts that do not wire the
+  // setAutoHidePaused hook at all.
+  if (document.body?.querySelector('.overlay[aria-modal="true"]')) return;
   sidebarAutoHideTimer = window.setTimeout(() => {
     sidebarAutoHideTimer = null;
-    if (activeSidebarTabId !== null) hideSidebarPage();
+    if (activeSidebarTabId === null) return;
+    if (sidebarAutoHidePaused() || document.body?.querySelector('.overlay[aria-modal="true"]')) {
+      armSidebarAutoHide();
+      return;
+    }
+    hideSidebarPage();
   }, SIDEBAR_AUTO_HIDE_MS);
 }
 
-/** Called by pages with a modal dialog: cancel the countdown on pause and
- *  restart it only on the true pause -> resume transition. */
+/** Called by pages with a modal dialog: cancel the countdown on the first hold
+ *  and restart it only when the last hold is released. Refcounted so a nested
+ *  `closeEditor()` inside `openEditor()` cannot drop the incoming modal's
+ *  protection. */
 function setSidebarAutoHidePaused(paused: boolean): void {
-  const wasPaused = sidebarAutoHidePaused;
-  sidebarAutoHidePaused = paused;
-  if (paused) cancelSidebarAutoHide();
+  const wasPaused = sidebarAutoHidePaused();
+  sidebarAutoHideHolds = Math.max(0, sidebarAutoHideHolds + (paused ? 1 : -1));
+  const isPaused = sidebarAutoHidePaused();
+  if (isPaused) cancelSidebarAutoHide();
   else if (wasPaused && activeSidebarTabId !== null) armSidebarAutoHide();
 }
 
@@ -3568,6 +3588,8 @@ async function refreshSessions(activeId?: string): Promise<void> {
   }
   const seq = ++refreshSessionsSeq;
 
+  // `includeAcp` is filled in by the main process from the shared
+  // `includeAcpSessions` config switch, so the sidebar follows the core flag.
   const opts = { excludeMock: true, search: searchQuery || undefined };
   // Pinned lookup + both page reads run concurrently: listSessions is served
   // straight from the DB by the main process, so these are three independent
@@ -9357,6 +9379,9 @@ document.getElementById('language-select')?.addEventListener('change', (e) => {
 window.nexusDesktop.onConfigWindowClosed(async () => {
   await window.nexusDesktop.reloadConfig();
   await refreshIntentToggles();
+  // The config web UI owns `includeAcpSessions`; the main-process list read
+  // picks the new value up on its next call, so repaint the sidebar here.
+  void refreshSessions(currentSessionId).catch(() => {});
   await loadLanguage();
   syncLanguageSelect();
   // Re-paint any open sidebar panels (Sub-Agents / Side Chat) when the config

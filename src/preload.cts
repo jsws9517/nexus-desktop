@@ -22,7 +22,7 @@ const api = {
   abort: (opts?: { sessionId?: string }) => ipcRenderer.invoke('nexus:abort', opts ?? {}),
   startSession: (name?: string, sessionId?: string, metadata?: Record<string, unknown>) =>
     ipcRenderer.invoke('nexus:startSession', { name, sessionId, metadata }),
-  listSessions: (options?: { limit?: number; offset?: number; excludeMock?: boolean; excludeEmpty?: boolean }) =>
+  listSessions: (options?: { limit?: number; offset?: number; excludeMock?: boolean; excludeEmpty?: boolean; includeAcp?: boolean }) =>
     ipcRenderer.invoke('nexus:listSessions', options),
   getMessages: (sessionId: string, options?: { last?: number; limit?: number; offset?: number }) =>
     ipcRenderer.invoke('nexus:getMessages', { sessionId, ...(options ?? {}) }),

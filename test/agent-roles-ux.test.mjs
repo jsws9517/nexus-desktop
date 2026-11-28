@@ -118,7 +118,7 @@ test('page helpers parse tools, validate ids and normalize form specs', () => {
 test('built-in presets are bilingual, id-safe and resolve to regular role specs', () => {
   assert.deepEqual(
     AGENT_PRESETS.map((p) => p.id),
-    ['project_developer', 'code_reviewer', 'office_assistant', 'creative_writer'],
+    ['project_developer', 'code_reviewer', 'office_assistant', 'creative_writer', 'programming_consultant'],
   );
   for (const preset of AGENT_PRESETS) {
     assert.equal(validRoleId(preset.id), true, `invalid preset id ${preset.id}`);
@@ -129,9 +129,8 @@ test('built-in presets are bilingual, id-safe and resolve to regular role specs'
     assert.equal(en.id, preset.id);
     assert.equal(zh.id, preset.id);
     assert.notEqual(en.name, zh.name);
-    assert.match(en.systemPrompt, /advisory/);
-    assert.match(zh.systemPrompt, /建议/);
     assert.deepEqual(en.tools, []);
+    assert.deepEqual(zh.tools, []);
     // Every UI preset is also in the main-side protection set.
     assert.equal(isBuiltinPresetId(preset.id), true);
     assert.ok(BUILTIN_ROLE_IDS.includes(preset.id), `missing main-side protection for ${preset.id}`);
@@ -238,7 +237,7 @@ test('Agents page shows template + role list, and applies/clears roles', async (
 
   assert.equal(listCalls, 1);
   assert.match(container.innerHTML, /name: My Assistant/); // template visible
-  assert.equal(container.querySelectorAll('.agent-row').length, 6);
+  assert.equal(container.querySelectorAll('.agent-row').length, 7);
   assert.match(container.querySelector('.agent-current').textContent, /Code Reviewer/);
 
   // Apply the second (currently inactive) role.
@@ -612,6 +611,7 @@ test('built-in roles are auto-installed on first load and appear as rows in the 
     { ...TWO_ROLES[0], id: 'code_reviewer', name: '代码审查' },
     { ...TWO_ROLES[0], id: 'office_assistant', name: '办公助理' },
     { ...TWO_ROLES[0], id: 'creative_writer', name: '创作达人' },
+    { ...TWO_ROLES[0], id: 'programming_consultant', name: '编程顾问' },
   ];
   const dispose = mountAgentsPage(container, ctx, {
     listAgents: async () => ({
@@ -623,11 +623,11 @@ test('built-in roles are auto-installed on first load and appear as rows in the 
     getActiveRole: () => '',
   });
   await tick();
-  // Initial reload auto-installed all four missing built-in files.
-  assert.equal(saved.length, 4, 'auto-install wrote all missing built-ins');
+  // Initial reload auto-installed all five missing built-in files.
+  assert.equal(saved.length, 5, 'auto-install wrote all missing built-ins');
   const ids = saved.map((s) => s.id).sort();
-  assert.deepEqual(ids, ['code_reviewer', 'creative_writer', 'office_assistant', 'project_developer']);
-  // All four built-in rows are now visible in the "existing roles" list.
+  assert.deepEqual(ids, ['code_reviewer', 'creative_writer', 'office_assistant', 'programming_consultant', 'project_developer']);
+  // All five built-in rows are now visible in the "existing roles" list.
   for (const b of allBuiltins) {
     const row = [...container.querySelectorAll('.agent-row')].find((r) => r.dataset.id === b.id);
     assert.ok(row, `built-in row ${b.id} rendered`);
@@ -640,7 +640,7 @@ test('built-in roles are auto-installed on first load and appear as rows in the 
   reviewerRow.querySelector('[data-act="apply"]').click();
   await tick();
   assert.equal(applied.at(-1), 'code_reviewer');
-  assert.equal(saved.length, 4, 'apply does not re-write the file');
+  assert.equal(saved.length, 5, 'apply does not re-write the file');
 
   dispose();
   container.remove();
@@ -657,11 +657,34 @@ test('index.html exposes one workbench entry, not a crowded tab strip / role dro
 
 test('workbench idle collapse is suspended while a page-owned dialog is open', () => {
   const renderer = readFileSync(join(__dirname, '..', 'src', 'renderer', 'renderer.ts'), 'utf-8');
-  assert.match(renderer, /let sidebarAutoHidePaused = false;/);
-  assert.match(renderer, /if \(sidebarAutoHidePaused \|\| activeSidebarTabId === null\) return;/);
+  assert.match(renderer, /let sidebarAutoHideHolds = 0;/);
+  assert.match(renderer, /function sidebarAutoHidePaused\(\): boolean \{/);
+  assert.match(renderer, /if \(sidebarAutoHidePaused\(\) \|\| activeSidebarTabId === null\) return;/);
+  // Re-arming from any stray activity listener cannot fold a page with a modal.
+  assert.match(renderer, /document\.body\?\.querySelector\('\.overlay\[aria-modal="true"\]'\)/);
   assert.match(renderer, /function setSidebarAutoHidePaused\(paused: boolean\): void \{/);
   assert.match(renderer, /setAutoHidePaused: setSidebarAutoHidePaused,/);
-  assert.match(renderer, /hideSidebarPage\(\): void \{\s*sidebarAutoHidePaused = false;/);
+  assert.match(renderer, /hideSidebarPage\(\): void \{\s*sidebarAutoHideHolds = 0;/);
+});
+
+test('programming consultant is a protected bilingual built-in role', () => {
+  assert.ok(BUILTIN_ROLE_IDS.includes('programming_consultant'));
+  assert.ok(isBuiltinPresetId('programming_consultant'));
+  const preset = AGENT_PRESETS.find((p) => p.id === 'programming_consultant');
+  assert.ok(preset, 'preset is listed in the workbench');
+  const zh = presetSpec(preset, 'zh-CN');
+  const en = presetSpec(preset, 'en');
+  assert.equal(zh.name, '编程顾问');
+  assert.equal(en.name, 'Programming Consultant');
+  assert.match(zh.systemPrompt, /Python \/ SQL \/ TypeScript/);
+  assert.match(en.systemPrompt, /Python \/ SQL \/ TypeScript/);
+  assert.deepEqual(zh.tools, []);
+  assert.deepEqual(en.tools, []);
+  // Load-bearing for lean local LLM mode: the installed file body is used as
+  // the wire system prompt, so it must stay far below the full baseline
+  // (~2200 tokens for zh-CN). Cap at 800 chars zh / 1000 chars en.
+  assert.ok(zh.systemPrompt.length < 800, `zh prompt too long: ${zh.systemPrompt.length}`);
+  assert.ok(en.systemPrompt.length < 1000, `en prompt too long: ${en.systemPrompt.length}`);
 });
 
 test('workbench sections register in the requested display order', () => {
