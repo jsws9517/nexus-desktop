@@ -236,7 +236,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
     },
   },
   {
-    // Lean local LLM preset. Deliberately short: `contextWindow.localLlmRoleFile`
+    // Lean local LLM preset. Deliberately short: `localLlm.roleFile`
     // can point at this installed file so its BODY replaces the 2200-token
     // baseline on the wire. Bilingual like every other built-in; the body is
     // written once at install time in the then-active UI language.
