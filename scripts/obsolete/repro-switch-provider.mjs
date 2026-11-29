@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const workerPath = path.join(root, 'dist', 'agent-worker.js');
 const overlayCore =
   process.env.REPRO_NO_OVERLAY === '1'

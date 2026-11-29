@@ -9,7 +9,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const workerPath = join(__dirname, '..', 'dist', 'agent-worker.js');
+const workerPath = join(__dirname, '../..', 'dist', 'agent-worker.js');
 
 const child = spawn('node', [workerPath], { stdio: ['pipe', 'pipe', 'pipe'] });
 const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });

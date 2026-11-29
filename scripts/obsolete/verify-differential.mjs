@@ -30,7 +30,7 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 import {
   githubReleaseBase,
-} from '../dist/shared/update-sources.js';
+} from '../../dist/shared/update-sources.js';
 
 const OLD_VERSION = '0.3.0';
 const NEW_VERSION = '0.3.1';
