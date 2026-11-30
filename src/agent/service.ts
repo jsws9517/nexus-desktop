@@ -3260,6 +3260,28 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
 
     if (this.agent.isBusy()) throw new Error('Agent is busy');
 
+    // Close the first-turn race between the hub tool cache and the core's
+    // one-shot system-prompt assembly: the [Git Operations] policy block
+    // (nexus-coder, byte-static) is gated on git_commit/git_push being visible
+    // via agent.mcp.getAllTools() — which on the desktop is supplied by THIS
+    // worker's mcpToolCache, filled fire-and-forget after init(). If the
+    // first message lands before that, the gate misses and the block is
+    // silently lost for the whole session (the prompt is assembled once).
+    // A capped await here only when the cache is still empty AND the core
+    // prompt is not yet built: later turns and already-populated caches pay
+    // nothing, and a slow hub cannot stall the turn past 5s. The whole
+    // warmup is best-effort: a stub/missing context method (unit tests) or
+    // any failure must never break the turn.
+    try {
+      const ctx = this.agent.context as unknown as { hasRealSystemPrompt?: () => boolean };
+      if (this.mcpToolCache.length === 0 && typeof ctx?.hasRealSystemPrompt === 'function' && !ctx.hasRealSystemPrompt()) {
+        await Promise.race([
+          this.refreshMcpToolCache(),
+          new Promise((r) => setTimeout(r, 5000)),
+        ]);
+      }
+    } catch { /* cache warmup must never break the turn */ }
+
     // A fresh user send starts with a clean stop state: the flag only gates a
     // fan-out batch that is CURRENTLY executing, never the next turn.
     this.stopRequested = false;
