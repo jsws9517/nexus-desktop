@@ -8855,9 +8855,6 @@ async function openPreviewPath(path: string): Promise<boolean> {
   if (navEl && panelsEl) {
     rsideTabs = mountRsideTabs(navEl, panelsEl, {
       onActivate: (panel) => {
-        // CSS floor: the 侧边对话 panel forces a 380px minimum width while
-        // active (driven by the [data-active-panel] attribute selector).
-        rightSidebarEl.dataset.activePanel = panel;
         // The FileBrowser idle countdown runs only while the 文件 panel is
         // on screen (paused on switch, re-armed on return).
         fileBrowserHandle?.setIdleArmed(panel === 'files');
@@ -8877,7 +8874,7 @@ async function openPreviewPath(path: string): Promise<boolean> {
   }
 }
 
-// ── PR2 E1/E2: right-sidebar width drag (274~720px, 380px floor on 侧边对话) ──
+// ── PR2 E1/E2: right-sidebar width drag (274~720px, shared by every tab) ──
 // The width lives in the --rside-w CSS variable (shared by the responsive
 // media caps and the persistent preference); a drag on the inner edge updates
 // it live, `.dragging` suspends the width transition so the panel tracks the
@@ -8885,20 +8882,27 @@ async function openPreviewPath(path: string): Promise<boolean> {
 const RSIDE_W_KEY = 'nexus.right-sidebar.width';
 const RSIDE_W_MIN = 274;
 const RSIDE_W_MAX = 720;
-const RSIDE_W_SIDECHAT_MIN = 380;
 
 /** Responsive cap on --rside-w, mirroring the CSS media rules: ≤1239 → 300
  *  (floating overlay), ≤1440 → 250, otherwise the drag ceiling. The stored
  *  preference is clamped down to it while the window stays narrow and
  *  restored when it widens again. */
+function rsideWidthCap(): number {
+  return window.innerWidth <= 1239 ? 300 : window.innerWidth <= 1440 ? 250 : RSIDE_W_MAX;
+}
+
 function applyRsideWidth(): void {
   let stored = RSIDE_W_MIN;
   try {
     const s = parseInt(localStorage.getItem(RSIDE_W_KEY) ?? '', 10);
     if (Number.isFinite(s) && s > 0) stored = s;
   } catch { /* storage unavailable */ }
-  const cap = window.innerWidth <= 1239 ? 300 : window.innerWidth <= 1440 ? 250 : RSIDE_W_MAX;
-  rightSidebarEl.style.setProperty('--rside-w', `${Math.min(Math.max(stored, RSIDE_W_MIN), cap)}px`);
+  const cap = rsideWidthCap();
+  // The responsive caps (250/300px) can sit below RSIDE_W_MIN. Use the cap as
+  // the effective floor there: clamping up to 274 and back down to 250 made
+  // the panel visibly jump at the minimum width.
+  const floor = Math.min(RSIDE_W_MIN, cap);
+  rightSidebarEl.style.setProperty('--rside-w', `${Math.min(Math.max(stored, floor), cap)}px`);
 }
 applyRsideWidth();
 window.addEventListener('resize', applyRsideWidth);
@@ -8912,8 +8916,11 @@ window.addEventListener('resize', applyRsideWidth);
       const startW = rightSidebarEl.getBoundingClientRect().width;
       rightSidebarEl.classList.add('dragging');
       const onMove = (ev: PointerEvent) => {
-        const floor = (rsideTabs?.get() === 'sidechat') ? RSIDE_W_SIDECHAT_MIN : RSIDE_W_MIN;
-        const w = Math.min(RSIDE_W_MAX, Math.max(floor, startW + (startX - ev.clientX)));
+        // Clamp to the same responsive range applyRsideWidth() would settle on,
+        // so releasing the pointer never snaps the panel to a different width.
+        const cap = rsideWidthCap();
+        const floor = Math.min(RSIDE_W_MIN, cap);
+        const w = Math.min(cap, Math.max(floor, startW + (startX - ev.clientX)));
         rightSidebarEl.style.setProperty('--rside-w', `${Math.round(w)}px`);
       };
       const onUp = () => {
@@ -8922,7 +8929,10 @@ window.addEventListener('resize', applyRsideWidth);
         rightSidebarEl.classList.remove('dragging');
         try {
           const w = parseInt(rightSidebarEl.style.getPropertyValue('--rside-w'), 10);
-          if (Number.isFinite(w)) localStorage.setItem(RSIDE_W_KEY, String(w));
+          // Only persist a genuine user width. On the narrow breakpoints the
+          // cap can fall below RSIDE_W_MIN; persisting that value would erase
+          // the preference the user will want back on a wider window.
+          if (Number.isFinite(w) && w >= RSIDE_W_MIN) localStorage.setItem(RSIDE_W_KEY, String(w));
         } catch { /* storage unavailable */ }
         // The panel rect just moved — re-sync the main-side WebContentsViews.
         browserTabs?.syncBounds();

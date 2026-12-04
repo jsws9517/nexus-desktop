@@ -88,6 +88,18 @@ test('left sidebar uses a width variable with a drag handle like the right one',
   assert.match(css, /#sidebar\.collapsed \.sidebar-resize \{ display: none; \}/);
 });
 
+test('right sidebar uses one width for every tab (no per-panel width jump)', () => {
+  const css = read('static/styles.css');
+  const renderer = read('src/renderer/renderer.ts');
+  // A per-panel `--rside-min-w` floor made 侧边对话 open wider than the other
+  // three tabs and jump at the minimum width; width must be the single var.
+  assert.equal(css.includes('--rside-min-w'), false);
+  assert.match(css, /#right-sidebar \{[\s\S]*--rside-w: 274px;[\s\S]*width: var\(--rside-w\);/);
+  assert.equal(renderer.includes('RSIDE_W_SIDECHAT_MIN'), false);
+  // The responsive cap is also the effective floor, so clamping never jumps.
+  assert.match(renderer, /const floor = Math\.min\(RSIDE_W_MIN, cap\);/);
+});
+
 test('left sidebar drag clamps to the same 274~720px range as the right sidebar', () => {
   const renderer = read('src/renderer/renderer.ts');
   assert.match(renderer, /const LSIDE_W_KEY = 'nexus\.left-sidebar\.width'/);

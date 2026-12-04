@@ -2303,10 +2303,10 @@ label.field-label[for="model-select"]     { width: 58px; }
 /* ---- Right sidebar: PR2 tab system (信息 / 文件 / 浏览器 / 侧边对话) ---- */
 #right-sidebar {
   /* PR2 E1: width is a variable so the drag handle + responsive rules share
-     one source; the 浏览器/侧边对话 panels need a minimum working width. */
+     one source. Every tab uses the same width — a per-panel floor (the old
+     侧边对话-only 380px) made the sidebar jump whenever that tab opened. */
   --rside-w: 274px;
-  --rside-min-w: 0px;
-  width: max(var(--rside-w), var(--rside-min-w));
+  width: var(--rside-w);
   background: var(--bg-sidebar);
   border-left: 1px solid var(--border);
   display: flex;
@@ -2340,9 +2340,6 @@ label.field-label[for="model-select"]     { width: 58px; }
   transition: background 0.15s;
 }
 .rsidebar-resize:hover { background: color-mix(in srgb, var(--accent) 35%, transparent); }
-/* PR2: the 侧边对话 panel needs more room — the host enforces a 380px floor
-   on the variable while that panel is active. */
-#right-sidebar[data-active-panel="sidechat"] { --rside-min-w: 380px; }
 .rsidebar-toggle {
   position: absolute;
   top: 50%;
