@@ -1,7 +1,7 @@
-# Harness 加固方案 v2 — 6 项缺陷修复（按优先级排期 + coder/desktop 分工）
+# Harness 缺陷修复方案（按优先级排期 + coder/desktop 分工）
 
 > 本文件是 6 项会话体验缺陷的**实现方案 + 排期 + 分工**，基于 2026-11-25 代码核实。
-> 与 `harness-p1-roadmap.md`（第一轮加固）互补，不重叠。
+> 与 `harness-hardening-roadmap.md`（第一轮加固）互补，不重叠。
 > 约束不变：不新增服务、不改 DB schema、以最小改动落在现有架构内。
 
 ---
