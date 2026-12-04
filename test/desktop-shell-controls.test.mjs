@@ -98,6 +98,9 @@ test('right sidebar uses one width for every tab (no per-panel width jump)', () 
   assert.equal(renderer.includes('RSIDE_W_SIDECHAT_MIN'), false);
   // The responsive cap is also the effective floor, so clamping never jumps.
   assert.match(renderer, /const floor = Math\.min\(RSIDE_W_MIN, cap\);/);
+  // The collapsed 48px rail must not start a width drag (left bar already
+  // guards this); otherwise releasing would persist a bogus 274px width.
+  assert.match(renderer, /rightSidebarEl\.classList\.contains\('collapsed'\)\) return;/);
 });
 
 test('left sidebar drag clamps to the same 274~720px range as the right sidebar', () => {
@@ -111,6 +114,11 @@ test('left sidebar drag clamps to the same 274~720px range as the right sidebar'
   assert.match(renderer, /style\.setProperty\('--sidebar-w'/);
   assert.match(renderer, /localStorage\.setItem\(LSIDE_W_KEY/);
   assert.match(renderer, /window\.addEventListener\('resize', applyLsideWidth\)/);
+  // Same responsive-clamp fix as the right sidebar: the cap doubles as the
+  // effective floor so dragging at the minimum width cannot jump.
+  assert.match(renderer, /function lsideWidthCap\(\): number/);
+  assert.match(renderer, /const floor = Math\.min\(LSIDE_W_MIN, cap\);/);
+  assert.match(renderer, /sidebarEl\.classList\.contains\('collapsed'\)\) return;/);
 });
 
 // ── context usage is shown once, in Session Info ────────────────────────────

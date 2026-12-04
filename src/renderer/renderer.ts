@@ -8911,6 +8911,7 @@ window.addEventListener('resize', applyRsideWidth);
   const handle = rightSidebarEl.querySelector<HTMLElement>('.rsidebar-resize');
   if (handle) {
     handle.addEventListener('pointerdown', (e: PointerEvent) => {
+      if (rightSidebarEl.classList.contains('collapsed')) return;
       e.preventDefault();
       const startX = e.clientX;
       const startW = rightSidebarEl.getBoundingClientRect().width;
@@ -8952,14 +8953,22 @@ const LSIDE_W_KEY = 'nexus.left-sidebar.width';
 const LSIDE_W_MIN = 274;
 const LSIDE_W_MAX = 720;
 
+/** Responsive cap on --sidebar-w (mirrors the right sidebar: ≤1440 → 250). */
+function lsideWidthCap(): number {
+  return window.innerWidth <= 1440 ? 250 : LSIDE_W_MAX;
+}
+
 function applyLsideWidth(): void {
   let stored = LSIDE_W_MIN;
   try {
     const s = parseInt(localStorage.getItem(LSIDE_W_KEY) ?? '', 10);
     if (Number.isFinite(s) && s > 0) stored = s;
   } catch { /* storage unavailable */ }
-  const cap = window.innerWidth <= 1440 ? 250 : LSIDE_W_MAX;
-  sidebarEl.style.setProperty('--sidebar-w', `${Math.min(Math.max(stored, LSIDE_W_MIN), cap)}px`);
+  const cap = lsideWidthCap();
+  // Same rule as the right sidebar: the responsive cap doubles as the floor
+  // when it sits below LSIDE_W_MIN, so the width never clamps up then down.
+  const floor = Math.min(LSIDE_W_MIN, cap);
+  sidebarEl.style.setProperty('--sidebar-w', `${Math.min(Math.max(stored, floor), cap)}px`);
 }
 applyLsideWidth();
 window.addEventListener('resize', applyLsideWidth);
@@ -8974,7 +8983,11 @@ window.addEventListener('resize', applyLsideWidth);
       const startW = sidebarEl.getBoundingClientRect().width;
       sidebarEl.classList.add('dragging');
       const onMove = (ev: PointerEvent) => {
-        const w = Math.min(LSIDE_W_MAX, Math.max(LSIDE_W_MIN, startW + (ev.clientX - startX)));
+        // Match applyLsideWidth()'s responsive range so pointer release never
+        // snaps the sidebar to a different width.
+        const cap = lsideWidthCap();
+        const floor = Math.min(LSIDE_W_MIN, cap);
+        const w = Math.min(cap, Math.max(floor, startW + (ev.clientX - startX)));
         sidebarEl.style.setProperty('--sidebar-w', `${Math.round(w)}px`);
       };
       const onUp = () => {
@@ -8983,7 +8996,8 @@ window.addEventListener('resize', applyLsideWidth);
         sidebarEl.classList.remove('dragging');
         try {
           const w = parseInt(sidebarEl.style.getPropertyValue('--sidebar-w'), 10);
-          if (Number.isFinite(w)) localStorage.setItem(LSIDE_W_KEY, String(w));
+          // Never overwrite the stored preference with a cap-clamped width.
+          if (Number.isFinite(w) && w >= LSIDE_W_MIN) localStorage.setItem(LSIDE_W_KEY, String(w));
         } catch { /* storage unavailable */ }
         applyLsideWidth(); // re-clamp to the responsive cap
       };
