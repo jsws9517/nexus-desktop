@@ -219,6 +219,7 @@ export const CHANNELS = {
 
   // core overlay updates (phase 2).
   getCoreVersion: 'nexus:getCoreVersion',
+  getCoreOverlayState: 'nexus:getCoreOverlayState',
   checkCoreUpdate: 'nexus:checkCoreUpdate',
   downloadCoreUpdate: 'nexus:downloadCoreUpdate',
   activateCoreUpdate: 'nexus:activateCoreUpdate',

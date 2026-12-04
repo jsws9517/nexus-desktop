@@ -279,6 +279,15 @@ export function mountJobsPage(
       });
       const first = card.firstElementChild as HTMLElement | null;
       const el = first ?? card;
+      if (row.status === 'failed' || row.status === 'timeout') {
+        const hint = document.createElement('div');
+        hint.className = 'job-meta job-failure-hint';
+        const lang = getLang();
+        hint.textContent = lang === 'zh-CN'
+          ? '下一步：点“日志尾部”看原因；若是校验/闸门失败，按提示补齐证据后重试。'
+          : 'Next: open "Log tail" for details; if it failed a gate/check, fix evidence and retry.';
+        el.appendChild(hint);
+      }
       const tailBody = document.createElement('pre');
       tailBody.className = 'job-tail hidden';
       // Actions (kill / remove / log tail).

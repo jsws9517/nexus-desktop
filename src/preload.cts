@@ -355,6 +355,7 @@ const api = {
   getUpdateState: () => ipcRenderer.invoke('nexus:getUpdateState'),
   getCurrentVersion: () => ipcRenderer.invoke('nexus:getCurrentVersion'),
   getCoreVersion: () => ipcRenderer.invoke('nexus:getCoreVersion'),
+  getCoreOverlayState: () => ipcRenderer.invoke('nexus:getCoreOverlayState'),
   checkForUpdate: () => ipcRenderer.invoke('nexus:checkForUpdate'),
   downloadUpdate: () => ipcRenderer.invoke('nexus:downloadUpdate'),
   installUpdate: () => ipcRenderer.invoke('nexus:installUpdate'),

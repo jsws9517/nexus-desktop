@@ -215,6 +215,17 @@ type AgentEvent =
       reason?: string;
       fatal?: boolean;
       evidence?: string[];
+      blocked?: boolean;
+      kind?: string;
+      detail?: string;
+      severity?: string;
+    }
+  | {
+      type: 'completion_gate';
+      gate?: string;
+      reason?: string;
+      attempt?: number;
+      exhausted?: boolean;
     }
   // Capability denial -> the user must decide. Deliberately carries no
   // "try another spelling" option.
@@ -572,6 +583,7 @@ declare global {
       getUpdateState(): Promise<Record<string, unknown>>;
       getCurrentVersion(): Promise<string>;
       getCoreVersion(): Promise<string>;
+      getCoreOverlayState(): Promise<Record<string, unknown>>;
       checkForUpdate(): Promise<Record<string, unknown>>;
       downloadUpdate(): Promise<Record<string, unknown>>;
       installUpdate(): Promise<unknown>;
@@ -2670,33 +2682,59 @@ function handleEvent(event: AgentEvent): void {
     }
     case 'correction': {
       const zh = getUiLang() === 'zh-CN';
+      const level = typeof event.level === 'number' ? event.level : '?';
+      const kind = typeof event.kind === 'string' ? event.kind : 'correction';
+      const reason = typeof event.reason === 'string' ? event.reason : '';
       const head = zh
-        ? `⛭ 纠偏 L${event.level}（${event.kind}）：${event.reason}`
-        : `⛭ Correction L${event.level} (${event.kind}): ${event.reason}`;
-      const ev = (event.evidence ?? []).slice(0, 2).map((e) => `• ${e}`);
-      addSystem(head + (ev.length ? `\n${ev.join('\n')}` : '') + (event.aborted ? (zh ? '\n（已中止本轮）' : '\n(aborted this turn)') : ''));
+        ? `↩ 纠偏 L${level}（${kind}）`
+        : `↩ Correction L${level} (${kind})`;
+      const parts = [head];
+      if (reason) parts.push(zh ? `原因：${reason}` : `Reason: ${reason}`);
+      const ev = Array.isArray(event.evidence) ? (event.evidence as unknown[]).slice(0, 3).map((e) => `- ${String(e)}`) : [];
+      if (ev.length) parts.push((zh ? '证据：\n' : 'Evidence:\n') + ev.join('\n'));
+      parts.push(zh ? '下一步：模型将按纠偏提示继续修正。' : 'Next: the model will continue with the correction hint.');
+      if (event.aborted) parts.push(zh ? '（已中止本轮输出）' : '(this turn output was aborted)');
+      addSystem(parts.join('\n'));
       break;
     }
     case 'contract_verdict': {
       if (event.passed) break;
       const zh = getUiLang() === 'zh-CN';
-      const failed = Array.isArray(event.failed) ? event.failed.length : 0;
-      const skipped = Array.isArray(event.skipped) ? event.skipped.length : 0;
-      addSystem(
-        zh
-          ? `❌ 交付契约未通过：${failed} 项不满足，${skipped} 项已声明但未观测。`
-          : `❌ Deliverable contract not met: ${failed} failed, ${skipped} declared but never observed.`,
-      );
+      const failed = Array.isArray(event.failed) ? (event.failed as unknown[]).slice(0, 3).map((f) => `- ${String(f)}`) : [];
+      const parts = [
+        zh ? '⚠️ 交付物校验未通过' : '⚠️ Deliverable check failed',
+      ];
+      if (failed.length) parts.push((zh ? '缺失/未通过：\n' : 'Missing/failed:\n') + failed.join('\n'));
+      parts.push(zh ? '下一步：补齐上述交付物或给出可核验证据。' : 'Next: provide the missing deliverables or verifiable evidence.');
+      addSystem(parts.join('\n'));
       break;
     }
     case 'security_probe': {
-      if (!event.fatal) break;
+      const blocked = event.blocked === true || event.fatal === true;
+      // Only surface blocked/fatal probes to avoid noisy warnings.
+      if (!blocked && event.severity !== 'high') break;
       const zh = getUiLang() === 'zh-CN';
-      addSystem(
-        zh
-          ? `⛔ 安全边界拦截（${event.probe ?? event.category ?? 'probe'}）：${event.reason ?? ''}`
-          : `⛔ Security boundary (${event.probe ?? event.category ?? 'probe'}): ${event.reason ?? ''}`,
-      );
+      const kind = event.kind || event.category || 'unknown';
+      const detail = event.detail || event.reason || event.probe || '';
+      const parts = [zh ? `🛡️ 已拦截一次高风险工具参数（${kind}）` : `🛡️ Blocked a high-risk tool argument (${kind})`];
+      if (detail) parts.push(zh ? `详情：${detail}` : `Detail: ${detail}`);
+      parts.push(zh ? '下一步：请改用安全参数，或在需要时手动确认。' : 'Next: use safer arguments, or confirm manually if needed.');
+      addSystem(parts.join('\n'));
+      break;
+    }
+    case 'completion_gate': {
+      const zh = getUiLang() === 'zh-CN';
+      const gate = event.gate || 'completion';
+      const reason = event.reason || '';
+      const attempt = event.attempt;
+      const exhausted = event.exhausted === true;
+      const parts = [zh ? `🚧 完成闸门拦截（${gate}）` : `🚧 Completion gate blocked (${gate})`];
+      if (attempt !== undefined) parts.push(zh ? `尝试：${attempt}` : `Attempt: ${attempt}`);
+      if (reason) parts.push(zh ? `原因：${reason}` : `Reason: ${reason}`);
+      parts.push(exhausted
+        ? (zh ? '结果：已达拦截上限，本次放行（请人工确认结果）。' : 'Result: gate limit reached; released this time (please verify manually).')
+        : (zh ? '下一步：补齐证据/交付物后再声明完成。' : 'Next: provide evidence/deliverables before claiming completion.'));
+      addSystem(parts.join('\n'));
       break;
     }
     case 'decision_request': {
@@ -8004,6 +8042,33 @@ type CoreUpdateStateType =
   | { status: 'error'; message?: string; error?: string };
 
 let coreUpdateVersion = '';
+let coreOverlayDiagEl: HTMLElement | null = null;
+
+function renderCoreOverlayDiag(target: HTMLElement): void {
+  if (coreOverlayDiagEl) coreOverlayDiagEl.remove();
+  const box = document.createElement('div');
+  box.className = 'update-hint core-overlay-diag';
+  coreOverlayDiagEl = box;
+  target.appendChild(box);
+  void window.nexusDesktop.getCoreOverlayState().then((raw) => {
+    const s = raw as Record<string, unknown>;
+    if (s.error) {
+      box.textContent = '';
+      return;
+    }
+    const active = typeof s.activeCore === 'string' ? s.activeCore : null;
+    const disabled = Array.isArray(s.disabledCores) ? (s.disabledCores as unknown[]).filter((v): v is string => typeof v === 'string') : [];
+    const lastRollback = typeof s.lastRollback === 'string' ? s.lastRollback : null;
+    const lines: string[] = [];
+    lines.push(active ? t('coreUpdateOverlayActive', { version: active }) : t('coreUpdateOverlayBase'));
+    if (disabled.length > 0) lines.push(t('coreUpdateOverlayDisabled', { versions: disabled.join(', ') }));
+    lines.push(lastRollback ? t('coreUpdateOverlayRollback', { reason: lastRollback }) : t('coreUpdateOverlayNoRollback'));
+    if (!active && (disabled.length > 0 || lastRollback)) lines.push(t('coreUpdateOverlayAction'));
+    box.textContent = lines.join('\n');
+    box.style.whiteSpace = 'pre-wrap';
+  }).catch(() => { box.textContent = ''; });
+}
+
 function buildCoreUpdateSection(container?: HTMLElement): void {
   const target = container || settingsBody;
   const title = document.createElement('div');
@@ -8036,6 +8101,7 @@ function buildCoreUpdateSection(container?: HTMLElement): void {
   wrap.appendChild(info);
   wrap.appendChild(btn);
   target.appendChild(wrap);
+  renderCoreOverlayDiag(target);
   const slot = document.createElement('div');
   slot.className = 'core-update-status-slot';
   target.appendChild(slot);

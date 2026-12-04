@@ -1637,6 +1637,27 @@ export function registerIpc(ctx: IpcContext): void {
   });
 
   // ── Core overlay updates (phase 2) ──
+  const readOverlayState = () => {
+    try {
+      const root = ctx.coreOverlayRoot();
+      const state = readCoreOverlayState(root);
+      let lastRollback: string | null = null;
+      try {
+        const lines = recentLogLines(120);
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const line = lines[i];
+          if (line.includes('reverted to base copy') || line.includes('disabled by rollback') || (line.includes('overlay') && line.includes('disabled'))) {
+            lastRollback = line.slice(0, 500);
+            break;
+          }
+        }
+      } catch { /* no log yet */ }
+      return { ...state, overlayRoot: root, activeCoreVersion: ctx.getCoreVersion(), lastRollback };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err), activeCoreVersion: ctx.getCoreVersion() };
+    }
+  };
+  ipcMain.handle(CHANNELS.getCoreOverlayState, () => readOverlayState());
   if (coreUpdater) {
     coreUpdater.onState = (state) => ctx.sendEvent(CHANNELS.coreUpdateState, state);
     const overlayRoot = ctx.coreOverlayRoot;

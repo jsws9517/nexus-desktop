@@ -238,13 +238,11 @@ npm start            # rebuild the sibling nexus-coder core (if present), build 
 ## Troubleshooting
 
 - **IPC/preload silently missing** — `window.nexusDesktop` is `undefined` and
-  the session list never renders, with
-  `Main process: renderer[3]: SyntaxError: Cannot use import statement outside a module`
-  in the log. The main-window preload (`dist/preload.js`) is ESM
-  (`"type": "module"`), but Electron's **sandboxed** preloads only support
-  CommonJS, so `sandbox: true` makes the preload fail to load. Keep the main
-  window at `sandbox: false`; if sandboxing is required, compile the preload to
-  a CommonJS bundle first (see C3 in `docs/development-requirements.md`).
+  the session list never renders. Check that the preload built to
+  `dist/preload.cjs` (CommonJS, built from `src/preload.cts`) and that
+  `BrowserWindow` points at it with `sandbox: true` +
+  `contextIsolation: true`. A stale `dist/preload.js` or a wrong preload path
+  will silently break the bridge.
 - **Permission popup hangs / Allow does nothing** — ensure the worker's
   `permission` message id is forwarded correctly (`worker-host.ts` maps the
   `id` field); the id is how the renderer answers back.
