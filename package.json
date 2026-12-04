@@ -1,7 +1,7 @@
 {
   "name": "nexus-desktop",
   "version": "0.4.5-beta.0",
-  "nexusCoreVersion": "1.2.9",
+  "nexusCoreVersion": "1.2.10-1",
   "nexusDesktopProtocol": 4,
   "description": "Nexus — where every agent finds home.",
   "type": "module",
