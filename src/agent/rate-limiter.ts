@@ -90,7 +90,7 @@ export class RateLimiter {
 
   async acquire(family: string, rpm?: number): Promise<void> {
     const limit = rpm ?? this.getEffectiveRpm(family);
-    const now = Date.now();
+    let now = Date.now();
     let bucket = this.buckets.get(family);
     if (!bucket) {
       bucket = { timestamps: [], rpm: limit, backoffUntil: 0, consecutive429: 0 };
@@ -103,13 +103,14 @@ export class RateLimiter {
       const waitMs = bucket.backoffUntil - now;
       this.noteWait(family, waitMs, 'backoff');
       await this.sleep(waitMs);
-      // Re-check after waking — backoff may have expired.
-      if (bucket.backoffUntil <= Date.now()) {
-        bucket.backoffUntil = 0;
-      } else {
-        await this.acquire(family, limit);
-        return;
+      // Timers can fire a hair before the wall-clock deadline. Finish the
+      // remainder quietly (no second noteWait) so one acquire() emits exactly
+      // one queue-wait event, then clear the backoff unconditionally.
+      while (bucket.backoffUntil > Date.now()) {
+        await this.sleep(bucket.backoffUntil - Date.now());
       }
+      bucket.backoffUntil = 0;
+      now = Date.now(); // window pruning must use the post-backoff clock
     }
 
     // Prune timestamps outside the window.

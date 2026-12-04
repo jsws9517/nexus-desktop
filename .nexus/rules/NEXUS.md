@@ -50,6 +50,20 @@
   results are size-capped.
 - **Borrowed patterns carry attribution** back to
   `docs/dsh-plugin-adoption-plan.md` and keep the license reference (§9.1).
+- **Build toolchain pins (hard rule)**: `electron-builder`, `electron`,
+  `typescript`, `tar`, `better-sqlite3` and `node-gyp` are kept as **exact
+  versions** in `package.json` (no `^`/`~`); `nexus-coder` is release-pinned
+  and must also stay exact. `scripts/check-pinned-deps.mjs` enforces this on
+  `prepare` (local `npm install`/`npm ci`), `prestart`/`prebuild`, and in CI.
+  - Use `npm ci` to install; never `npm install`/`npm update` to "refresh".
+  - Never run `npm audit fix --force` in this repo. npm's `fixAvailable` for
+    electron-builder is **25.1.0 (a semver-major downgrade)**, which breaks the
+    build; the remaining advisories are dev-only build tooling, not shipped
+    runtime code.
+  - Incident to never repeat: `electron-builder` ^25.x lacks
+    `linux.syncDesktopName`, so the Release workflow's "Build installer" step
+    fails config validation. v0.4.5-beta.1 shipped ^25.1.0 and never released;
+    the supported version is 26.15.3 (fixed twice before in 70bed49/68ab31e).
 - **Git discipline**: one coherent feature per commit; never auto-push without
   explicit user request (satisfied only by a conversation-level instruction or
   permission grant, per law §2.3); temp/scratch files go under `.nexus/trash/`,

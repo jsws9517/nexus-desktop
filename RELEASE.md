@@ -125,6 +125,26 @@ npm run test:smoke
 `test:smoke` spawns the worker and verifies the packaged core boots over
 JSON-RPC (no GUI / no LLM required).
 
+### 2.2.1 Build-dependency pins (do not drift)
+
+`electron-builder`, `electron`, `typescript`, `tar`, `better-sqlite3` and
+`node-gyp` are exact-pinned in `package.json`; `nexus-coder` must be exact
+(CI rewrites it through `set-core-version.mjs`). `.npmrc` sets
+`save-exact=true`, and `scripts/check-pinned-deps.mjs` runs on `prepare`
+(local `npm install`/`npm ci`), `prestart`/`prebuild`, and in CI, so drift
+fails immediately.
+
+- Install with `npm ci`; do not use `npm install`/`npm update` to refresh.
+- Deliberate bump: `npm install <pkg>@<exact> --save-exact`, then verify
+  `npm run dist:win` before tagging.
+- **Never run `npm audit fix --force` here.** npm's `fixAvailable` for
+  electron-builder 26.15.3 is **25.1.0 (a semver-major downgrade)** — applying
+  it is what broke v0.4.5-beta.1. The remaining advisories are dev-only build
+  tooling, not shipped runtime code.
+- Incident: v0.4.5-beta.1 shipped `electron-builder` ^25.1.0, which lacks
+  `linux.syncDesktopName`; the Release workflow failed at "Build installer"
+  and no GitHub release was created. The supported version is 26.15.3.
+
 ### 2.3 Windows installer
 
 ```bash
