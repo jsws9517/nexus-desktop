@@ -505,6 +505,17 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   settingsNavAria: { 'zh-CN': '设置导航', en: 'Settings navigation' },
   inputRowsLabel: { 'zh-CN': '输入框行数', en: 'Input box rows' },
   inputRowsHint: { 'zh-CN': '输入框的默认可见行数（1–20）', en: 'Default visible rows for the input box (1–20)' },
+  leftPanelWidthLabel: { 'zh-CN': '左侧栏初始宽度（px）', en: 'Left sidebar initial width (px)' },
+  rightPanelWidthLabel: { 'zh-CN': '右侧栏初始宽度（px）', en: 'Right sidebar initial width (px)' },
+  panelWidthsHint: {
+    'zh-CN':
+      '每次加载时应用的初始宽度（274–720px，拖拽调整也会记住）。窗口较窄时会自动收缩；填写无效或过低的值会回退到 274px，避免面板被挤压变形。',
+    en: 'Initial width applied on every launch (274–720px; dragging is remembered too). Narrow windows shrink it automatically; invalid or too-small values fall back to 274px so panels never get squashed.',
+  },
+  panelWidthsSaved: {
+    'zh-CN': '面板初始宽度已保存（立即生效，下次启动沿用）',
+    en: 'Panel widths saved (applied now and on next launch)',
+  },
   editingSection: { 'zh-CN': '编辑与剪贴板', en: 'Editing & Clipboard' },
   linuxClipboardLabel: { 'zh-CN': 'Linux 风格剪贴板', en: 'Linux-style clipboard' },
   linuxClipboardHint: {

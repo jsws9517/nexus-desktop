@@ -2,7 +2,7 @@
 
 import { initFx } from './fx.js';
 import { isModelUnavailableError, RemediationLedger } from './model-remediation.js';
-import { isWorkerBlockText, PROVIDER_CATEGORIES, stripProtocolXml } from '../shared/constants.js';
+import { clampSidebarWidth, isWorkerBlockText, PROVIDER_CATEGORIES, SIDEBAR_WIDTH_FALLBACK, SIDEBAR_WIDTH_MAX, stripProtocolXml } from '../shared/constants.js';
 import { formatSpeed } from '../shared/update-sources.js';
 import { t, fmtNum, getUiLang, loadLanguage, localizeError, onI18nApplied } from './i18n.js';
 import { renderBlocks, attachCodeCopy, hydrateImages } from './markdown.js';
@@ -554,6 +554,8 @@ declare global {
       getActiveMode(opts?: { sessionId?: string }): Promise<string>;
       getInputRows(): Promise<number>;
       setInputRows(rows: number): Promise<{ ok: boolean }>;
+      getSidebarWidths(): Promise<{ left: number | null; right: number | null }>;
+      setSidebarWidths(widths: { left?: number; right?: number }): Promise<{ ok: boolean }>;
       readRecentLogs(maxLines?: number): Promise<string[]>;
       getGlobalRulesPath(): Promise<{ ok: boolean; path: string }>;
       resetGlobalRules(): Promise<{ ok: boolean; path: string; backup?: string }>;
@@ -7824,6 +7826,55 @@ function buildAppearanceSection(container?: HTMLElement): void {
   row.appendChild(label);
   row.appendChild(hint);
   target.appendChild(row);
+
+  // Root-sidebar initial widths (desktop.json). Values are clamped to the safe
+  // fallback range so a too-small setting can never squash a panel; the
+  // responsive cap still shrinks them on narrow windows.
+  const widthsHint = document.createElement('div');
+  widthsHint.className = 'startup-hint';
+  widthsHint.textContent = t('panelWidthsHint');
+  target.appendChild(widthsHint);
+
+  const buildWidthRow = (labelText: string, side: 'left' | 'right', apply: () => void, key: string): void => {
+    const widthRow = document.createElement('div');
+    widthRow.className = 'startup-row';
+    const widthLabel = document.createElement('label');
+    widthLabel.className = 'startup-toggle';
+    const widthInput = document.createElement('input');
+    widthInput.type = 'number';
+    widthInput.min = String(SIDEBAR_WIDTH_FALLBACK);
+    widthInput.max = String(SIDEBAR_WIDTH_MAX);
+    widthInput.step = '1';
+    widthInput.value = String(SIDEBAR_WIDTH_FALLBACK);
+    const widthText = document.createElement('span');
+    widthText.textContent = labelText;
+    widthLabel.appendChild(widthInput);
+    widthLabel.appendChild(widthText);
+    widthRow.appendChild(widthLabel);
+    target.appendChild(widthRow);
+
+    void window.nexusDesktop
+      .getSidebarWidths()
+      .then((w) => {
+        const v = side === 'left' ? w.left : w.right;
+        widthInput.value = String(v ?? SIDEBAR_WIDTH_FALLBACK);
+      })
+      .catch(() => { /* keep the fallback preview */ });
+
+    widthInput.addEventListener('change', () => {
+      const val = clampSidebarWidth(parseInt(widthInput.value, 10));
+      widthInput.value = String(val);
+      try { localStorage.setItem(key, String(val)); } catch { /* storage unavailable */ }
+      apply();
+      const patch = side === 'left' ? { left: val } : { right: val };
+      void window.nexusDesktop
+        .setSidebarWidths(patch)
+        .then(() => { settingsMsg.textContent = t('panelWidthsSaved'); })
+        .catch((err: unknown) => { settingsMsg.textContent = `⚠️ ${errText(err)}`; });
+    });
+  };
+  buildWidthRow(t('leftPanelWidthLabel'), 'left', applyLsideWidth, LSIDE_W_KEY);
+  buildWidthRow(t('rightPanelWidthLabel'), 'right', applyRsideWidth, RSIDE_W_KEY);
 }
 
 function buildLogSection(): void {
@@ -8880,8 +8931,8 @@ async function openPreviewPath(path: string): Promise<boolean> {
 // it live, `.dragging` suspends the width transition so the panel tracks the
 // pointer, and the value persists to localStorage across restarts.
 const RSIDE_W_KEY = 'nexus.right-sidebar.width';
-const RSIDE_W_MIN = 274;
-const RSIDE_W_MAX = 720;
+const RSIDE_W_MIN = SIDEBAR_WIDTH_FALLBACK;
+const RSIDE_W_MAX = SIDEBAR_WIDTH_MAX;
 
 /** Responsive cap on --rside-w, mirroring the CSS media rules: ≤1239 → 300
  *  (floating overlay), ≤1440 → 250, otherwise the drag ceiling. The stored
@@ -8933,7 +8984,12 @@ window.addEventListener('resize', applyRsideWidth);
           // Only persist a genuine user width. On the narrow breakpoints the
           // cap can fall below RSIDE_W_MIN; persisting that value would erase
           // the preference the user will want back on a wider window.
-          if (Number.isFinite(w) && w >= RSIDE_W_MIN) localStorage.setItem(RSIDE_W_KEY, String(w));
+          if (Number.isFinite(w) && w >= RSIDE_W_MIN) {
+            localStorage.setItem(RSIDE_W_KEY, String(w));
+            // desktop.json is the configurable initial width for the next
+            // launch; localStorage stays the synchronous first-paint seed.
+            void window.nexusDesktop.setSidebarWidths({ right: w }).catch(() => {});
+          }
         } catch { /* storage unavailable */ }
         // The panel rect just moved — re-sync the main-side WebContentsViews.
         browserTabs?.syncBounds();
@@ -8950,8 +9006,8 @@ window.addEventListener('resize', applyRsideWidth);
 // responsive rules, a drag on the inner (right) edge updates it live, and the
 // value persists to localStorage across restarts.
 const LSIDE_W_KEY = 'nexus.left-sidebar.width';
-const LSIDE_W_MIN = 274;
-const LSIDE_W_MAX = 720;
+const LSIDE_W_MIN = SIDEBAR_WIDTH_FALLBACK;
+const LSIDE_W_MAX = SIDEBAR_WIDTH_MAX;
 
 /** Responsive cap on --sidebar-w (mirrors the right sidebar: ≤1440 → 250). */
 function lsideWidthCap(): number {
@@ -8997,7 +9053,10 @@ window.addEventListener('resize', applyLsideWidth);
         try {
           const w = parseInt(sidebarEl.style.getPropertyValue('--sidebar-w'), 10);
           // Never overwrite the stored preference with a cap-clamped width.
-          if (Number.isFinite(w) && w >= LSIDE_W_MIN) localStorage.setItem(LSIDE_W_KEY, String(w));
+          if (Number.isFinite(w) && w >= LSIDE_W_MIN) {
+            localStorage.setItem(LSIDE_W_KEY, String(w));
+            void window.nexusDesktop.setSidebarWidths({ left: w }).catch(() => {});
+          }
         } catch { /* storage unavailable */ }
         applyLsideWidth(); // re-clamp to the responsive cap
       };
@@ -9006,6 +9065,40 @@ window.addEventListener('resize', applyLsideWidth);
     });
   }
 }
+
+// ── Persisted (desktop.json) initial width for the root sidebars ──
+// localStorage paints the first frame synchronously; desktop.json then becomes
+// authoritative so the width configured in 设置 › 外观 is what every launch
+// starts from. On the first run after this setting was introduced (null), the
+// localStorage seed is migrated into desktop.json instead of being lost.
+void window.nexusDesktop
+  .getSidebarWidths()
+  .then((w) => {
+    const seed = (key: string): number => {
+      try {
+        return clampSidebarWidth(parseInt(localStorage.getItem(key) ?? '', 10));
+      } catch {
+        return SIDEBAR_WIDTH_FALLBACK;
+      }
+    };
+    const patch: { left?: number; right?: number } = {};
+    if (w.left === null) {
+      patch.left = seed(LSIDE_W_KEY);
+    } else {
+      try { localStorage.setItem(LSIDE_W_KEY, String(clampSidebarWidth(w.left))); } catch { /* storage unavailable */ }
+    }
+    if (w.right === null) {
+      patch.right = seed(RSIDE_W_KEY);
+    } else {
+      try { localStorage.setItem(RSIDE_W_KEY, String(clampSidebarWidth(w.right))); } catch { /* storage unavailable */ }
+    }
+    if (patch.left !== undefined || patch.right !== undefined) {
+      void window.nexusDesktop.setSidebarWidths(patch).catch(() => {});
+    }
+    applyLsideWidth();
+    applyRsideWidth();
+  })
+  .catch(() => { /* keep the localStorage seed */ });
 
 // Inline preview cards dispatch this when the user picks "在侧栏打开".
 window.addEventListener('nexus:open-preview-sidebar', (e) => {

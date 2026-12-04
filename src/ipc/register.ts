@@ -662,6 +662,23 @@ export function registerIpc(ctx: IpcContext): void {
     return { ok: true };
   });
 
+  // Appearance: initial left/right sidebar widths (desktop.json). The store
+  // clamps to the safe fallback range; only finite numbers cross this channel.
+  ipcMain.handle(CHANNELS.getSidebarWidths, (): { left: number | null; right: number | null } =>
+    ctx.getSidebarWidths());
+  ipcMain.handle(CHANNELS.setSidebarWidths, (_e, widths: unknown): { ok: boolean } => {
+    if (!widths || typeof widths !== 'object' || Array.isArray(widths)) return { ok: false };
+    const { left, right } = widths as { left?: unknown; right?: unknown };
+    if (left === undefined && right === undefined) return { ok: false };
+    if (left !== undefined && !isFiniteNumber(left)) return { ok: false };
+    if (right !== undefined && !isFiniteNumber(right)) return { ok: false };
+    ctx.setSidebarWidths({
+      ...(left !== undefined ? { left: left as number } : {}),
+      ...(right !== undefined ? { right: right as number } : {}),
+    });
+    return { ok: true };
+  });
+
   // E4: read recent log lines for the in-app viewer.
   ipcMain.handle(CHANNELS.readRecentLogs, (_e, maxLines: unknown): string[] => {
     const n = isFiniteNumber(maxLines) ? Math.max(1, Math.floor(maxLines)) : 200;

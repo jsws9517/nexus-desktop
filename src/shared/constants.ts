@@ -10,6 +10,19 @@
 /** Mask shown for any non-empty API key. */
 export const KEY_MASK = '••••••••••••';
 
+/** Root left/right sidebar width contract (px). `SIDEBAR_WIDTH_FALLBACK` is the
+ *  safe floor every persisted, dragged or user-configured width is clamped to,
+ *  so a bad preference can never squash a panel; `SIDEBAR_WIDTH_MAX` is the
+ *  drag/typing ceiling. Both sidebars share the contract. */
+export const SIDEBAR_WIDTH_FALLBACK = 274;
+export const SIDEBAR_WIDTH_MAX = 720;
+
+/** Clamp a sidebar width to the safe range; non-finite input → fallback. */
+export function clampSidebarWidth(px: unknown): number {
+  const n = typeof px === 'number' && Number.isFinite(px) ? px : SIDEBAR_WIDTH_FALLBACK;
+  return Math.max(SIDEBAR_WIDTH_FALLBACK, Math.min(SIDEBAR_WIDTH_MAX, Math.round(n)));
+}
+
 /** Categories `/provider [switch|set] <cat> <name>` understands. Only `chat` is a
  *  per-session (provider, model) pair on the desktop; the rest are global
  *  config selections the core registry keeps owning. Shared by the agent

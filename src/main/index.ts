@@ -964,6 +964,8 @@ if (gotLock) {
       setLastOpenTabs: desktopState.setLastOpenTabs,
       getInputRows: desktopState.getInputRows,
       setInputRows: desktopState.setInputRows,
+      getSidebarWidths: desktopState.getSidebarWidths,
+      setSidebarWidths: desktopState.setSidebarWidths,
       getMaxTabs: desktopState.getMaxTabs,
       setMaxTabs: desktopState.setMaxTabs,
       getMemThresholdPct: desktopState.getMemThresholdPct,

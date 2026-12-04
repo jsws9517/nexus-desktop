@@ -120,6 +120,8 @@ export const CHANNELS = {
   setLastOpenTabs: 'nexus:setLastOpenTabs',
   getInputRows: 'nexus:getInputRows',
   setInputRows: 'nexus:setInputRows',
+  getSidebarWidths: 'nexus:getSidebarWidths',
+  setSidebarWidths: 'nexus:setSidebarWidths',
   readRecentLogs: 'nexus:readRecentLogs',
   getGlobalRulesPath: 'nexus:getGlobalRulesPath',
   resetGlobalRules: 'nexus:resetGlobalRules',

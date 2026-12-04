@@ -26,6 +26,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { ResourceMonitor } from './resource-monitor.js';
 import { clampPermissionTimeoutMs } from '../shared/permission-timeout.js';
+import { clampSidebarWidth } from '../shared/constants.js';
 
 // Resolved at call time so tests can point NEXUS_CONFIG_DIR at a temp dir.
 function configDir(): string {
@@ -40,6 +41,11 @@ interface DesktopStateData {
   pinnedIds?: string[];
   minimizeToTray?: boolean;
   inputRows?: number;
+  // Initial root-sidebar widths applied on every launch (desktop-only). The
+  // drag handle updates these too; reads clamp to the safe fallback range so a
+  // hand-edited file can never squash a panel.
+  leftSidebarWidth?: number;
+  rightSidebarWidth?: number;
   restoreSessionOnLaunch?: boolean;
   lastOpenTabs?: string[];
   // Idle auto-collapse delay for the sidebar/file-browser panels (ms).
@@ -97,6 +103,11 @@ export interface DesktopStateAccess {
   setLastOpenTabs(ids: string[]): void;
   getInputRows(): number;
   setInputRows(rows: number): void;
+  /** Persisted initial root-sidebar widths; null when never configured (the
+   *  renderer then migrates its localStorage seed). Reads clamp to the safe
+   *  fallback range. */
+  getSidebarWidths(): { left: number | null; right: number | null };
+  setSidebarWidths(widths: { left?: number; right?: number }): void;
   getMaxTabs(): number;
   setMaxTabs(n: number): void;
   getMemThresholdPct(): number;
@@ -336,6 +347,24 @@ export function createDesktopState(): DesktopStateStore {
     setInputRows(rows: number): void {
       const clamped = Math.max(1, Math.min(20, Math.round(rows)));
       write({ inputRows: clamped });
+    },
+    getSidebarWidths(): { left: number | null; right: number | null } {
+      const data = read();
+      const norm = (v: unknown): number | null =>
+        typeof v === 'number' && Number.isFinite(v) ? clampSidebarWidth(v) : null;
+      return { left: norm(data.leftSidebarWidth), right: norm(data.rightSidebarWidth) };
+    },
+    setSidebarWidths(widths: { left?: number; right?: number }): void {
+      const patch: DesktopStateData = {};
+      if (typeof widths.left === 'number' && Number.isFinite(widths.left)) {
+        patch.leftSidebarWidth = clampSidebarWidth(widths.left);
+      }
+      if (typeof widths.right === 'number' && Number.isFinite(widths.right)) {
+        patch.rightSidebarWidth = clampSidebarWidth(widths.right);
+      }
+      if (patch.leftSidebarWidth !== undefined || patch.rightSidebarWidth !== undefined) {
+        write(patch);
+      }
     },
     getMaxTabs,
     setMaxTabs(n: number): void {

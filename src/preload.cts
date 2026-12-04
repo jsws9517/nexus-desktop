@@ -207,6 +207,9 @@ const api = {
     ipcRenderer.invoke('nexus:getActiveMode', opts ?? {}) as Promise<string>,
   getInputRows: () => ipcRenderer.invoke('nexus:getInputRows'),
   setInputRows: (rows: number) => ipcRenderer.invoke('nexus:setInputRows', rows),
+  getSidebarWidths: () => ipcRenderer.invoke('nexus:getSidebarWidths'),
+  setSidebarWidths: (widths: { left?: number; right?: number }) =>
+    ipcRenderer.invoke('nexus:setSidebarWidths', widths),
   readRecentLogs: (maxLines?: number) => ipcRenderer.invoke('nexus:readRecentLogs', maxLines),
   getGlobalRulesPath: () =>
     ipcRenderer.invoke('nexus:getGlobalRulesPath') as Promise<{ ok: boolean; path: string }>,

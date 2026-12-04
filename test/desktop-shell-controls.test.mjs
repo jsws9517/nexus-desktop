@@ -103,11 +103,32 @@ test('right sidebar uses one width for every tab (no per-panel width jump)', () 
   assert.match(renderer, /rightSidebarEl\.classList\.contains\('collapsed'\)\) return;/);
 });
 
+test('sidebar initial widths are configurable in Desktop Settings › Appearance', () => {
+  const channels = read('src/ipc/channels.ts');
+  const preload = read('src/preload.cts');
+  const register = read('src/ipc/register.ts');
+  const renderer = read('src/renderer/renderer.ts');
+  const i18n = read('src/renderer/i18n.ts');
+
+  assert.match(channels, /getSidebarWidths: 'nexus:getSidebarWidths'/);
+  assert.match(channels, /setSidebarWidths: 'nexus:setSidebarWidths'/);
+  assert.match(preload, /getSidebarWidths: \(\) => ipcRenderer\.invoke\('nexus:getSidebarWidths'\)/);
+  assert.match(preload, /setSidebarWidths: \(widths: \{ left\?: number; right\?: number \}\)/);
+  assert.match(register, /CHANNELS\.getSidebarWidths/);
+  assert.match(register, /CHANNELS\.setSidebarWidths/);
+  // The appearance section renders both inputs and clamps before persisting.
+  assert.match(renderer, /buildWidthRow\(t\('leftPanelWidthLabel'\), 'left'/);
+  assert.match(renderer, /buildWidthRow\(t\('rightPanelWidthLabel'\), 'right'/);
+  assert.match(renderer, /clampSidebarWidth\(parseInt\(widthInput\.value, 10\)\)/);
+  assert.match(renderer, /window\.nexusDesktop\.setSidebarWidths\(patch\)/);
+  assert.match(i18n, /panelWidthsHint:/);
+});
+
 test('left sidebar drag clamps to the same 274~720px range as the right sidebar', () => {
   const renderer = read('src/renderer/renderer.ts');
   assert.match(renderer, /const LSIDE_W_KEY = 'nexus\.left-sidebar\.width'/);
-  assert.match(renderer, /const LSIDE_W_MIN = 274;/);
-  assert.match(renderer, /const LSIDE_W_MAX = 720;/);
+  assert.match(renderer, /const LSIDE_W_MIN = SIDEBAR_WIDTH_FALLBACK;/);
+  assert.match(renderer, /const LSIDE_W_MAX = SIDEBAR_WIDTH_MAX;/);
   assert.match(renderer, /sidebarEl\.querySelector<HTMLElement>\('\.sidebar-resize'\)/);
   // Drag rightwards to widen (clientX increases with the pointer).
   assert.match(renderer, /startW \+ \(ev\.clientX - startX\)/);
