@@ -276,7 +276,9 @@ export class CoreUpdateManager {
     const cleanup = () => { try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch {} };
     try {
       const { x: tarExtract } = await import('tar');
-      await tarExtract({ cwd: extractDir, file: zipPath, sync: false });
+      // tar v8 dropped the `sync` option from ExtractOptions; `x` is already
+      // the async extractor, so no option is needed here.
+      await tarExtract({ cwd: extractDir, file: zipPath });
     } catch (e) {
       cleanup();
       return this.setState({
