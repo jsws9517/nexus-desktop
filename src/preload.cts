@@ -210,6 +210,8 @@ const api = {
   getSidebarWidths: () => ipcRenderer.invoke('nexus:getSidebarWidths'),
   setSidebarWidths: (widths: { left?: number; right?: number }) =>
     ipcRenderer.invoke('nexus:setSidebarWidths', widths),
+  getWorkbenchShare: () => ipcRenderer.invoke('nexus:getWorkbenchShare'),
+  setWorkbenchShare: (pct: number) => ipcRenderer.invoke('nexus:setWorkbenchShare', pct),
   readRecentLogs: (maxLines?: number) => ipcRenderer.invoke('nexus:readRecentLogs', maxLines),
   getGlobalRulesPath: () =>
     ipcRenderer.invoke('nexus:getGlobalRulesPath') as Promise<{ ok: boolean; path: string }>,

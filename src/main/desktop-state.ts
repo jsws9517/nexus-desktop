@@ -26,7 +26,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { ResourceMonitor } from './resource-monitor.js';
 import { clampPermissionTimeoutMs } from '../shared/permission-timeout.js';
-import { clampSidebarWidth } from '../shared/constants.js';
+import {
+  clampSidebarWidth,
+  clampWorkbenchShare,
+  WORKBENCH_SHARE_DEFAULT,
+} from '../shared/constants.js';
 
 // Resolved at call time so tests can point NEXUS_CONFIG_DIR at a temp dir.
 function configDir(): string {
@@ -46,6 +50,9 @@ interface DesktopStateData {
   // hand-edited file can never squash a panel.
   leftSidebarWidth?: number;
   rightSidebarWidth?: number;
+  // Lower-left workbench panel's share of the sidebar's free vertical space
+  // (percent). Defaults to 75; reads clamp to 50–100.
+  workbenchShare?: number;
   restoreSessionOnLaunch?: boolean;
   lastOpenTabs?: string[];
   // Idle auto-collapse delay for the sidebar/file-browser panels (ms).
@@ -108,6 +115,9 @@ export interface DesktopStateAccess {
    *  fallback range. */
   getSidebarWidths(): { left: number | null; right: number | null };
   setSidebarWidths(widths: { left?: number; right?: number }): void;
+  /** Workbench panel height share (50–100%, default 75). */
+  getWorkbenchShare(): number;
+  setWorkbenchShare(pct: number): void;
   getMaxTabs(): number;
   setMaxTabs(n: number): void;
   getMemThresholdPct(): number;
@@ -365,6 +375,15 @@ export function createDesktopState(): DesktopStateStore {
       if (patch.leftSidebarWidth !== undefined || patch.rightSidebarWidth !== undefined) {
         write(patch);
       }
+    },
+    getWorkbenchShare(): number {
+      const v = read().workbenchShare;
+      return typeof v === 'number' && Number.isFinite(v)
+        ? clampWorkbenchShare(v)
+        : WORKBENCH_SHARE_DEFAULT;
+    },
+    setWorkbenchShare(pct: number): void {
+      write({ workbenchShare: clampWorkbenchShare(pct) });
     },
     getMaxTabs,
     setMaxTabs(n: number): void {

@@ -679,6 +679,15 @@ export function registerIpc(ctx: IpcContext): void {
     return { ok: true };
   });
 
+  // Appearance: lower-left workbench panel height share (desktop.json). The
+  // store clamps to 50–100%; only finite percentages cross this channel.
+  ipcMain.handle(CHANNELS.getWorkbenchShare, (): number => ctx.getWorkbenchShare());
+  ipcMain.handle(CHANNELS.setWorkbenchShare, (_e, pct: unknown): { ok: boolean } => {
+    if (!isFiniteNumber(pct)) return { ok: false };
+    ctx.setWorkbenchShare(pct);
+    return { ok: true };
+  });
+
   // E4: read recent log lines for the in-app viewer.
   ipcMain.handle(CHANNELS.readRecentLogs, (_e, maxLines: unknown): string[] => {
     const n = isFiniteNumber(maxLines) ? Math.max(1, Math.floor(maxLines)) : 200;

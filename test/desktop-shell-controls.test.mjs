@@ -124,6 +124,34 @@ test('sidebar initial widths are configurable in Desktop Settings › Appearance
   assert.match(i18n, /panelWidthsHint:/);
 });
 
+test('workbench panel height share is configurable in Desktop Settings › Appearance', () => {
+  const css = read('static/styles.css');
+  const channels = read('src/ipc/channels.ts');
+  const preload = read('src/preload.cts');
+  const register = read('src/ipc/register.ts');
+  const renderer = read('src/renderer/renderer.ts');
+  const i18n = read('src/renderer/i18n.ts');
+
+  assert.match(channels, /getWorkbenchShare: 'nexus:getWorkbenchShare'/);
+  assert.match(channels, /setWorkbenchShare: 'nexus:setWorkbenchShare'/);
+  assert.match(preload, /getWorkbenchShare: \(\) => ipcRenderer\.invoke\('nexus:getWorkbenchShare'\)/);
+  assert.match(preload, /setWorkbenchShare: \(pct: number\) => ipcRenderer\.invoke\('nexus:setWorkbenchShare', pct\)/);
+  assert.match(register, /CHANNELS\.getWorkbenchShare/);
+  assert.match(register, /CHANNELS\.setWorkbenchShare/);
+  // The two growing rows divide the free height by flex-grow ratio.
+  assert.match(css, /--wb-grow: 3;/);
+  assert.match(css, /--sess-grow: 1;/);
+  assert.match(css, /#session-list \{[^}]*flex: var\(--sess-grow, 1\) 1 0;/);
+  assert.match(css, /\.workbench-panel \{[\s\S]*?flex: var\(--wb-grow, 1\) 1 0;/);
+  // The appearance section offers the presets and clamps before persisting.
+  assert.match(renderer, /for \(const pct of \[50, WORKBENCH_SHARE_DEFAULT, 100\]\) setShareOption\(pct\);/);
+  assert.match(renderer, /clampWorkbenchShare\(parseInt\(shareSelect\.value, 10\)\)/);
+  assert.match(renderer, /sidebarEl\.style\.setProperty\('--wb-grow', String\(pct\)\)/);
+  assert.match(renderer, /window\.nexusDesktop\s*\.setWorkbenchShare\(pct\)/);
+  assert.match(i18n, /workbenchShareLabel:/);
+  assert.match(i18n, /workbenchShareHint:/);
+});
+
 test('left sidebar drag clamps to the same 274~720px range as the right sidebar', () => {
   const renderer = read('src/renderer/renderer.ts');
   assert.match(renderer, /const LSIDE_W_KEY = 'nexus\.left-sidebar\.width'/);

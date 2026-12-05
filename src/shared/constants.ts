@@ -23,6 +23,21 @@ export function clampSidebarWidth(px: unknown): number {
   return Math.max(SIDEBAR_WIDTH_FALLBACK, Math.min(SIDEBAR_WIDTH_MAX, Math.round(n)));
 }
 
+/** Lower-left workbench panel height share (percent of the sidebar's free
+ *  vertical space). The session list gets the remainder. 75% is the default so
+ *  content-heavy panels stop needing a scroll-to-bottom on every open; 100%
+ *  collapses the list entirely. Only 50–100 is accepted so the workbench can
+ *  never be squeezed into an unusable sliver. */
+export const WORKBENCH_SHARE_DEFAULT = 75;
+export const WORKBENCH_SHARE_MIN = 50;
+export const WORKBENCH_SHARE_MAX = 100;
+
+/** Clamp a workbench share to 50–100%; non-finite input → default. */
+export function clampWorkbenchShare(pct: unknown): number {
+  const n = typeof pct === 'number' && Number.isFinite(pct) ? pct : WORKBENCH_SHARE_DEFAULT;
+  return Math.max(WORKBENCH_SHARE_MIN, Math.min(WORKBENCH_SHARE_MAX, Math.round(n)));
+}
+
 /** Categories `/provider [switch|set] <cat> <name>` understands. Only `chat` is a
  *  per-session (provider, model) pair on the desktop; the rest are global
  *  config selections the core registry keeps owning. Shared by the agent

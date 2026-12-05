@@ -122,6 +122,8 @@ export const CHANNELS = {
   setInputRows: 'nexus:setInputRows',
   getSidebarWidths: 'nexus:getSidebarWidths',
   setSidebarWidths: 'nexus:setSidebarWidths',
+  getWorkbenchShare: 'nexus:getWorkbenchShare',
+  setWorkbenchShare: 'nexus:setWorkbenchShare',
   readRecentLogs: 'nexus:readRecentLogs',
   getGlobalRulesPath: 'nexus:getGlobalRulesPath',
   resetGlobalRules: 'nexus:resetGlobalRules',

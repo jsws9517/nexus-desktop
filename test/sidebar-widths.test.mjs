@@ -15,6 +15,10 @@ const {
   SIDEBAR_WIDTH_FALLBACK,
   SIDEBAR_WIDTH_MAX,
   clampSidebarWidth,
+  WORKBENCH_SHARE_DEFAULT,
+  WORKBENCH_SHARE_MIN,
+  WORKBENCH_SHARE_MAX,
+  clampWorkbenchShare,
 } = await import('../dist/shared/constants.js');
 const { createDesktopState } = await import('../dist/main/desktop-state.js');
 
@@ -25,6 +29,42 @@ test('clampSidebarWidth keeps every width inside the safe fallback range', () =>
   assert.equal(clampSidebarWidth(10), SIDEBAR_WIDTH_FALLBACK);
   assert.equal(clampSidebarWidth(320.4), 320);
   assert.equal(clampSidebarWidth(9999), SIDEBAR_WIDTH_MAX);
+});
+
+test('clampWorkbenchShare keeps the lower panel usable (50–100%)', () => {
+  assert.equal(clampWorkbenchShare(undefined), WORKBENCH_SHARE_DEFAULT);
+  assert.equal(clampWorkbenchShare(NaN), WORKBENCH_SHARE_DEFAULT);
+  assert.equal(clampWorkbenchShare('75'), WORKBENCH_SHARE_DEFAULT);
+  assert.equal(clampWorkbenchShare(10), WORKBENCH_SHARE_MIN);
+  assert.equal(clampWorkbenchShare(75.4), 75);
+  assert.equal(clampWorkbenchShare(1000), WORKBENCH_SHARE_MAX);
+});
+
+test('desktop-state round-trips the workbench share and clamps bad input', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'nexus-workbench-share-'));
+  process.env.NEXUS_CONFIG_DIR = tmp;
+  try {
+    const fresh = createDesktopState();
+    assert.equal(fresh.getWorkbenchShare(), WORKBENCH_SHARE_DEFAULT);
+
+    fresh.setWorkbenchShare(100);
+    assert.equal(fresh.getWorkbenchShare(), WORKBENCH_SHARE_MAX);
+
+    // Too-small / non-finite input falls back to the safe range.
+    fresh.setWorkbenchShare(5);
+    assert.equal(fresh.getWorkbenchShare(), WORKBENCH_SHARE_MIN);
+
+    // Survives a fresh instance (desktop.json round-trip).
+    const reread = createDesktopState();
+    assert.equal(reread.getWorkbenchShare(), WORKBENCH_SHARE_MIN);
+
+    writeFileSync(join(tmp, 'desktop.json'), JSON.stringify({ workbenchShare: 140 }), 'utf-8');
+    const bad = createDesktopState();
+    assert.equal(bad.getWorkbenchShare(), WORKBENCH_SHARE_MAX);
+  } finally {
+    delete process.env.NEXUS_CONFIG_DIR;
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('desktop-state round-trips sidebar widths and clamps bad input', () => {

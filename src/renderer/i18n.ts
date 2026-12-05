@@ -516,6 +516,16 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
     'zh-CN': '面板初始宽度已保存（立即生效，下次启动沿用）',
     en: 'Panel widths saved (applied now and on next launch)',
   },
+  workbenchShareLabel: { 'zh-CN': '工作台面板高度占比', en: 'Workbench panel height share' },
+  workbenchShareHint: {
+    'zh-CN':
+      '工作台面板占左侧栏剩余高度的比例，会话列表使用其余部分。默认 75%；100% 时会话列表收起，适合内容较多的面板。',
+    en: 'Share of the left sidebar\'s remaining height used by the workbench panel; the session list takes the rest. Default 75%; 100% collapses the session list for content-heavy panels.',
+  },
+  workbenchShareSaved: {
+    'zh-CN': '工作台面板占比已保存（立即生效，下次启动沿用）',
+    en: 'Workbench panel share saved (applied now and on next launch)',
+  },
   editingSection: { 'zh-CN': '编辑与剪贴板', en: 'Editing & Clipboard' },
   linuxClipboardLabel: { 'zh-CN': 'Linux 风格剪贴板', en: 'Linux-style clipboard' },
   linuxClipboardHint: {

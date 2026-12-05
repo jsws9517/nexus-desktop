@@ -2,7 +2,16 @@
 
 import { initFx } from './fx.js';
 import { isModelUnavailableError, RemediationLedger } from './model-remediation.js';
-import { clampSidebarWidth, isWorkerBlockText, PROVIDER_CATEGORIES, SIDEBAR_WIDTH_FALLBACK, SIDEBAR_WIDTH_MAX, stripProtocolXml } from '../shared/constants.js';
+import {
+  clampSidebarWidth,
+  clampWorkbenchShare,
+  isWorkerBlockText,
+  PROVIDER_CATEGORIES,
+  SIDEBAR_WIDTH_FALLBACK,
+  SIDEBAR_WIDTH_MAX,
+  stripProtocolXml,
+  WORKBENCH_SHARE_DEFAULT,
+} from '../shared/constants.js';
 import { formatSpeed } from '../shared/update-sources.js';
 import { t, fmtNum, getUiLang, loadLanguage, localizeError, onI18nApplied } from './i18n.js';
 import { renderBlocks, attachCodeCopy, hydrateImages } from './markdown.js';
@@ -556,6 +565,8 @@ declare global {
       setInputRows(rows: number): Promise<{ ok: boolean }>;
       getSidebarWidths(): Promise<{ left: number | null; right: number | null }>;
       setSidebarWidths(widths: { left?: number; right?: number }): Promise<{ ok: boolean }>;
+      getWorkbenchShare(): Promise<number>;
+      setWorkbenchShare(pct: number): Promise<{ ok: boolean }>;
       readRecentLogs(maxLines?: number): Promise<string[]>;
       getGlobalRulesPath(): Promise<{ ok: boolean; path: string }>;
       resetGlobalRules(): Promise<{ ok: boolean; path: string; backup?: string }>;
@@ -7875,6 +7886,57 @@ function buildAppearanceSection(container?: HTMLElement): void {
   };
   buildWidthRow(t('leftPanelWidthLabel'), 'left', applyLsideWidth, LSIDE_W_KEY);
   buildWidthRow(t('rightPanelWidthLabel'), 'right', applyRsideWidth, RSIDE_W_KEY);
+
+  // Lower-left workbench panel height share. Only the free vertical space is
+  // divided, so the fixed header/search/pager rows keep their height; 100%
+  // collapses the session list and gives the panel the whole area.
+  const shareRow = document.createElement('div');
+  shareRow.className = 'startup-row';
+  const shareLabel = document.createElement('label');
+  shareLabel.className = 'startup-toggle';
+  const shareSelect = document.createElement('select');
+  shareSelect.className = 'workbench-share-select';
+  const setShareOption = (pct: number): void => {
+    const value = String(pct);
+    if (!Array.from(shareSelect.options).some((o) => o.value === value)) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = `${pct}%`;
+      shareSelect.appendChild(opt);
+    }
+    shareSelect.value = value;
+  };
+  for (const pct of [50, WORKBENCH_SHARE_DEFAULT, 100]) setShareOption(pct);
+  const shareText = document.createElement('span');
+  shareText.textContent = t('workbenchShareLabel');
+  shareLabel.appendChild(shareSelect);
+  shareLabel.appendChild(shareText);
+  shareRow.appendChild(shareLabel);
+  const shareHint = document.createElement('div');
+  shareHint.className = 'startup-hint';
+  shareHint.textContent = t('workbenchShareHint');
+  shareRow.appendChild(shareHint);
+  target.appendChild(shareRow);
+
+  void window.nexusDesktop
+    .getWorkbenchShare()
+    .then((v) => {
+      const pct = clampWorkbenchShare(v);
+      setShareOption(pct);
+      applyWorkbenchShare(pct);
+    })
+    .catch(() => { /* keep the default preview */ });
+
+  shareSelect.addEventListener('change', () => {
+    const pct = clampWorkbenchShare(parseInt(shareSelect.value, 10));
+    setShareOption(pct);
+    try { localStorage.setItem(WORKBENCH_SHARE_KEY, String(pct)); } catch { /* storage unavailable */ }
+    applyWorkbenchShare(pct);
+    void window.nexusDesktop
+      .setWorkbenchShare(pct)
+      .then(() => { settingsMsg.textContent = t('workbenchShareSaved'); })
+      .catch((err: unknown) => { settingsMsg.textContent = `⚠️ ${errText(err)}`; });
+  });
 }
 
 function buildLogSection(): void {
@@ -9029,6 +9091,28 @@ function applyLsideWidth(): void {
 applyLsideWidth();
 window.addEventListener('resize', applyLsideWidth);
 
+// ── Lower-left workbench panel height share ──
+// The panel and the session list are the two growing rows of the sidebar flex
+// column, so their share of the *free* vertical space is a flex-grow ratio.
+// localStorage applies the last picked value on the synchronous first frame;
+// desktop.json is then authoritative (same pattern as the sidebar widths).
+const WORKBENCH_SHARE_KEY = 'nexus.workbench.share';
+
+function applyWorkbenchShare(share?: number): void {
+  let pct = WORKBENCH_SHARE_DEFAULT;
+  if (typeof share === 'number') {
+    pct = clampWorkbenchShare(share);
+  } else {
+    try {
+      const s = parseInt(localStorage.getItem(WORKBENCH_SHARE_KEY) ?? '', 10);
+      if (Number.isFinite(s)) pct = clampWorkbenchShare(s);
+    } catch { /* storage unavailable */ }
+  }
+  sidebarEl.style.setProperty('--wb-grow', String(pct));
+  sidebarEl.style.setProperty('--sess-grow', String(100 - pct));
+}
+applyWorkbenchShare();
+
 {
   const handle = sidebarEl.querySelector<HTMLElement>('.sidebar-resize');
   if (handle) {
@@ -9097,6 +9181,17 @@ void window.nexusDesktop
     }
     applyLsideWidth();
     applyRsideWidth();
+  })
+  .catch(() => { /* keep the localStorage seed */ });
+
+// Workbench height share: localStorage paints the first frame, desktop.json is
+// authoritative so the value picked in 设置 › 外观 survives every launch.
+void window.nexusDesktop
+  .getWorkbenchShare()
+  .then((pct) => {
+    const share = clampWorkbenchShare(pct);
+    try { localStorage.setItem(WORKBENCH_SHARE_KEY, String(share)); } catch { /* storage unavailable */ }
+    applyWorkbenchShare(share);
   })
   .catch(() => { /* keep the localStorage seed */ });
 
