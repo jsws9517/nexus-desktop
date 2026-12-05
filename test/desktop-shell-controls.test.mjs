@@ -138,11 +138,17 @@ test('workbench panel height share is configurable in Desktop Settings › Appea
   assert.match(preload, /setWorkbenchShare: \(pct: number\) => ipcRenderer\.invoke\('nexus:setWorkbenchShare', pct\)/);
   assert.match(register, /CHANNELS\.getWorkbenchShare/);
   assert.match(register, /CHANNELS\.setWorkbenchShare/);
-  // The two growing rows divide the free height by flex-grow ratio.
+  // The two growing rows divide the free height by flex-grow ratio while the
+  // workbench is open (the session list fills the area when it is closed).
   assert.match(css, /--wb-grow: 3;/);
   assert.match(css, /--sess-grow: 1;/);
-  assert.match(css, /#session-list \{[^}]*flex: var\(--sess-grow, 1\) 1 0;/);
+  assert.match(css, /#session-list \{[^}]*flex: 1 1 0;/);
+  assert.match(css, /#sidebar\.wb-open #session-list \{ flex: var\(--sess-grow, 1\) 1 0; \}/);
+  assert.match(css, /#sidebar\.wb-open\.wb-full #session-list/);
   assert.match(css, /\.workbench-panel \{[\s\S]*?flex: var\(--wb-grow, 1\) 1 0;/);
+  // Closing the workbench must restore the session list, even at a 100% share.
+  assert.match(renderer, /sidebarEl\.classList\.toggle\('wb-open', open\)/);
+  assert.match(renderer, /sidebarEl\.classList\.toggle\('wb-full', pct >= 100\)/);
   // The appearance section offers the presets and clamps before persisting.
   assert.match(renderer, /for \(const pct of \[50, WORKBENCH_SHARE_DEFAULT, 100\]\) setShareOption\(pct\);/);
   assert.match(renderer, /clampWorkbenchShare\(parseInt\(shareSelect\.value, 10\)\)/);

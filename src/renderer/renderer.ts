@@ -765,6 +765,9 @@ function makeSidebarContext(sessionId: string): SidebarContext {
 /** Show/hide the workbench panel shell (entry state + panel visibility). */
 function setWorkbenchOpen(open: boolean): void {
   if (workbenchPanel) workbenchPanel.hidden = !open;
+  // The height split only applies while the panel is open; closing it must
+  // hand the whole free area back to the session list (even at a 100% share).
+  sidebarEl.classList.toggle('wb-open', open);
   workbenchBtn?.setAttribute('aria-expanded', String(open));
   workbenchBtn?.classList.toggle('open', open);
 }
@@ -9110,6 +9113,9 @@ function applyWorkbenchShare(share?: number): void {
   }
   sidebarEl.style.setProperty('--wb-grow', String(pct));
   sidebarEl.style.setProperty('--sess-grow', String(100 - pct));
+  // 100% hides the session rows outright (see styles.css); below that they
+  // share the free height by the flex-grow ratio.
+  sidebarEl.classList.toggle('wb-full', pct >= 100);
 }
 applyWorkbenchShare();
 
