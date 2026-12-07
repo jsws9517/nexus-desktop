@@ -198,6 +198,19 @@ export class SessionBudget {
     return this.evaluate();
   }
 
+  /**
+   * A harness recovery was injected for a hard breach: open a fresh
+   * no-progress window so the guard can fire again later. Not a full reset —
+   * steps and active wall clock keep accumulating, so the run-level limits
+   * still hold.
+   */
+  rearm(): void {
+    this.noProgressStreak = 0;
+    this.probes.clear();
+    this.softFired.clear();
+    this.hardFired.clear();
+  }
+
   snapshot(): SessionBudgetSnapshot {
     let topProbe: { key: string; count: number } | undefined;
     for (const [key, count] of this.probes) {

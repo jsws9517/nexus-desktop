@@ -211,9 +211,14 @@ test('e2e: arg-invalid failures with DIFFERENT args are repair attempts, not a s
   assert.equal(fake.aborted, 0, 'the turn must survive a varying-args repair loop');
 });
 
-test('e2e: the SAME bad args failing 3× in one turn still trips fail_seq (frugal tier)', async () => {
+test('e2e: the SAME bad args failing 3× steers once, then a second storm stops (frugal tier)', async () => {
+  // Phase 2 recover-first: the first storm injects a corrective steer and the
+  // turn continues; a second storm with no progress since that steer stops it.
   const script = [
     { type: 'turn_start', turn: 1 },
+    ...argInvalidCall('media/broken.mp4'),
+    ...argInvalidCall('media/broken.mp4'),
+    ...argInvalidCall('media/broken.mp4'),
     ...argInvalidCall('media/broken.mp4'),
     ...argInvalidCall('media/broken.mp4'),
     ...argInvalidCall('media/broken.mp4'),
@@ -224,10 +229,16 @@ test('e2e: the SAME bad args failing 3× in one turn still trips fail_seq (fruga
   await svc.runTurn('修复视频剪辑工具的参数');
 
   const stalls = emitted.filter((e) => e.type === 'repetition_stall');
-  assert.equal(stalls.length, 1, 'one fail_seq stall for one same-args storm');
+  assert.equal(stalls.length, 2, 'one steer verdict + one stop verdict');
   assert.equal(stalls[0].kind, 'fail_seq');
   assert.match(stalls[0].repr, /read_media_file:arg-invalid:/);
-  assert.equal(fake.aborted, 1, 'same-args failure storm still aborts the turn');
+  assert.equal(stalls[0].recovering, true, 'the first storm steers');
+  assert.equal(stalls[1].recovering, false, 'the second storm with no progress stops');
+  assert.ok(
+    fake.steers.some((s) => /<harness_correction kind="repetition">/.test(s.text)),
+    'the first storm injects the repetition steer',
+  );
+  assert.equal(fake.aborted, 1, 'a same-args storm that survives the steer still stops the turn');
 });
 
 test('e2e: fail_seq accumulates across core turn_start (one failure per LLM step)', async () => {
@@ -235,6 +246,7 @@ test('e2e: fail_seq accumulates across core turn_start (one failure per LLM step
   // RepetitionMonitor there, clearing failSeqCount after every single failed
   // tool call — so a 13-step rmdir storm never tripped the guard and the model
   // burned every turn. Counters must survive turn_start for the USER turn.
+  // Phase 2: the first 3-step storm steers, the second one stops the turn.
   const step = (i) => [
     { type: 'turn_start', turn: i },
     { type: 'tool_call_start', name: 'exec_command', args: { command: `rmdir variant ${i}` } },
@@ -247,14 +259,16 @@ test('e2e: fail_seq accumulates across core turn_start (one failure per LLM step
     },
     { type: 'turn_end', turn: i },
   ];
-  const script = [step(1), step(2), step(3)].flat();
+  const script = [step(1), step(2), step(3), step(4), step(5), step(6)].flat();
   const { svc, fake, emitted } = makeService(script);
 
   await svc.runTurn('清理临时目录');
 
   const stalls = emitted.filter((e) => e.type === 'repetition_stall');
-  assert.equal(stalls.length, 1, 'a 3-step same-class storm must trip fail_seq');
+  assert.equal(stalls.length, 2, 'a 6-step same-class storm trips fail_seq twice');
   assert.equal(stalls[0].kind, 'fail_seq');
+  assert.equal(stalls[0].recovering, true);
+  assert.equal(stalls[1].recovering, false);
   assert.equal(fake.aborted, 1, 'the storm now stops the turn instead of exhausting maxTurns');
 });
 

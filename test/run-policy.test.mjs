@@ -102,6 +102,7 @@ test('normalizer rejects garbage without widening a safety limit', () => {
     maxCycles: 10_000,
     turnsPerCycle: -3,
     streamIdleMs: 10,
+    toolExecMinutes: 100_000,
     continueOn: ['turn_cap', 'nonsense', 'budget'],
   });
   assert.deepEqual(n, {});
@@ -121,9 +122,32 @@ test('an explicit empty continueOn list is preserved (never auto-continue)', () 
   assert.deepEqual(p.continueOn, []);
 });
 
+test('tool silence budget: tier default, autonomy floor, explicit override', () => {
+  // A long silent build must not be killed at the 300s remote-watchdog value.
+  assert.equal(resolveRunPolicy({ spend: 'coding' }).toolExecMs, 30 * 60_000);
+  assert.equal(resolveRunPolicy({ spend: 'free' }).toolExecMs, 30 * 60_000);
+  assert.equal(resolveRunPolicy({ spend: 'token' }).toolExecMs, 15 * 60_000);
+  assert.equal(
+    resolveRunPolicy({ spend: 'token', permissionMode: 'unattended' }).toolExecMs,
+    60 * 60_000,
+    'unattended earns the longest silence budget',
+  );
+  assert.equal(
+    resolveRunPolicy({ spend: 'coding', settings: { toolExecMinutes: 45 } }).toolExecMs,
+    45 * 60_000,
+    'explicit minutes win',
+  );
+  assert.equal(
+    resolveRunPolicy({ spend: 'coding', settings: { toolExecMinutes: 5000 } }).toolExecMs,
+    30 * 60_000,
+    'out of range falls back to the tier default',
+  );
+});
+
 test('describeRunPolicy is a one-line, non-empty summary', () => {
   const line = describeRunPolicy(resolveRunPolicy({ spend: 'coding' }));
   assert.match(line, /turns\/cycle 300/);
   assert.match(line, /continuity auto/);
   assert.match(line, /run ≤ 360min/);
+  assert.match(line, /tool silence 30min/);
 });

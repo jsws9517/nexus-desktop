@@ -113,7 +113,16 @@ import {
   type RunBudgetPolicy,
   type RunContinuitySettings,
   type RunOrigin,
+  type RunStopKind,
 } from '../shared/run-policy.js';
+import {
+  RecoveryController,
+  GUARD_LINE,
+  GUARD_STEER,
+  buildResumePrompt,
+  guardStopKind,
+  type GuardKind,
+} from './recovery-policy.js';
 import {
   readSpendModeState,
   resolveSpendMode,
@@ -615,6 +624,17 @@ export class AgentService {
   private lastTurnVerdict: TurnVerdict | null = null;
   /** Session whose budget object is currently active (avoid cross-session bleed). */
   private sessionBudgetKey = '';
+  // ---- Run continuity (Phase 2): recover-first guards + auto-resume ---------
+  /** Recover-first policy for the current run (rebuilt at every runTurn). */
+  private recovery = new RecoveryController({ enabled: false });
+  /** Terminal stop of the last chat() cycle, captured from `turn_end`. */
+  private lastTerminalStop: { stopReason: string; abortReason?: string } | null = null;
+  /** Which guard asked for the last watchdog kill (maps the kill to a reason). */
+  private lastGuardKind: GuardKind | null = null;
+  /** Wall clock of the whole run, across auto-resumed cycles. */
+  private runStartedAt: number | null = null;
+  private runResumes = 0;
+  private maxRunResumes = 0;
   /**
    * Sentinel verdicts captured on `tool_call_start` (before the permission
    * bridge) and consumed by the core `preToolUse` hook (before execution).
@@ -2025,6 +2045,16 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         this.subagentQuotaHinted = false;
         this.resetCorrectionStep();
       } else if (event.type === 'turn_end') {
+        // Capture only the terminal stop of a chat() cycle. `tool_use` marks a
+        // step boundary inside the same cycle and must not overwrite the run's
+        // real outcome (auto-resume reads this after chat() returns).
+        const stopReason = typeof event.stopReason === 'string' ? event.stopReason : '';
+        if (stopReason && stopReason !== 'tool_use') {
+          this.lastTerminalStop = {
+            stopReason,
+            abortReason: typeof event.abortReason === 'string' ? event.abortReason : undefined,
+          };
+        }
         if (rep && this.toolCallsAcc.length > 0) {
           const rv = rep.noteToolSeq(this.toolCallsAcc);
           if (rv?.stalled) this.handleRepetitionGuard(rv);
@@ -2079,18 +2109,31 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
       this.onLog?.(
         'warn',
         `[thinking-guard] model "${model}" ${detail} with no progress — ` +
-          `aborting this turn to stop the token burn.`,
+          `steering to switch strategy before stopping the turn.`,
       );
+      // H7: a thinking-loop verdict is a harness watchdog kill, not a user
+      // keypress. Phase 2: steer first — a second loop with no progress since
+      // that steer is what actually stops the turn.
+      let recovered = false;
+      if (this.abortOnThinkingLoop) {
+        if (this.tryGuardRecover('thinking_loop')) {
+          recovered = true;
+          // Forget the current span so the guard can catch a second spin.
+          this.activeMonitor?.recoverStall();
+        }
+      }
       this.onEvent?.({
         type: 'thinking_stall',
         reason: stall.reason,
         thinkingTokens: stall.thinkingTokens,
         repeatCount: stall.repeatCount,
         loopKind: stall.loopKind,
-        aborting: this.abortOnThinkingLoop,
+        aborting: this.abortOnThinkingLoop && !recovered,
+        recovering: recovered,
       });
-      // H7: a thinking-loop verdict is a harness watchdog kill, not a user keypress.
-      if (this.abortOnThinkingLoop) this.agent?.abort?.('watchdog');
+      if (this.abortOnThinkingLoop && !recovered) {
+        this.agent?.abort?.('watchdog');
+      }
     } else {
       this.onLog?.(
         'warn',
@@ -2134,19 +2177,62 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
       );
       return;
     }
+    // Phase 2: one steer before the kill. A second storm with no progress since
+    // that steer still stops the turn (the model is not recovering).
+    const recovering = this.tryGuardRecover('repetition');
     this.onLog?.(
       'warn',
       `[repetition-guard] model "${model}" repeated the same ${rv.kind} ` +
-        `${rv.repeatCount} times (repr: ${rv.repr.slice(0, 80)}) — aborting this turn.`,
+        `${rv.repeatCount} times (repr: ${rv.repr.slice(0, 80)}) — ` +
+        (recovering ? 'steering to switch strategy.' : 'aborting this turn.'),
     );
     this.onEvent?.({
       type: 'repetition_stall',
       kind: rv.kind,
       repeatCount: rv.repeatCount,
       repr: rv.repr,
+      recovering,
     });
+    if (recovering) {
+      this.activeRepMonitor?.reset();
+      return;
+    }
     // H7: a repetition verdict is a harness watchdog kill, not a user keypress.
     this.agent?.abort?.('watchdog');
+  }
+
+  /**
+   * Recover-first guard decision.
+   *
+   * Injects a harness steer and returns true when the guard may continue;
+   * returns false when the caller must stop the turn exactly as before.
+   * `off` mode, a second trip of the same guard without progress, and the
+   * per-run recovery budget all fall through to the old kill.
+   */
+  private tryGuardRecover(kind: GuardKind): boolean {
+    // Record the source even when the recovery is refused: the auto-resume
+    // driver needs to know which guard ended the cycle.
+    this.lastGuardKind = kind;
+    const decision = this.recovery.tryRecover(kind);
+    if (!decision.recover) {
+      this.onLog?.(
+        'warn',
+        `[run-continuity] guard ${kind}: recovery refused (${decision.reason}) — stopping the turn`,
+      );
+      return false;
+    }
+    this.onLog?.(
+      'info',
+      `[run-continuity] guard ${kind}: recovery ${decision.attempt} — steering instead of aborting`,
+    );
+    this.onEvent?.({
+      type: 'guard_recover',
+      guard: kind,
+      attempt: decision.attempt,
+      reason: GUARD_LINE[kind],
+    });
+    this.agent?.enqueueSteer?.(GUARD_STEER[kind]);
+    return true;
   }
 
   // -------------------------------------------------------------------------
@@ -2193,8 +2279,19 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         setToolPolicy: (policy) => {
           this.toolPolicy = policy;
         },
-        // H7: a correction-controller abort is a harness watchdog kill, not a user keypress.
-        abort: () => this.agent?.abort?.('watchdog'),
+        // H7: a correction-controller abort is a harness watchdog kill, not a
+        // user keypress. Phase 2: the level-4 no-progress stop steers once
+        // before it gives up (same rule as the other guards).
+        abort: () => {
+          // A security-sentinel FATAL is a security kill: it must never be
+          // softened into a steer, and it must never auto-resume.
+          if (this.sentinelReadOnly) {
+            this.agent?.abort?.('security');
+            return;
+          }
+          if (this.tryGuardRecover('correction_l4')) return;
+          this.agent?.abort?.('watchdog');
+        },
         emit: (event) => this.onEvent?.(event as AgentEvent),
       },
     });
@@ -2446,6 +2543,9 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
       (a) => `${a.tool}:${hashText(JSON.stringify(a.args ?? {}))}`,
     );
     const breaches = this.getSessionBudget(cfg).noteStep({ outcome, probeKeys });
+    // Recover-first: a step that moved the deliverable clears the "steer did
+    // not help" marker for every guard.
+    if (outcome === 'progress') this.recovery.noteProgress();
     for (const breach of breaches) this.handleBudgetBreach(breach, stepSeq);
   }
 
@@ -2461,6 +2561,15 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
       evidence: breach.evidence,
     });
     if (breach.severity === 'hard') {
+      // Phase 2: one recovery with a fresh no-progress window before the kill.
+      // Steps and active wall clock keep accumulating, so the run-level limits
+      // still hold; only the "no progress on one approach" window is re-armed.
+      if (this.tryGuardRecover('session_budget')) {
+        const cfg = this.correctionConfig;
+        if (cfg) this.getSessionBudget(cfg).rearm();
+        this.agent?.enqueueSteer?.(formatBudgetSteer(breach));
+        return;
+      }
       this.activeCorrection?.forceTerminate(
         'loop_no_progress',
         `session budget exhausted: ${breach.kind}`,
@@ -2946,14 +3055,103 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
   }
 
   /**
-   * Run one raw agent turn under the turn monitor and report estimated usage.
+   * Run one USER/automation request, including the run-continuity loop.
+   *
+   * A single `chat()` call handles turn-cap checkpoints internally (the core
+   * keeps the same conversation). This wrapper handles the stops the core
+   * cannot resume by itself — a stalled stream, or a guard that stopped the
+   * turn because its steer did not help — by starting a bounded new cycle with
+   * a continuation prompt, exactly as a human pressing "continue" would.
+   *
+   * Only `runContinuity.mode = "auto"` resumes; `manual`/`off`, a user Stop, a
+   * security stop and a spent run budget never do. The run's wall clock is
+   * enforced across every resumed cycle, so the total is still bounded.
+   */
+  private async runTurn(input: string, origin: RunOrigin = 'user'): Promise<TurnUsage> {
+    const policy = this.resolveRunPolicy(origin);
+    this.recovery = new RecoveryController({
+      enabled: policy.continuity !== 'off',
+      // One steer per guard, then stop if it did not help.
+      maxPerKind: 1,
+      maxPerRun: 4,
+    });
+    this.lastGuardKind = null;
+    this.lastTerminalStop = null;
+    this.runStartedAt = Date.now();
+    // A fan-out sub-task has its own turn budget and result contract; resuming
+    // it here would duplicate work the parent is already accounting for.
+    const canResume = policy.continuity === 'auto' && origin !== 'fanout';
+    this.maxRunResumes = canResume ? Math.min(5, Math.max(1, policy.maxCycles)) : 0;
+    this.runResumes = 0;
+
+    let usage = await this.runTurnOnce(input, origin);
+    while (this.runResumes < this.maxRunResumes) {
+      const resume = this.resumableStopKind();
+      if (!resume) break;
+      if (!policy.continueOn.includes(resume.kind)) break;
+      if (policy.maxRunMs > 0 && Date.now() - this.runStartedAt >= policy.maxRunMs) {
+        this.onLog?.(
+          'warn',
+          `[run-continuity] not resuming after ${resume.kind}: run wall clock exhausted`,
+        );
+        break;
+      }
+      this.runResumes += 1;
+      this.onLog?.(
+        'info',
+        `[run-continuity] auto-resume ${this.runResumes}/${this.maxRunResumes} after ${resume.kind}: ${resume.line}`,
+      );
+      this.onEvent?.({
+        type: 'auto_resume',
+        attempt: this.runResumes,
+        maxAttempts: this.maxRunResumes,
+        reason: resume.kind,
+      });
+      usage = await this.runTurnOnce(buildResumePrompt(resume.line), origin);
+    }
+    if (this.runResumes > 0) {
+      this.onLog?.('info', `[run-continuity] run finished after ${this.runResumes} auto-resume(s)`);
+    }
+    return usage;
+  }
+
+  /**
+   * Why the cycle that just ended is resumable, or null when it is a real
+   * terminal state (done, user stop, security, spent budget).
+   */
+  private resumableStopKind(): { kind: RunStopKind; line: string } | null {
+    const stop = this.lastTerminalStop;
+    if (!stop) return null;
+    if (stop.stopReason === 'stalled') {
+      return { kind: 'stalled', line: 'the model stream stalled before the task finished' };
+    }
+    if (stop.stopReason === 'turns_exhausted') {
+      return { kind: 'turn_cap', line: 'the per-cycle turn budget was used up' };
+    }
+    // `deadline` is the core's bucket for harness-lifecycle kills. Only a
+    // watchdog kill (a guard) is resumable; a real turn-deadline expiry and a
+    // user/security abort are not (abortedByUser reports `abort`, security
+    // reports `security`).
+    if (stop.stopReason === 'deadline' && stop.abortReason === 'watchdog') {
+      const kind = guardStopKind(this.lastGuardKind ?? 'thinking_loop');
+      return { kind, line: GUARD_LINE[this.lastGuardKind ?? 'thinking_loop'] };
+    }
+    return null;
+  }
+
+  /**
+   * One `chat()` cycle under the turn monitor; reports estimated usage.
    * This is the single choke point every agent.chat() in this service flows
    * through (single turn, fan-out sub-tasks), so `completion` reflects the
    * actual streamed text + thinking and `prompt` the live context size.
    */
-  private async runTurn(input: string, origin: RunOrigin = 'user'): Promise<TurnUsage> {
+  private async runTurnOnce(input: string, origin: RunOrigin = 'user'): Promise<TurnUsage> {
     const agent = this.agent;
     if (!agent) throw new Error('Agent not initialized');
+    // Per-cycle captures: the terminal stop of THIS chat() and the guard (if
+    // any) that ended it. A checkpoint/resume inside chat() keeps them clean.
+    this.lastTerminalStop = null;
+    this.lastGuardKind = null;
     const spend = this.getSpendContext();
     // Resolve the run budget ONCE per run and remember it: Phase 1/2 read it
     // back when a checkpoint must be continued or a guard kill must be turned
@@ -2966,7 +3164,7 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     // the core's 5-minute default. The core resolves this BELOW the user's
     // `acp.timeouts` config, so an explicit setting always wins.
     try {
-      applyRuntimeTimeouts({ chunkIdleMs: runPolicy.streamIdleMs });
+      applyRuntimeTimeouts({ chunkIdleMs: runPolicy.streamIdleMs, toolExecMs: runPolicy.toolExecMs });
     } catch { /* applying a timeout must never break the turn */ }
     const monitor = new TurnMonitor({
       maxRepeat: spend.policy.maxRepeat,

@@ -187,13 +187,27 @@ type AgentEvent =
       runTurns: number;
       runMs: number;
     }
-  | { type: 'thinking_stall'; reason: string; thinkingTokens: number; repeatCount: number; aborting?: boolean }
+  | {
+      type: 'thinking_stall';
+      reason: string;
+      thinkingTokens: number;
+      repeatCount: number;
+      aborting?: boolean;
+      /** Phase 2: a steer was injected and the turn continues. */
+      recovering?: boolean;
+    }
   | {
       type: 'repetition_stall';
       kind: string;
       repeatCount: number;
       repr: string;
+      /** Phase 2: a steer was injected and the turn continues. */
+      recovering?: boolean;
     }
+  /** Recover-first: a guard tripped and the harness steered instead of stopping. */
+  | { type: 'guard_recover'; guard: string; attempt: number; reason: string }
+  /** A resumable stop was auto-continued in a new cycle. */
+  | { type: 'auto_resume'; attempt: number; maxAttempts: number; reason: string }
   // Evidence-based terminal verdict for the finished turn. `unclaimed` is
   // filtered out by the renderer; every other status is visible so a turn can
   // never end looking successful when the harness could not verify it.
@@ -2507,9 +2521,13 @@ function handleEvent(event: AgentEvent): void {
       title.textContent = `⚠️ ${zhS ? '检测到' : 'Detected '} ${reason}`;
       const body = document.createElement('div');
       body.className = 'thinking-stall-body';
-      body.textContent = event.aborting
-        ? t('thinkingStallAbort', { n: fmtNum(event.thinkingTokens) })
-        : t('thinkingStallWarn', { n: fmtNum(event.thinkingTokens) });
+      body.textContent = event.recovering
+        ? getUiLang() === 'zh-CN'
+          ? '已注入纠偏提示，本轮继续（先不中止）。'
+          : 'Injected a corrective steer — the turn continues.'
+        : event.aborting
+          ? t('thinkingStallAbort', { n: fmtNum(event.thinkingTokens) })
+          : t('thinkingStallWarn', { n: fmtNum(event.thinkingTokens) });
       bubble.appendChild(title);
       bubble.appendChild(body);
       wrap.appendChild(bubble);
@@ -2678,14 +2696,37 @@ function handleEvent(event: AgentEvent): void {
       break;
     }
     case 'repetition_stall': {
-      // The desktop repetition guard decided the model is spinning and aborted
-      // the turn. Without this line the user just sees the stream stop with
-      // no explanation — the same "silent strike" class of symptom.
+      // The desktop repetition guard decided the model is spinning. Phase 2:
+      // the first time it injects a corrective steer and the turn continues;
+      // only a second storm with no progress stops the turn.
+      const zh = getUiLang() === 'zh-CN';
       addSystem(
-        (getUiLang() === 'zh-CN'
-          ? `⚠️ 检测到 ${event.kind} 重复 ${event.repeatCount} 次，已中止本轮以避免空转。`
-          : `⚠️ Detected ${event.kind} repetition ${event.repeatCount}× — aborted this turn to stop the spin.`) +
+        (event.recovering
+          ? zh
+            ? `↻ 检测到 ${event.kind} 重复 ${event.repeatCount} 次，已注入纠偏提示后继续（不中止本轮）。`
+            : `↻ Detected ${event.kind} repetition ${event.repeatCount}× — injected a corrective steer and continued.`
+          : zh
+            ? `⚠️ 检测到 ${event.kind} 重复 ${event.repeatCount} 次且纠偏后仍无进展，已中止本轮以避免空转。`
+            : `⚠️ Detected ${event.kind} repetition ${event.repeatCount}× and no progress after the steer — aborted this turn to stop the spin.`) +
           (event.repr ? ` (repr: ${event.repr})` : ''),
+      );
+      break;
+    }
+    case 'guard_recover': {
+      // Recover-first: a guard tripped and we steered instead of killing the
+      // turn. Shown so the reason for the extra step is visible.
+      addSystem(
+        getUiLang() === 'zh-CN'
+          ? `↻ 检测到「${event.reason}」，已注入纠偏提示并继续（第 ${event.attempt} 次）。`
+          : `↻ Guard tripped (${event.reason}) — injected a corrective steer and continued (attempt ${event.attempt}).`,
+      );
+      break;
+    }
+    case 'auto_resume': {
+      addSystem(
+        getUiLang() === 'zh-CN'
+          ? `↻ 本轮暂停后可恢复：自动续跑 ${event.attempt}/${event.maxAttempts}（原因：${event.reason}）。已完成的工作保留。`
+          : `↻ Resumable stop — auto-resuming ${event.attempt}/${event.maxAttempts} (reason: ${event.reason}). Work so far is kept.`,
       );
       break;
     }

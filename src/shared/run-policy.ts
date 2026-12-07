@@ -67,6 +67,8 @@ export interface RunContinuitySettings {
   subAgentTurnsPerCycle?: number;
   /** Stream idle window (ms) for this tier. 0/absent = tier default. */
   streamIdleMs?: number;
+  /** Longest silence (minutes) a single tool call may have before it is killed. */
+  toolExecMinutes?: number;
   continueOn?: RunStopKind[];
 }
 
@@ -78,6 +80,8 @@ export interface RunBudgetPolicy {
   subAgentTurnsPerCycle: number;
   /** Stream idle window (ms) the core applies for this run. */
   streamIdleMs: number;
+  /** Longest silence (ms) a single tool call may have. */
+  toolExecMs: number;
   /** Hard wall clock for the whole run (ms). 0 = unlimited. */
   maxRunMs: number;
   maxCycles: number;
@@ -106,20 +110,20 @@ export const DEFAULT_RUN_CONTINUITY: Required<
 /** Per-tier defaults. `turns: 0` = do not relax a configured value. */
 const TIER_DEFAULTS: Record<
   SpendMode,
-  { turns: number; subAgentTurns: number; streamIdleMs: number; continuity: ContinuityMode }
+  { turns: number; subAgentTurns: number; streamIdleMs: number; toolExecMs: number; continuity: ContinuityMode }
 > = {
   // Pay-per-call: frugality is the constraint. Keep today's behaviour unless
   // the user opts in via desktop.json runContinuity.
-  token: { turns: 0, subAgentTurns: 0, streamIdleMs: 300_000, continuity: 'manual' },
+  token: { turns: 0, subAgentTurns: 0, streamIdleMs: 300_000, toolExecMs: 900_000, continuity: 'manual' },
   // Subscription plan: the quota is the backstop, so long tasks must not be
   // cut by a per-chat turn cap.
-  coding: { turns: 300, subAgentTurns: 90, streamIdleMs: 600_000, continuity: 'auto' },
+  coding: { turns: 300, subAgentTurns: 90, streamIdleMs: 600_000, toolExecMs: 1_800_000, continuity: 'auto' },
   // Free tier: money is not the constraint but the rate limit is. Patient.
-  free: { turns: 200, subAgentTurns: 60, streamIdleMs: 600_000, continuity: 'auto' },
+  free: { turns: 200, subAgentTurns: 60, streamIdleMs: 600_000, toolExecMs: 1_800_000, continuity: 'auto' },
 };
 
 /** Floor earned by an explicitly autonomous run (unattended mode / automation). */
-const AUTONOMY_FLOOR = { turns: 300, subAgentTurns: 90, streamIdleMs: 600_000 };
+const AUTONOMY_FLOOR = { turns: 300, subAgentTurns: 90, streamIdleMs: 600_000, toolExecMs: 3_600_000 };
 
 export const RUN_POLICY_LIMITS = {
   turnsMin: 1,
@@ -131,6 +135,8 @@ export const RUN_POLICY_LIMITS = {
   maxCyclesMax: 200,
   streamIdleMinMs: 5_000,
   streamIdleMaxMs: 60 * 60 * 1000,
+  toolExecMinMinutes: 1,
+  toolExecMaxMinutes: 240,
 } as const;
 
 export function isContinuityMode(v: unknown): v is ContinuityMode {
@@ -181,6 +187,12 @@ export function normalizeRunContinuity(raw: unknown): RunContinuitySettings {
     RUN_POLICY_LIMITS.streamIdleMaxMs,
   );
   if (idle !== undefined) out.streamIdleMs = idle;
+  const toolMin = intInRange(
+    r.toolExecMinutes,
+    RUN_POLICY_LIMITS.toolExecMinMinutes,
+    RUN_POLICY_LIMITS.toolExecMaxMinutes,
+  );
+  if (toolMin !== undefined) out.toolExecMinutes = toolMin;
   if (Array.isArray(r.continueOn)) {
     const kinds = r.continueOn.filter(isRunStopKind);
     // An empty list is meaningful ("never auto-continue") only when the user
@@ -225,6 +237,9 @@ export function resolveRunPolicy(input: {
   const streamIdleMs =
     settings.streamIdleMs ??
     Math.max(tier.streamIdleMs, autonomous ? AUTONOMY_FLOOR.streamIdleMs : 0);
+  const toolExecMs =
+    (settings.toolExecMinutes !== undefined ? settings.toolExecMinutes * 60_000 : 0) ||
+    Math.max(tier.toolExecMs, autonomous ? AUTONOMY_FLOOR.toolExecMs : 0);
 
   const continuity: ContinuityMode =
     settings.mode ?? (autonomous ? 'auto' : tier.continuity);
@@ -235,6 +250,7 @@ export function resolveRunPolicy(input: {
     turnsPerCycle,
     subAgentTurnsPerCycle,
     streamIdleMs,
+    toolExecMs,
     maxRunMs: maxMinutes > 0 ? maxMinutes * 60_000 : 0,
     maxCycles,
     continuity,
@@ -256,6 +272,7 @@ export function describeRunPolicy(policy: RunBudgetPolicy): string {
     `turns/cycle ${policy.turnsPerCycle || 'configured'}`,
     `sub-agent ${policy.subAgentTurnsPerCycle || 'configured'}`,
     `stream idle ${Math.round(policy.streamIdleMs / 1000)}s`,
+    `tool silence ${Math.round(policy.toolExecMs / 60_000)}min`,
     `run ≤ ${wall}`,
     `cycles ≤ ${policy.maxCycles}`,
     `continuity ${policy.continuity}`,
