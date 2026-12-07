@@ -4226,6 +4226,7 @@ function resetViewState(): void {
   if (curAssistant) curAssistant.stream.classList.remove('streaming');
   disposeAllInlineCards();
   messagesEl.innerHTML = '';
+  fanoutCardEl = null; // the wiped pane detaches the handle; heal on next render
   toolCards.clear();
   tasks.clear();
   renderTasks();
@@ -5876,7 +5877,11 @@ function declareCoreRun(sessionId: string, graphId?: string, taskOrder?: string[
 }
 
 function renderFanoutCard(run: SubAgentRun): void {
-  if (!fanoutCardEl) {
+  // `resetViewState()` / `renderMessageWindow()` wipe the pane on a tab switch
+  // or worker restart, which detaches the previous handle. Reuse it only while it
+  // is still in the document — otherwise the whole card (and its live progress)
+  // would be rendered into an orphaned node and never shown.
+  if (!fanoutCardEl || !fanoutCardEl.isConnected) {
     fanoutCardEl = document.createElement('div');
     fanoutCardEl.className = 'fanout-execution-card';
     fanoutCardEl.style.cssText = `
@@ -5888,6 +5893,11 @@ function renderFanoutCard(run: SubAgentRun): void {
     `;
     messagesEl.appendChild(fanoutCardEl);
   }
+
+  // Rebuild in place instead of appending: a restored batch and its replayed
+  // live events can both render the same run, and appending stacked duplicate
+  // headers/task lists under the previous ones (another form of stale cards).
+  fanoutCardEl.replaceChildren();
 
   const header = document.createElement('div');
   header.style.cssText = `
@@ -6060,8 +6070,14 @@ function handleFanoutEnd(sessionId: string, tasks: SubTaskResult[]): void {
     });
   }
 
-  // Update the card with final results
-  if (fanoutCardEl) {
+  // Update the card with final results. A restart/tab switch can detach the
+  // handle while the batch is still live: re-attach before painting so the final
+  // state is not written into an orphaned node (the batch would silently vanish
+  // from the transcript after every worker reload).
+  if ((!fanoutCardEl || !fanoutCardEl.isConnected) && run.sessionId === currentSessionId) {
+    renderFanoutCard(run);
+  }
+  if (fanoutCardEl?.isConnected) {
     fanoutCardEl.innerHTML = '';
     const interrupted = tasks.some((task) => task.status === 'cancelled');
     const header = document.createElement('div');
@@ -6131,7 +6147,12 @@ function handleFanoutError(sessionId: string, error: string): void {
   const run = subAgentRuns.get(fanoutRunKey(sessionId));
   if (!run) return;
 
-  if (fanoutCardEl) {
+  // Same re-attach rule as handleFanoutEnd: a cleared pane must not swallow the
+  // error closure that § sweepStuckSubAgentRuns wants the user to see.
+  if ((!fanoutCardEl || !fanoutCardEl.isConnected) && run.sessionId === currentSessionId) {
+    renderFanoutCard(run);
+  }
+  if (fanoutCardEl?.isConnected) {
     fanoutCardEl.innerHTML = '';
     const header = document.createElement('div');
     header.style.cssText = `

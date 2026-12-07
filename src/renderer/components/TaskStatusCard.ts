@@ -10,6 +10,10 @@ interface TaskStatusCardProps {
 }
 
 let tooltipElement: HTMLDivElement | null = null;
+/** Card the tooltip is pinned to, or null while hidden. */
+let activeCard: HTMLElement | null = null;
+/** Watches the document for the hovered card being removed (see `startAnchorWatch`). */
+let anchorObserver: MutationObserver | null = null;
 
 function getTooltipElement(): HTMLDivElement {
   if (!tooltipElement) {
@@ -21,31 +25,64 @@ function getTooltipElement(): HTMLDivElement {
   return tooltipElement;
 }
 
+function stopAnchorWatch(): void {
+  anchorObserver?.disconnect();
+  anchorObserver = null;
+}
+
 function hideTooltip(): void {
-  const tooltip = getTooltipElement();
-  tooltip.style.display = 'none';
+  stopAnchorWatch();
+  activeCard = null;
+  if (!tooltipElement || tooltipElement.style.display === 'none') return;
+  tooltipElement.style.display = 'none';
+  tooltipElement.innerHTML = '';
+}
+
+/**
+ * The hovered card can disappear without a `mouseleave`: the transcript and the
+ * sidebar panels rebuild their lists with `replaceChildren()` / `innerHTML = ''`
+ * on every worker event, and `resetViewState()` wipes the pane on a tab switch or
+ * worker restart. Removing the node under the pointer fires no mouseleave, so a
+ * purely event-driven tooltip stays pinned at its old screen position — the
+ * "ghost card" that survives a reload. A mutation observer only runs on an actual
+ * DOM change (unlike a per-frame poll), and it fires after the card is gone.
+ */
+function startAnchorWatch(): void {
+  if (anchorObserver || typeof MutationObserver === 'undefined') return;
+  anchorObserver = new MutationObserver(() => {
+    if (!activeCard || !activeCard.isConnected) hideTooltip();
+  });
+  anchorObserver.observe(document.body, { childList: true, subtree: true });
 }
 
 function showTooltip(card: HTMLElement, content: string): void {
   const tooltip = getTooltipElement();
   tooltip.innerHTML = content;
+  // Measure while invisible: a `display:block` before positioning paints the
+  // panel for one frame at its previous coordinates, which itself looks like a
+  // leftover card when the previous anchor was elsewhere.
+  tooltip.style.visibility = 'hidden';
   tooltip.style.display = 'block';
 
   const rect = card.getBoundingClientRect();
   const tooltipRect = tooltip.getBoundingClientRect();
-  
+
   let left = rect.left;
   let top = rect.bottom + 8;
-  
+
   if (left + tooltipRect.width > window.innerWidth) {
-    left = window.innerWidth - tooltipRect.width - 10;
+    left = Math.max(4, window.innerWidth - tooltipRect.width - 10);
   }
   if (top + tooltipRect.height > window.innerHeight) {
-    top = rect.top - tooltipRect.height - 8;
+    top = Math.max(4, rect.top - tooltipRect.height - 8);
   }
-  
+
   tooltip.style.left = `${left}px`;
   tooltip.style.top = `${top}px`;
+  tooltip.style.visibility = '';
+
+  activeCard = card;
+  startAnchorWatch();
 }
 
 const statusIcons: Record<SubTaskStatus, string> = {
@@ -153,31 +190,58 @@ export function TaskStatusCard({
 }
 
 export function initTaskStatusCardTooltips(): void {
-  let currentCard: HTMLElement | null = null;
-
   document.addEventListener('mouseenter', (e) => {
     // The event target can be the document/text node itself (not an Element),
     // which used to throw "e.target.closest is not a function" in the console.
     if (!(e.target instanceof Element)) return;
     const card = e.target.closest('.task-status-card') as HTMLElement | null;
-    if (card && card !== currentCard) {
-      currentCard = card;
-      const tooltipContent = card.getAttribute('data-tooltip');
-      if (tooltipContent) {
-        showTooltip(card, tooltipContent);
-      }
+    if (!card) {
+      // Pointer left the last anchor (possibly one that was already detached):
+      // never keep a tooltip alive for a card that is no longer under it.
+      if (activeCard) hideTooltip();
+      return;
+    }
+    if (card === activeCard) return;
+    const tooltipContent = card.getAttribute('data-tooltip');
+    if (tooltipContent) {
+      showTooltip(card, tooltipContent);
+    } else {
+      hideTooltip();
     }
   }, true);
 
   document.addEventListener('mouseleave', (e) => {
     if (!(e.target instanceof Element)) return;
     const card = e.target.closest('.task-status-card') as HTMLElement | null;
-    if (card && card === currentCard) {
-      const relatedTarget = e.relatedTarget as HTMLElement;
-      if (!relatedTarget || !card.contains(relatedTarget)) {
-        currentCard = null;
-        hideTooltip();
-      }
+    if (card && card === activeCard) {
+      const relatedTarget = e.relatedTarget as Node | null;
+      if (!relatedTarget || !card.contains(relatedTarget)) hideTooltip();
     }
   }, true);
+
+  // The tooltip is `position: fixed`, so it cannot follow its anchor. A scroll of
+  // the container that actually holds the card (transcript autoscroll while
+  // streaming, panel scrolling, a resize, window blur) moves it away from a
+  // stationary pointer — hide rather than leave the panel floating over
+  // unrelated content. Scrolls INSIDE the card (its own overflow) or of
+  // unrelated containers must not kill the tooltip.
+  const hide = (): void => hideTooltip();
+  document.addEventListener(
+    'scroll',
+    (e) => {
+      if (!activeCard) return;
+      const target = e.target;
+      if (target === document || target === document.documentElement) {
+        hideTooltip();
+        return;
+      }
+      if (target instanceof Element && target.contains(activeCard)) hideTooltip();
+    },
+    true,
+  );
+  window.addEventListener('resize', hide);
+  window.addEventListener('blur', hide);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) hideTooltip();
+  });
 }
