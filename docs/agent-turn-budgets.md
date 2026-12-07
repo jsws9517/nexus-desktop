@@ -30,6 +30,10 @@ mitigation was a relaxation gated on
 missed `auto` users, scheduled runs, and any follow-up ("继续") classified as
 `chat`.
 
+Phase 0 fixed the policy and the counters; Phase 1 (core, landed) removed the
+kill at the source: the core now continues in a new cycle and calls the run
+budget the only hard stop (see "Core checkpoint" below).
+
 **Terminal vs resumable** (target contract):
 
 - Terminal: `done`, user Stop (`esc`/`user`), `security`, run budget exhausted.
@@ -158,7 +162,8 @@ whether to resume.
 - `src/shared/run-policy.ts` — tier defaults, autonomy floor, normalizer,
   `resolveRunPolicy()`, `describeRunPolicy()`
 - `src/agent/service.ts` — `runTurn(input, origin)` (resolve → apply floors →
-  restore), `resolveRunPolicy()`, `beginCorrectionTurn()`, `noteSessionProgress()`
+  restore → `setRunPolicy`), `resolveRunPolicy()`, `beginCorrectionTurn()`,
+  `noteSessionProgress()`, `/billing long`
 - `src/agent/desktop-config.ts` — `readRunContinuity()`,
   `readSpendModeOverride()` (legacy floor)
 - `src/agent/session-budget.ts` — run-scoped `SessionBudget`, active wall
@@ -166,7 +171,10 @@ whether to resume.
 - `src/agent/correction-config.ts` — `CorrectionConfig`, defaults, spend scale
 - core `nexus-coder/src/llm/timeout-config.ts` — runtime timeout layer (merge)
 - core `nexus-coder/src/agent.ts` — `abort()` attribution,
-  `getAbortReason()`, `runLlmTurn()` turn cap
+  `getAbortReason()`, `runLlmTurn()` checkpoint (`checkpointDecision`),
+  `setRunPolicy()` / `getRunProgress()`
+- core `nexus-coder/src/run-policy.ts` — `RunPolicy`, `DEFAULT_RUN_POLICY`,
+  `checkpointDecision()`, `describeRunBudget()`
 
 ## How to change a budget (cheat sheet)
 
@@ -186,13 +194,33 @@ whether to resume.
   policy (`describeRunPolicy`); `/billing long` prints the raw settings and
   accepts `auto|manual|off`, `minutes <n>`, `cycles <n>`.
 
+## Core checkpoint (Phase 1, landed)
+
+`src/run-policy.ts` in **nexus-coder** and `Agent.setRunPolicy()` make the
+per-cycle cap a real checkpoint:
+
+- At `currentTurn > maxTurns` the core calls `checkpointDecision()` instead of
+  ending the task. `auto` starts a new cycle (same conversation, tools, plan,
+  context) and emits `run_checkpoint { action: 'resume', cycle, maxCycles,
+  turnsPerCycle, runTurns, runMs }`; `manual` pauses at the boundary with
+  `action: 'pause'` plus the resumable `turns_exhausted` reason; `off` is the
+  legacy behaviour.
+- The run limits (`maxCycles`, `maxTurnsPerRun`, `maxRunMs`) are checked
+  *before* the mode, so `auto` can never out-live them. A run that spends one
+  stops with the terminal `run_budget` reason (blocked notice + evidence such
+  as `run budget exhausted: cycles 30/30 · turns 9000 · wall clock 361/360
+  min`), not with an endless loop and not with a misleading "exhausted" failure.
+- Core defaults (standalone CLI/ACP): `auto`, 4 cycles, no wall clock. The
+  desktop overrides them per run with the resolved `runContinuity` (coding:
+  `auto` / 30 cycles / 6h).
+- The desktop renders a system line on every checkpoint (`↻ … segment 2/30`)
+  and logs it, so a long unattended run is legible instead of looking like it
+  restarted.
+
 ## Roadmap (remaining phases)
 
-1. **Core checkpoint** — `runLlmTurn()` emits `run_checkpoint` and continues in
-   a new cycle instead of `turns_exhausted`; run-level cap
-   (`maxTurnsPerRun` / `maxRunMs` / `maxCycles`) is the only hard turn stop.
-2. **Recover-first guards** — thinking loop / repetition / correction L4 /
+1. **Recover-first guards** — thinking loop / repetition / correction L4 /
    session budget / idle stream become steer → pause → resume; abort only after
    two cycles without progress.
-3. **Crash recovery** — persist run state, resume a `turn_lost` run after a
+2. **Crash recovery** — persist run state, resume a `turn_lost` run after a
    worker/app restart (auto for automation/unattended, prompt for interactive).

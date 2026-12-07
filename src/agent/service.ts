@@ -2038,6 +2038,21 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         // gate itself already produced the correction, so the controller does
         // not need to inject a second one.
         this.recordRejectedStepBoundary(event);
+      } else if (event.type === 'run_checkpoint') {
+        // The per-cycle turn cap is a checkpoint, not the end of the task: the
+        // core keeps the same conversation and starts a new cycle. Nothing to
+        // reset here (the desktop guards are run-scoped), but log it so a long
+        // unattended run is diagnosable from the worker log.
+        const action = event.action as 'resume' | 'pause';
+        const cycle = Number(event.cycle) || 1;
+        const maxCycles = Number(event.maxCycles) || 1;
+        const runTurns = Number(event.runTurns) || 0;
+        const runMs = Number(event.runMs) || 0;
+        this.onLog?.(
+          'info',
+          `[run-policy] checkpoint ${action} · cycle ${cycle}/${maxCycles} · ` +
+            `${runTurns} turns · ${Math.round(runMs / 60_000)} min`,
+        );
       } else if (event.type === 'cache_file_saved') {
         const filePath = event.filePath as string | undefined;
         const sessionId = event.sessionId as string | null;
@@ -3005,6 +3020,20 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         'info',
         `[run-policy] ${runPolicy.reason} · maxTurns ${originalMaxTurns}→${agent.maxTurns}`,
       );
+    }
+
+    // Hand the run-level budget to the core (Phase 1). The per-cycle turn cap
+    // is a CHECKPOINT: the core keeps the same conversation/tools/plan and
+    // starts a new cycle until one of these run limits is spent. A wall-clock
+    // stop there is reported as a clean `run_budget` terminal, not an abort.
+    try {
+      agent.setRunPolicy?.({
+        mode: runPolicy.continuity,
+        maxCycles: runPolicy.maxCycles,
+        maxRunMs: runPolicy.maxRunMs,
+      });
+    } catch (err) {
+      this.onLog?.('warn', `run policy: core policy not applied: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     try {

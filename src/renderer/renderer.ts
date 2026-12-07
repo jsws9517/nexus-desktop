@@ -175,6 +175,18 @@ type AgentEvent =
     }
   | { type: 'rollback_restored'; restored: number; backupPath: string }
   | { type: 'session_end' }
+  /** A per-cycle checkpoint (core run continuity): `resume` means the run
+   *  continued in a new cycle, `pause` means it stopped at a resumable
+   *  boundary. The turn is not over on `resume`. */
+  | {
+      type: 'run_checkpoint';
+      action: 'resume' | 'pause';
+      cycle: number;
+      maxCycles: number;
+      turnsPerCycle: number;
+      runTurns: number;
+      runMs: number;
+    }
   | { type: 'thinking_stall'; reason: string; thinkingTokens: number; repeatCount: number; aborting?: boolean }
   | {
       type: 'repetition_stall';
@@ -2647,6 +2659,22 @@ function handleEvent(event: AgentEvent): void {
       // on turn_end causes a race where the renderer lets the user send a new
       // message while the core is still processing tool results.
       void refreshSessionStats();
+      break;
+    }
+    case 'run_checkpoint': {
+      // The per-cycle turn cap is a checkpoint, not the end of the task. Say so
+      // once per cycle: a long unattended run otherwise looks like it restarted
+      // from scratch (the step counter in the status bar goes back to 1).
+      const minutes = Math.max(1, Math.round(event.runMs / 60_000));
+      const text =
+        event.action === 'resume'
+          ? getUiLang() === 'zh-CN'
+            ? `↻ 已到本段回合上限，自动进入第 ${event.cycle}/${event.maxCycles} 段（累计 ${event.runTurns} 步 · ${minutes} 分钟）`
+            : `↻ Cycle turn cap reached — continuing in segment ${event.cycle}/${event.maxCycles} (${event.runTurns} steps · ${minutes} min)`
+          : getUiLang() === 'zh-CN'
+            ? `⏸ 已到本段回合上限（${event.cycle}/${event.maxCycles} 段）。工作已保存，发送新消息即可继续。`
+            : `⏸ Cycle turn cap reached (segment ${event.cycle}/${event.maxCycles}). Work is saved — send a new message to continue.`;
+      addSystem(text);
       break;
     }
     case 'repetition_stall': {

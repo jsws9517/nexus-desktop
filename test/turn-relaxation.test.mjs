@@ -73,6 +73,11 @@ function makeAgent({ mode = 'unattended' } = {}) {
     a.maxTurnsDuringChat = a.maxTurns;
     a.subTurnsDuringChat = { ...a.subTurns };
   };
+  a.runPolicies = [];
+  a.setRunPolicy = function setRunPolicy(p) {
+    a.runPolicies.push({ ...p });
+    return { ...p };
+  };
   a.abort = () => {};
   a.enqueueSteer = () => true;
   a.getCurrentSessionId = () => 'turn-relax-session';
@@ -236,6 +241,73 @@ test('turn budgets are restored even when chat() throws', async () => {
 
     assert.equal(agent.maxTurns, 25, 'parent maxTurns restored after throw');
     assert.deepEqual(agent.subTurns, original, 'sub-agent budgets restored after throw');
+  } finally {
+    clearDesktopConfig();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The RUN budget handed to the core (Phase 1): the per-cycle cap becomes a
+// checkpoint, and these limits are the only hard turn stop.
+// ---------------------------------------------------------------------------
+
+test('coding hands the core an auto-continue run policy with the 6h wall clock', async () => {
+  setDesktopConfig({ spendMode: { default: 'coding' } });
+  try {
+    const agent = makeAgent({ mode: 'prompt' });
+    const svc = makeService(agent);
+
+    await svc.runTurn(CODING_INPUT);
+
+    assert.equal(agent.runPolicies.length, 1, 'exactly one run policy per run');
+    assert.deepEqual(agent.runPolicies[0], {
+      mode: 'auto',
+      maxCycles: 30,
+      maxRunMs: 6 * 60 * 60 * 1000,
+    });
+  } finally {
+    clearDesktopConfig();
+  }
+});
+
+test('token hands the core a manual policy (no surprise auto-continue)', async () => {
+  setDesktopConfig({ spendMode: { default: 'token' } });
+  try {
+    const agent = makeAgent({ mode: 'prompt' });
+    const svc = makeService(agent);
+
+    await svc.runTurn(CODING_INPUT);
+
+    assert.equal(agent.runPolicies[0].mode, 'manual');
+  } finally {
+    clearDesktopConfig();
+  }
+});
+
+test('runContinuity.mode "off" is passed through to the core', async () => {
+  setDesktopConfig({ spendMode: { default: 'coding' }, runContinuity: { mode: 'off' } });
+  try {
+    const agent = makeAgent({ mode: 'prompt' });
+    const svc = makeService(agent);
+
+    await svc.runTurn(CODING_INPUT);
+
+    assert.equal(agent.runPolicies[0].mode, 'off', 'legacy behaviour on request');
+  } finally {
+    clearDesktopConfig();
+  }
+});
+
+test('a core without setRunPolicy (older pin) still runs the turn', async () => {
+  setDesktopConfig({ spendMode: { default: 'coding' } });
+  try {
+    const agent = makeAgent({ mode: 'prompt' });
+    delete agent.setRunPolicy;
+    const svc = makeService(agent);
+
+    await svc.runTurn(CODING_INPUT);
+
+    assert.equal(agent.maxTurnsDuringChat, 300, 'turn floors still apply');
   } finally {
     clearDesktopConfig();
   }
