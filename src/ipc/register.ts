@@ -900,6 +900,34 @@ export function registerIpc(ctx: IpcContext): void {
     return { ok: true };
   });
   ipcMain.handle(CHANNELS.getOpenTabs, (): OpenTabInfo[] => sessionWorkers.tabs());
+  // Phase 3 crash recovery: route to the tab's own worker. The renderer's
+  // Resume button is fire-and-forget (a run can take hours), so the handler
+  // returns as soon as the worker accepted the resume.
+  ipcMain.handle(CHANNELS.resumeRun, async (_e, params: { sessionId?: unknown }): Promise<{ ok: boolean; reason?: string }> => {
+    const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : '';
+    if (!sessionId || !sessionWorkers.isLive(sessionId)) {
+      return { ok: false, reason: 'session not open' };
+    }
+    try {
+      return await sessionWorkers.request<{ ok: boolean; reason?: string }>(sessionId, 'resumeRun');
+    } catch (err) {
+      log(`resumeRun(${sessionId}) failed: ${err instanceof Error ? err.message : String(err)}`);
+      return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  ipcMain.handle(CHANNELS.discardRunRecovery, (_e, params: { sessionId?: unknown }): { ok: boolean } => {
+    const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : '';
+    if (!sessionId || !sessionWorkers.isLive(sessionId)) return { ok: false };
+    // The record is a file owned by the worker's config dir; the worker method
+    // is the single writer, so route through it rather than deleting here.
+    try {
+      const res = sessionWorkers.request<{ ok: boolean }>(sessionId, 'discardRunRecovery');
+      void res.catch(() => {});
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
   // Per-session provider/model/status reads for the active tab's override UI.
   ipcMain.handle(CHANNELS.getTabStatus, async (_e, params: { sessionId?: unknown }) => {
     const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : '';

@@ -161,6 +161,10 @@ export const CHANNELS = {
   closeSession: 'nexus:closeSession',
   getOpenTabs: 'nexus:getOpenTabs',
   getTabStatus: 'nexus:getTabStatus',
+  // Phase 3 crash recovery: continue / discard a run an interrupted worker left
+  // behind (routed to the owning session worker).
+  resumeRun: 'nexus:resumeRun',
+  discardRunRecovery: 'nexus:discardRunRecovery',
   openFolder: 'nexus:openFolder',
   openFile: 'nexus:openFile',
   revealFile: 'nexus:revealFile',

@@ -226,6 +226,16 @@ export class TurnMonitor {
     this.stallFired = true;
   }
 
+  /**
+   * Recover-first: a steer was injected instead of aborting. Forget the
+   * current thinking span and allow ONE more verdict, so the guard can still
+   * catch a model that ignores the steer.
+   */
+  recoverStall(): void {
+    this.noteProgress();
+    this.stallFired = false;
+  }
+
   get thinkingEstimate(): number {
     return estimateTokens(this.thinkingChars);
   }

@@ -175,13 +175,39 @@ type AgentEvent =
     }
   | { type: 'rollback_restored'; restored: number; backupPath: string }
   | { type: 'session_end' }
-  | { type: 'thinking_stall'; reason: string; thinkingTokens: number; repeatCount: number; aborting?: boolean }
+  /** A per-cycle checkpoint (core run continuity): `resume` means the run
+   *  continued in a new cycle, `pause` means it stopped at a resumable
+   *  boundary. The turn is not over on `resume`. */
+  | {
+      type: 'run_checkpoint';
+      action: 'resume' | 'pause';
+      cycle: number;
+      maxCycles: number;
+      turnsPerCycle: number;
+      runTurns: number;
+      runMs: number;
+    }
+  | {
+      type: 'thinking_stall';
+      reason: string;
+      thinkingTokens: number;
+      repeatCount: number;
+      aborting?: boolean;
+      /** Phase 2: a steer was injected and the turn continues. */
+      recovering?: boolean;
+    }
   | {
       type: 'repetition_stall';
       kind: string;
       repeatCount: number;
       repr: string;
+      /** Phase 2: a steer was injected and the turn continues. */
+      recovering?: boolean;
     }
+  /** Recover-first: a guard tripped and the harness steered instead of stopping. */
+  | { type: 'guard_recover'; guard: string; attempt: number; reason: string }
+  /** A resumable stop was auto-continued in a new cycle. */
+  | { type: 'auto_resume'; attempt: number; maxAttempts: number; reason: string }
   // Evidence-based terminal verdict for the finished turn. `unclaimed` is
   // filtered out by the renderer; every other status is visible so a turn can
   // never end looking successful when the harness could not verify it.
@@ -312,6 +338,17 @@ type AgentEvent =
   // progress is kept in the transcript; the worker is auto-respawned, so the
   // card just explains the interruption and the user continues by typing.
   | { type: 'turn_lost'; sessionId: string; reason: string }
+  // Phase 3: a session was bound with a persisted run that never finished.
+  // `auto` means unattended/automation — the worker is already resuming it;
+  // otherwise the user gets a one-click Resume card.
+  | {
+      type: 'run_recovered';
+      sessionId: string;
+      auto: boolean;
+      origin: string;
+      startedAt: number;
+      ageMs: number;
+    }
   // M9: a request in THIS worker's rate limiter just started waiting (429
   // backoff or a full RPM window). Informational — the turn continues once a
   // slot opens; the UI hints only when the cumulative wait crosses 60s.
@@ -412,6 +449,8 @@ declare global {
       closeSession(sessionId: string): Promise<{ ok: boolean }>;
       getOpenTabs(): Promise<TabInfo[]>;
       getTabStatus(sessionId: string): Promise<TabInfo | null>;
+      resumeRun(sessionId: string): Promise<{ ok: boolean; reason?: string }>;
+      discardRunRecovery(sessionId: string): Promise<{ ok: boolean }>;
       openConfigWeb(): Promise<{ ok: boolean; port?: number; error?: string }>;
       setCwd(cwd: string, opts?: { sessionId?: string }): Promise<unknown>;
       getDefaultProjectDir(): Promise<{ dir: string }>;
@@ -1949,6 +1988,78 @@ async function restoreRollback(backupPath: string, btn: HTMLButtonElement): Prom
   }
 }
 
+/** "12 min ago" / "3 h ago" for the crash-recovery card. */
+function formatRunAge(ageMs: number): string {
+  const min = Math.max(1, Math.round(ageMs / 60_000));
+  if (min < 60) return getUiLang() === 'zh-CN' ? `${min} 分钟前` : `${min} min ago`;
+  return getUiLang() === 'zh-CN'
+    ? `${Math.round(min / 60)} 小时前`
+    : `${Math.round(min / 60)} h ago`;
+}
+
+/**
+ * Phase 3 crash recovery card: a persisted run never finished (worker crash or
+ * app quit). Progress is already in the transcript, so resuming is one click —
+ * never a silent new turn the user did not ask for. Unattended runs are resumed
+ * by the worker itself and never reach this path.
+ */
+function addRunRecoveryNotice(
+  sessionId: string,
+  event: { origin: string; ageMs: number },
+): void {
+  const zh = getUiLang() === 'zh-CN';
+  const wrap = document.createElement('div');
+  wrap.className = 'msg system';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = zh
+    ? `↻ 检测到未完成的运行（${event.origin}，${formatRunAge(event.ageMs)}中断）。已完成的工作保留。`
+    : `↻ Detected an unfinished run (${event.origin}, interrupted ${formatRunAge(event.ageMs)}). Work so far is kept.`;
+  const resume = document.createElement('button');
+  resume.className = 'btn tiny';
+  resume.textContent = zh ? '继续' : 'Resume';
+  resume.addEventListener('click', () => {
+    resume.disabled = true;
+    discard.disabled = true;
+    // Fire-and-forget: the resumed run can take hours; its turn events drive
+    // the UI, and a failure is reported as a system line.
+    void window.nexusDesktop
+      .resumeRun(sessionId)
+      .then((res) => {
+        if (!res.ok) {
+          resume.disabled = false;
+          discard.disabled = false;
+          addSystem(
+            zh
+              ? `无法继续该运行：${res.reason ?? 'unknown'}`
+              : `Could not resume the run: ${res.reason ?? 'unknown'}`,
+          );
+        }
+      })
+      .catch((err) => {
+        resume.disabled = false;
+        discard.disabled = false;
+        addSystem(`${t('error')}${errText(err)}`);
+      });
+  });
+  const discard = document.createElement('button');
+  discard.className = 'btn tiny';
+  discard.textContent = zh ? '丢弃' : 'Discard';
+  discard.addEventListener('click', () => {
+    resume.disabled = true;
+    discard.disabled = true;
+    void window.nexusDesktop.discardRunRecovery(sessionId).catch(() => {});
+    addSystem(zh ? '已丢弃未完成的运行记录。' : 'Discarded the interrupted-run record.');
+  });
+  bubble.appendChild(document.createTextNode(' '));
+  bubble.appendChild(resume);
+  bubble.appendChild(document.createTextNode(' '));
+  bubble.appendChild(discard);
+  wrap.appendChild(bubble);
+  messagesEl.appendChild(wrap);
+  scrollToBottom();
+}
+
 /**
  * Re-pull the whole history window after the transcript changed underneath us
  * (rollback / restore). Deliberately NOT an incremental DOM patch: both
@@ -2283,6 +2394,23 @@ function handleEvent(event: AgentEvent): void {
         inputEl.focus();
       }
       break;
+    case 'run_recovered':
+      // Phase 3: the bound session still had an unfinished run. Unattended /
+      // automation runs are already being resumed by the worker (the turn_start
+      // follows); an interactive run gets a one-click card instead of a silent
+      // restart.
+      if (event.sessionId === currentSessionId) {
+        if (event.auto) {
+          addSystem(
+            getUiLang() === 'zh-CN'
+              ? `↻ 检测到未完成的运行（${formatRunAge(event.ageMs)}中断），正在自动续跑。`
+              : `↻ Detected an unfinished run (interrupted ${formatRunAge(event.ageMs)}) — resuming automatically.`,
+          );
+        } else {
+          addRunRecoveryNotice(event.sessionId, event);
+        }
+      }
+      break;
     case 'rate_limit_queued': {
       // M9: a request just started waiting in the provider's rate limiter
       // (429 backoff or full RPM window). One toast per burst, only when the
@@ -2495,9 +2623,13 @@ function handleEvent(event: AgentEvent): void {
       title.textContent = `⚠️ ${zhS ? '检测到' : 'Detected '} ${reason}`;
       const body = document.createElement('div');
       body.className = 'thinking-stall-body';
-      body.textContent = event.aborting
-        ? t('thinkingStallAbort', { n: fmtNum(event.thinkingTokens) })
-        : t('thinkingStallWarn', { n: fmtNum(event.thinkingTokens) });
+      body.textContent = event.recovering
+        ? getUiLang() === 'zh-CN'
+          ? '已注入纠偏提示，本轮继续（先不中止）。'
+          : 'Injected a corrective steer — the turn continues.'
+        : event.aborting
+          ? t('thinkingStallAbort', { n: fmtNum(event.thinkingTokens) })
+          : t('thinkingStallWarn', { n: fmtNum(event.thinkingTokens) });
       bubble.appendChild(title);
       bubble.appendChild(body);
       wrap.appendChild(bubble);
@@ -2649,15 +2781,54 @@ function handleEvent(event: AgentEvent): void {
       void refreshSessionStats();
       break;
     }
+    case 'run_checkpoint': {
+      // The per-cycle turn cap is a checkpoint, not the end of the task. Say so
+      // once per cycle: a long unattended run otherwise looks like it restarted
+      // from scratch (the step counter in the status bar goes back to 1).
+      const minutes = Math.max(1, Math.round(event.runMs / 60_000));
+      const text =
+        event.action === 'resume'
+          ? getUiLang() === 'zh-CN'
+            ? `↻ 已到本段回合上限，自动进入第 ${event.cycle}/${event.maxCycles} 段（累计 ${event.runTurns} 步 · ${minutes} 分钟）`
+            : `↻ Cycle turn cap reached — continuing in segment ${event.cycle}/${event.maxCycles} (${event.runTurns} steps · ${minutes} min)`
+          : getUiLang() === 'zh-CN'
+            ? `⏸ 已到本段回合上限（${event.cycle}/${event.maxCycles} 段）。工作已保存，发送新消息即可继续。`
+            : `⏸ Cycle turn cap reached (segment ${event.cycle}/${event.maxCycles}). Work is saved — send a new message to continue.`;
+      addSystem(text);
+      break;
+    }
     case 'repetition_stall': {
-      // The desktop repetition guard decided the model is spinning and aborted
-      // the turn. Without this line the user just sees the stream stop with
-      // no explanation — the same "silent strike" class of symptom.
+      // The desktop repetition guard decided the model is spinning. Phase 2:
+      // the first time it injects a corrective steer and the turn continues;
+      // only a second storm with no progress stops the turn.
+      const zh = getUiLang() === 'zh-CN';
       addSystem(
-        (getUiLang() === 'zh-CN'
-          ? `⚠️ 检测到 ${event.kind} 重复 ${event.repeatCount} 次，已中止本轮以避免空转。`
-          : `⚠️ Detected ${event.kind} repetition ${event.repeatCount}× — aborted this turn to stop the spin.`) +
+        (event.recovering
+          ? zh
+            ? `↻ 检测到 ${event.kind} 重复 ${event.repeatCount} 次，已注入纠偏提示后继续（不中止本轮）。`
+            : `↻ Detected ${event.kind} repetition ${event.repeatCount}× — injected a corrective steer and continued.`
+          : zh
+            ? `⚠️ 检测到 ${event.kind} 重复 ${event.repeatCount} 次且纠偏后仍无进展，已中止本轮以避免空转。`
+            : `⚠️ Detected ${event.kind} repetition ${event.repeatCount}× and no progress after the steer — aborted this turn to stop the spin.`) +
           (event.repr ? ` (repr: ${event.repr})` : ''),
+      );
+      break;
+    }
+    case 'guard_recover': {
+      // Recover-first: a guard tripped and we steered instead of killing the
+      // turn. Shown so the reason for the extra step is visible.
+      addSystem(
+        getUiLang() === 'zh-CN'
+          ? `↻ 检测到「${event.reason}」，已注入纠偏提示并继续（第 ${event.attempt} 次）。`
+          : `↻ Guard tripped (${event.reason}) — injected a corrective steer and continued (attempt ${event.attempt}).`,
+      );
+      break;
+    }
+    case 'auto_resume': {
+      addSystem(
+        getUiLang() === 'zh-CN'
+          ? `↻ 本轮暂停后可恢复：自动续跑 ${event.attempt}/${event.maxAttempts}（原因：${event.reason}）。已完成的工作保留。`
+          : `↻ Resumable stop — auto-resuming ${event.attempt}/${event.maxAttempts} (reason: ${event.reason}). Work so far is kept.`,
       );
       break;
     }

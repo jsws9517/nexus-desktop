@@ -354,6 +354,12 @@ const api = {
   closeSession: (sessionId: string) =>
     ipcRenderer.invoke('nexus:closeSession', { sessionId }),
   getOpenTabs: () => ipcRenderer.invoke('nexus:getOpenTabs'),
+  // Phase 3 crash recovery. The returned promise settles when the resumed run
+  // ends, so the renderer fires it without awaiting; turn_start/… events drive
+  // the UI as for any normal turn.
+  resumeRun: (sessionId: string) => ipcRenderer.invoke('nexus:resumeRun', { sessionId }),
+  discardRunRecovery: (sessionId: string) =>
+    ipcRenderer.invoke('nexus:discardRunRecovery', { sessionId }),
   getTabStatus: (sessionId: string) =>
     ipcRenderer.invoke('nexus:getTabStatus', { sessionId }),
 

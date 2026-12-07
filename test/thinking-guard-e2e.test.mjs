@@ -10,7 +10,10 @@
  *   core event stream -> handleAgentEvent -> TurnMonitor -> checkStall
  *     -> handleThinkingStall -> onEvent('thinking_stall') (renderer consumes)
  *
- *  - loop: 6 identical thinking deltas => single stall, aborting=true, agent.abort()
+ *  - loop: 6 identical thinking deltas => single stall. Phase 2 (recover-first):
+ *    the FIRST verdict injects a steer and continues (aborting=false,
+ *    recovering=true, no abort); a SECOND loop in the same run with no progress
+ *    since that steer stops the turn (aborting=true, agent.abort()).
  *  - idle: ~10k chars of distinct thinking, no text/tool => single stall,
  *    aborting=false, NO abort
  *  - healthy: interleaved text resets progress => no stall at all
@@ -42,6 +45,7 @@ function makeFakeAgent() {
   };
   agent.aborted = 0;
   agent.chatInputs = [];
+  agent.steers = [];
   agent.script = [];
   agent.onEvent = null;
   agent.chat = async function chat(input) {
@@ -50,6 +54,10 @@ function makeFakeAgent() {
   };
   agent.abort = function abort() {
     agent.aborted += 1;
+  };
+  agent.enqueueSteer = function enqueueSteer(text) {
+    agent.steers.push(text);
+    return true;
   };
   return agent;
 }
@@ -73,7 +81,7 @@ const stallsOf = (emitted) => emitted.filter((e) => e.type === 'thinking_stall')
 // 1. Loop 空转循环 — the degenerate "hallucination spin"
 // ===========================================================================
 
-test('e2e loop: six identical thinking deltas emit ONE loop stall and abort the turn', async () => {
+test('e2e loop: six identical thinking deltas emit ONE loop stall and steer (recover-first)', async () => {
   const script = [
     { type: 'turn_start', turn: 1 },
     ...Array.from({ length: 6 }, () => ({
@@ -88,11 +96,14 @@ test('e2e loop: six identical thinking deltas emit ONE loop stall and abort the 
   const stalls = stallsOf(emitted);
   assert.equal(stalls.length, 1, 'fires exactly once per turn');
   assert.equal(stalls[0].reason, 'loop');
-  assert.equal(stalls[0].aborting, true, 'loop aborts to stop the token burn');
+  assert.equal(stalls[0].aborting, false, 'first loop verdict steers, it does not abort');
+  assert.equal(stalls[0].recovering, true);
   assert.equal(stalls[0].repeatCount, 6);
   assert.ok(stalls[0].thinkingTokens > 0, 'real token estimate, not zero');
 
-  assert.equal(fake.aborted, 1, 'core abort() was invoked');
+  assert.equal(fake.aborted, 0, 'the first verdict must not kill the turn');
+  assert.equal(fake.steers.length, 1, 'a corrective steer was injected');
+  assert.match(fake.steers[0], /thinking_loop/);
   assert.deepEqual(fake.chatInputs, ['user prompt']);
 
   // real (estimated) accounting flows out of runTurn, not hardcoded zeros
@@ -100,6 +111,30 @@ test('e2e loop: six identical thinking deltas emit ONE loop stall and abort the 
   assert.ok(usage.completion > 0);
   assert.ok(usage.thinkingEstimate > 0);
   assert.equal(usage.thinkingDeltas, 6);
+});
+
+test('e2e loop: a second loop with no progress since the steer aborts the turn', async () => {
+  // 12 identical deltas: 6 -> steer + monitor reset, 6 more -> no progress ->
+  // the guard stops the turn.
+  const script = [
+    { type: 'turn_start', turn: 1 },
+    ...Array.from({ length: 12 }, () => ({
+      type: 'thinking',
+      thinking: 'still the same hallucination spin with no new information',
+    })),
+  ];
+  const { svc, fake, emitted } = makeService(script);
+  await svc.runTurn('user prompt');
+
+  const stalls = stallsOf(emitted);
+  assert.equal(stalls.length, 2, 'one steer, then the stop verdict');
+  assert.equal(stalls[0].recovering, true);
+  assert.equal(stalls[0].aborting, false);
+  assert.equal(stalls[1].recovering, false);
+  assert.equal(stalls[1].aborting, true);
+
+  assert.equal(fake.steers.length, 1, 'no second steer for the same dead end');
+  assert.equal(fake.aborted, 1, 'core abort() was invoked after the steer failed');
 });
 
 test('e2e calibration: 5 identical deltas do NOT fire (threshold is exactly 6)', async () => {
