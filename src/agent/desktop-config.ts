@@ -17,6 +17,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { clampPermissionTimeoutMs } from '../shared/permission-timeout.js';
 import type { SpendModeOverride } from '../shared/spend-policy.js';
+import { normalizeRunContinuity, type RunContinuitySettings } from '../shared/run-policy.js';
 
 // Resolved at call time so tests can point NEXUS_CONFIG_DIR at a temp dir.
 function desktopPath(): string {
@@ -82,7 +83,7 @@ export function readPermissionTimeoutMs(): number {
  * independent and the override path can evolve separately.
  *
  * The value is NOT persisted by the settings page (yet) — a user can hand-edit
- * desktop.json to raise the floor above the spend-policy default (200 / 60).
+ * desktop.json to raise the floor above the spend-policy default (300 / 90).
  * A value is only honoured when finite and > 0; anything else falls back to
  * the spend-policy default. This keeps a hand-edited garbage value from ever
  * silently lowering the safety floor.
@@ -105,4 +106,17 @@ export function readSpendModeOverride(): { relax?: SpendModeOverride } {
     out.subAgentTurns = Math.round(r.subAgentTurns);
   }
   return { relax: out.turns !== undefined || out.subAgentTurns !== undefined ? out : undefined };
+}
+
+/**
+ * Long-task continuity settings: desktop.json `runContinuity`.
+ *
+ * Written by the settings pane (main process `desktop-state.ts`), read here by
+ * the worker with the same mtime cache, so a change applies to the NEXT run
+ * without a worker restart. Validation lives in the shared normalizer
+ * (src/shared/run-policy.ts) — out-of-range or garbage values fall back to the
+ * tier defaults instead of widening a safety limit.
+ */
+export function readRunContinuity(): RunContinuitySettings {
+  return normalizeRunContinuity(readCached().runContinuity);
 }

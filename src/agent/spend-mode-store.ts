@@ -1,10 +1,12 @@
 /**
- * Worker-side store for the spend-mode preferences in `~/.nexus/desktop.json`.
+ * Worker-side store for the pacing preferences in `~/.nexus/desktop.json`:
+ * the spend-mode section (`spendMode`) and the long-task continuity section
+ * (`runContinuity`).
  *
  * The desktop owns this file (the core's config.json is zod-validated and
  * strips unknown keys), so the billing tier per provider lives here. The main
  * process has its own cache in src/main/desktop-state.ts (mtime-aware); this
- * module is the worker's read/write surface for the same section.
+ * module is the worker's read/write surface for the same sections.
  *
  * Reads are mtime-cached so a per-turn read is one `stat` (not a re-parse).
  * Writes are atomic (tmp + rename) and read-modify-write the WHOLE file so
@@ -19,6 +21,11 @@ import {
   isSpendMode,
   type SpendMode,
 } from '../shared/spend-policy.js';
+import {
+  normalizeRunContinuity,
+  type RunContinuitySettings,
+} from '../shared/run-policy.js';
+import { invalidateDesktopConfigCache } from './desktop-config.js';
 
 export interface SpendModeEntry {
   mode: SpendMode;
@@ -204,5 +211,51 @@ export function writeDefaultMode(mode: SpendMode): WriteResult {
     return { ok: true, mode };
   } catch (err) {
     return { ok: false, mode: null, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Long-task continuity (`runContinuity`) — same file, same atomic write.
+// ---------------------------------------------------------------------------
+
+function runContinuitySectionOf(file: Record<string, unknown>): RunContinuitySettings {
+  return normalizeRunContinuity(file.runContinuity);
+}
+
+/** Current validated `runContinuity` block ({} when absent/invalid). */
+export function readRunContinuitySection(): RunContinuitySettings {
+  return runContinuitySectionOf(readWhole());
+}
+
+export interface RunContinuityWriteResult {
+  ok: boolean;
+  settings?: RunContinuitySettings;
+  error?: string;
+}
+
+/**
+ * Merge `patch` into the `runContinuity` block and persist it.
+ *
+ * `undefined` fields are left untouched, so `/billing long auto 240` does not
+ * clear the other keys. The whole block is re-normalized before writing, so a
+ * hand-edited out-of-range value is repaired on the next write instead of
+ * being carried forward. Mirrors `writeProviderMode`'s read-modify-write so
+ * no other desktop.json section is clobbered.
+ */
+export function writeRunContinuity(patch: RunContinuitySettings): RunContinuityWriteResult {
+  const file = readWhole();
+  const merged = normalizeRunContinuity({
+    ...runContinuitySectionOf(file),
+    ...normalizeRunContinuity(patch),
+  });
+  file.runContinuity = merged;
+  try {
+    atomicWrite(file);
+    // The worker reads `runContinuity` through desktop-config.ts (its own
+    // mtime cache); drop it so the next run sees the change immediately.
+    try { invalidateDesktopConfigCache(); } catch { /* best-effort */ }
+    return { ok: true, settings: merged };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }

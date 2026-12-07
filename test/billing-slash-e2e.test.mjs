@@ -165,3 +165,80 @@ test('e2e /billing status after a host change: falls back to default with a note
   assert.equal(ev[1].source, 'default');
   assert.equal(ev[1].hostChanged, true);
 });
+
+// ---------------------------------------------------------------------------
+// /billing long — the run-continuity knob (desktop.json `runContinuity`).
+// ---------------------------------------------------------------------------
+
+const slashTextOf = (emitted) =>
+  emitted.filter((e) => e.type === 'slash' && typeof e.text === 'string').map((e) => e.text).join('');
+
+test('e2e /billing long auto 240: writes runContinuity and keeps spendMode intact', async () => {
+  resetSandbox();
+  const { svc, emitted } = makeService(BIGMODEL);
+
+  await svc.chat('/billing coding');
+  await svc.chat('/billing long auto 240');
+
+  const file = readSpendFile();
+  assert.equal(file.runContinuity.mode, 'auto');
+  assert.equal(file.runContinuity.maxMinutes, 240);
+  // The read-modify-write must not clobber the neighbouring section.
+  assert.equal(file.spendMode.providers[PROVIDER].mode, 'coding');
+  assert.match(slashTextOf(emitted), /wall clock 240 min/);
+});
+
+test('e2e /billing long off: the resolved policy reports continuity off', async () => {
+  resetSandbox();
+  const { svc, emitted } = makeService(BIGMODEL);
+
+  await svc.chat('/billing long off');
+
+  assert.equal(readSpendFile().runContinuity.mode, 'off');
+  assert.match(slashTextOf(emitted), /continuity off/);
+});
+
+test('e2e /billing long minutes 0: removes the wall-clock cap', async () => {
+  resetSandbox();
+  const { svc, emitted } = makeService(BIGMODEL);
+
+  await svc.chat('/billing long minutes 0');
+
+  assert.equal(readSpendFile().runContinuity.maxMinutes, 0);
+  assert.match(slashTextOf(emitted), /no wall-clock cap/);
+});
+
+test('e2e /billing long cycles 50: writes maxCycles', async () => {
+  resetSandbox();
+  const { svc } = makeService(BIGMODEL);
+
+  await svc.chat('/billing long cycles 50');
+
+  assert.equal(readSpendFile().runContinuity.maxCycles, 50);
+});
+
+test('e2e /billing long: out-of-range values are rejected, nothing written', async () => {
+  resetSandbox();
+  const { svc, emitted } = makeService(BIGMODEL);
+
+  await svc.chat('/billing long minutes 5000');
+  assert.match(slashTextOf(emitted), /\/billing long minutes <0-1440>/);
+  assert.equal(readSpendFile().runContinuity, undefined, 'no section written on rejection');
+
+  emitted.length = 0;
+  await svc.chat('/billing long cycles 0');
+  assert.match(slashTextOf(emitted), /cycles <1-200>/);
+  assert.equal(readSpendFile().runContinuity, undefined);
+});
+
+test('e2e /billing long (status): shows settings and the effective tier policy', async () => {
+  resetSandbox();
+  const { svc, emitted } = makeService(BIGMODEL);
+
+  await svc.chat('/billing long');
+
+  const text = slashTextOf(emitted);
+  assert.match(text, /Run continuity: auto/);
+  assert.match(text, /Run wall clock: 360 min/);
+  assert.match(text, /Effective for this tier: .*continuity manual/);
+});

@@ -21,9 +21,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const dist = join(__dirname, '..', 'dist');
 const { AgentService } = await import(pathToFileURL(join(dist, 'agent', 'service.js')));
-const { DEFAULT_CORRECTION_CONFIG } = await import(
-  pathToFileURL(join(dist, 'agent', 'correction-config.js'))
-);
 
 let seq = 0;
 function makeFixture(manifest) {
@@ -342,45 +339,37 @@ test('scenario G: sentinel freeze does not leak into the next user turn', async 
 });
 
 /**
- * Scenario D — cross-turn spin. Each turn stays under the per-turn thresholds
- * (so every existing guard is silent); only the session-scoped budget sees the
- * same probe on turns 1, 2 and 3.
+ * Scenario D — the reverse case that must survive the run-continuity change:
+ * a model that keeps re-running the SAME probe inside one run, with nothing
+ * moving, is still stopped.
+ *
+ * The old cross-message accumulation is deliberately gone (that is the
+ * "30th legitimate `npm test` tripped a spin" bug; see run-budget.test.mjs for
+ * the run-boundary / progress reset). Inside one run the spin is caught by the
+ * correction ladder, and the run budget is the backstop for storms that look
+ * like progress to the ledger.
  */
-test('scenario D: the same probe across user turns is caught by the session budget', async () => {
+test('scenario D: a repeated probe inside one run is still stopped', async () => {
   const dir = makeFixture(null);
   const prev = process.cwd();
   process.chdir(dir);
   try {
-    const perTurn = 4; // below the per-turn frozen threshold (needs 5)
     const probe = 'dir face /b';
-    const { svc, fake, emitted } = makeService([], 'scenario-cross-turn');
+    // Six identical probes in one run: identical output, nothing changes.
+    const script = Array.from({ length: 6 }, (_, i) => probeStep(i, probe)).flat();
+    const { svc, fake, emitted } = makeService(script, 'scenario-cross-turn-run');
 
-    // Session budgets are deliberately relaxed for long unattended coding runs
-    // (session 47f9e6c7). Drive enough identical probes to cross the HARD repeat
-    // threshold (2× maxRepeatProbes) so this reverse case still proves a true
-    // across-turn spin is terminated — not coupled to a hardcoded threshold.
-    const turnsToHardBreach = Math.ceil(
-      (DEFAULT_CORRECTION_CONFIG.session.maxRepeatProbes * 2) / perTurn,
+    await svc.runTurn('继续检查一下当前状态');
+
+    const stopped = emitted.filter(
+      (e) => e.type === 'correction' || e.type === 'spin_break' || e.type === 'repetition_stall',
     );
-    for (let turn = 0; turn < turnsToHardBreach; turn += 1) {
-      fake.script = Array.from({ length: perTurn }, (_, i) =>
-        probeStep(turn * perTurn + i, probe),
-      ).flat();
-      await svc.runTurn('继续检查一下当前状态');
-      if (turn === 0) {
-        assert.equal(
-          emitted.filter((e) => e.type === 'correction').length,
-          0,
-          'a single turn must not trip the per-turn guards',
-        );
-      }
-    }
-
-    const breaks = emitted.filter((e) => e.type === 'spin_break');
-    assert.ok(breaks.length >= 1, 'the session budget must notice the repeat');
-    assert.ok(breaks.some((b) => b.kind === 'repeat_probe'), 'repeat_probe expected');
-    assert.ok(breaks.some((b) => b.severity === 'hard'));
-    assert.ok(fake.aborted >= 1, 'hard breach terminates the runaway turn');
+    assert.ok(stopped.length >= 1, 'the harness must notice a same-probe spin inside one run');
+    assert.ok(
+      stopped.some((e) => /loop|repeat|spin|tool_seq|fail_seq/i.test(String(e.kind ?? ''))),
+      `expected loop/repeat evidence, got ${JSON.stringify(stopped.map((e) => e.kind))}`,
+    );
+    assert.ok(fake.aborted >= 1, 'the runaway turn is terminated');
   } finally {
     process.chdir(prev);
     rmSync(dir, { recursive: true, force: true });

@@ -65,21 +65,19 @@ export interface SpendPolicy {
    */
   failSeqMax: number;
   /**
-   * Temporary floor applied to the main-chat `maxTurns` during unattended
-   * coding runs. Only the `coding` tier relaxes: unattended coding is the one
-   * mode where the user has explicitly asked for long-running work, so the
-   * harness raises its turn budget. The relaxation is always restored in
-   * `finally` after the turn.
+   * Per-cycle turn floor historically applied to the main chat. Kept for
+   * backwards compatibility with the `spendMode.relax` surface and for the
+   * `/billing` summary; the RUNTIME source of truth is
+   * `src/shared/run-policy.ts` (billing tier + autonomy), see
+   * docs/agent-turn-budgets.md.
    *
    * Floor, never ceiling: a user-configured value above this is preserved
-   * (Math.max against the configured baseline). Default 200 matches the
-   * historical RELAXED_UNATTENDED_MAX_TURNS constant.
+   * (Math.max against the configured baseline). Default 300.
    */
   relaxedTurns?: number;
   /**
-   * Temporary floor applied to every sub-agent role's maxTurns during
-   * unattended coding runs. Same floor-not-ceiling semantics as `relaxedTurns`.
-   * Default 60 matches the historical RELAXED_SUBAGENT_FLOOR_TURNS constant.
+   * Per-cycle turn floor applied to every sub-agent role (same semantics as
+   * `relaxedTurns`). Default 90.
    */
   relaxedSubAgentTurns?: number;
 }
@@ -114,10 +112,10 @@ export const SPEND_POLICIES: Record<SpendMode, SpendPolicy> = {
     // Subscription backstop: tolerate longer same-class failure storms (a model
     // repairing bad args or probing a flaky tool) before the spin guard aborts.
     failSeqMax: 6,
-    // Unattended-coding relaxation floors (see SpendPolicy.relaxedTurns docs).
+    // Long-run floors (mirrors src/shared/run-policy.ts tier defaults).
     // Overridable in desktop.json; these are the safe defaults.
-    relaxedTurns: 200,
-    relaxedSubAgentTurns: 60,
+    relaxedTurns: 300,
+    relaxedSubAgentTurns: 90,
   },
   free: {
     rpm: 3,
@@ -156,13 +154,13 @@ export function resolveSpendPolicy(mode: SpendMode): SpendPolicy {
  * the floor component, never the final effective value.
  */
 export function resolveRelaxedTurns(policy: SpendPolicy, override?: number): number {
-  const base = policy.relaxedTurns ?? 200;
+  const base = policy.relaxedTurns ?? 300;
   return typeof override === 'number' && Number.isFinite(override) && override > 0 ? override : base;
 }
 
 /** Resolve the relaxed sub-agent floor for the coding tier (same semantics). */
 export function resolveRelaxedSubAgentTurns(policy: SpendPolicy, override?: number): number {
-  const base = policy.relaxedSubAgentTurns ?? 60;
+  const base = policy.relaxedSubAgentTurns ?? 90;
   return typeof override === 'number' && Number.isFinite(override) && override > 0 ? override : base;
 }
 

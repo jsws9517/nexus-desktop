@@ -33,6 +33,7 @@ import { refreshLang } from 'nexus-coder/dist/src/i18n/index.js';
 import { transcribeAudio } from 'nexus-coder/dist/src/stt/index.js';
 import { GLOBAL_SCOPE, preAuthorizeRoot } from 'nexus-coder/dist/src/security/path-authorizer.js';
 import { dataPath } from 'nexus-coder/dist/src/config/paths.js';
+import { applyRuntimeTimeouts } from 'nexus-coder/dist/src/llm/timeout-config.js';
 import type {
   Agent,
   JobWakePolicy,
@@ -99,21 +100,30 @@ import type { AgentEvent, PermissionRequest, ProviderInfo, RateLimitStatus } fro
 import { RateLimiter, inferProviderFamily } from './rate-limiter.js';
 import {
   resolveSpendPolicy,
-  resolveRelaxedTurns,
-  resolveRelaxedSubAgentTurns,
   SPEND_MODE_LABEL,
   describeSpendPolicy,
   type SpendMode,
   type SpendPolicy,
 } from '../shared/spend-policy.js';
 import {
+  resolveRunPolicy as resolveRunBudgetPolicy,
+  describeRunPolicy,
+  DEFAULT_RUN_CONTINUITY,
+  RUN_POLICY_LIMITS,
+  type RunBudgetPolicy,
+  type RunContinuitySettings,
+  type RunOrigin,
+} from '../shared/run-policy.js';
+import {
   readSpendModeState,
   resolveSpendMode,
   hostOf,
   suggestForHost,
   writeProviderMode,
+  readRunContinuitySection,
+  writeRunContinuity,
 } from './spend-mode-store.js';
-import { readPermissionTimeoutMs, readSpendModeOverride } from './desktop-config.js';
+import { readPermissionTimeoutMs, readRunContinuity, readSpendModeOverride } from './desktop-config.js';
 import type { SubTask } from './types.js';
 import { extractTopic } from './topic.js';
 import { planFanoutClauses, shouldUseFanout } from './fanout.js';
@@ -345,19 +355,17 @@ function inferTaskKind(input: string): 'coding' | 'research' | 'ops' | 'chat' {
   return 'chat';
 }
 
-// --- Temporary turn relaxation for unattended coding (session 47f9e6c7, §3.4
-// mechanism 1+2, §6.6, §8). Only applied when unattended + coding spend +
-// coding task; always restored in `finally`. The 6h SessionBudget wall-clock
-// watchdog stays in force as the real upper bound — relaxing turns is NOT
-// removing safety nets.
+// --- Per-cycle turn floors (run continuity, Phase 0).
 //
-// The floors below were historical constants. They are now SPEND POLICY
-// defaults: src/shared/spend-policy.ts `SpendPolicy.relaxedTurns` (200) and
-// `relaxedSubAgentTurns` (60), overridable per user via
-// ~/.nexus/desktop.json `spendMode.relax` — the same file already dual-written
-// by the /billing worker (mtime-cached reader). A desktop.json override only
-// RAISES the floor; it can never lower a configured `maxTurns` above the
-// floor (Math.max floor semantics, see runTurn).
+// A turn cap is a CHECKPOINT, not the end of the task (docs/agent-turn-budgets.md).
+// The floors applied in runTurn come from resolveRunPolicy()
+// (src/shared/run-policy.ts): billing tier + autonomy decide the budget, never
+// the task-string guess that used to gate the old relaxation. They are still
+// floors, never ceilings (Math.max against the configured baseline), and are
+// restored in `finally` after every run.
+//
+// The run wall clock (correction.json session.maxWallClockMs, default 6h)
+// remains the hard upper bound; relaxing turns is NOT removing safety nets.
 const RELAXABLE_SUBAGENT_ROLES = ['general', 'tester', 'committer', 'skill-fixer', 'office', 'tdd'];
 
 /**
@@ -596,6 +604,9 @@ export class AgentService {
   private manifestReadError = '';
   /** Session-scoped counters: they survive turn_end by design. */
   private sessionBudgets = new Map<string, SessionBudget>();
+  /** What started the current/last run, and the budget it was given. */
+  private currentRunOrigin: RunOrigin = 'user';
+  private currentRunPolicy: RunBudgetPolicy | null = null;
   private sessionVerdictCounts = new Map<
     string,
     { total: number; passed: number; failed: number; blocked: number; unverified: number; unclaimed: number }
@@ -2188,7 +2199,11 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     this.blockedSteerSent = false;
     this.failSeqSteered = false;
     this.lastTurnVerdict = null;
-    this.getSessionBudget(cfg);
+    // One run = one user message / automation run. The wall clock and probe
+    // counters describe THIS request, not the whole conversation: a session
+    // opened yesterday must not trip the 6h breach on its first new message,
+    // and a long repair task must not trip "spin" on its 30th legitimate test.
+    this.getSessionBudget(cfg).beginRun();
   }
 
   // -------------------------------------------------------------------------
@@ -2921,10 +2936,23 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
    * through (single turn, fan-out sub-tasks), so `completion` reflects the
    * actual streamed text + thinking and `prompt` the live context size.
    */
-  private async runTurn(input: string): Promise<TurnUsage> {
+  private async runTurn(input: string, origin: RunOrigin = 'user'): Promise<TurnUsage> {
     const agent = this.agent;
     if (!agent) throw new Error('Agent not initialized');
     const spend = this.getSpendContext();
+    // Resolve the run budget ONCE per run and remember it: Phase 1/2 read it
+    // back when a checkpoint must be continued or a guard kill must be turned
+    // into a resumable pause.
+    const runPolicy = this.resolveRunPolicy(origin);
+    this.currentRunOrigin = origin;
+    this.currentRunPolicy = runPolicy;
+    // Stream idle is a spend-tier knob: subscription/free get 10 minutes so a
+    // slow-but-healthy upstream is not killed as "stalled"; pay-per-call keeps
+    // the core's 5-minute default. The core resolves this BELOW the user's
+    // `acp.timeouts` config, so an explicit setting always wins.
+    try {
+      applyRuntimeTimeouts({ chunkIdleMs: runPolicy.streamIdleMs });
+    } catch { /* applying a timeout must never break the turn */ }
     const monitor = new TurnMonitor({
       maxRepeat: spend.policy.maxRepeat,
       idleThinkingTokens: spend.policy.idleThinkingTokens,
@@ -2947,35 +2975,36 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     const rpm = spend.policy.rpm;
     await this.rateLimiter.acquire(family, rpm);
 
-    // Temporarily relax turn budgets for unattended coding runs (§3.4/§8).
+    // Apply the per-cycle turn floors (see resolveRunPolicy): coding/free always,
+    // unattended/automation on any tier, token only when the user opted in.
     // Save BOTH the parent chat budget (agent.maxTurns) and the per-role
     // sub-agent budgets, then restore unconditionally in the finally below —
     // the core resets `currentTurn` each chat cycle but NOT `maxTurns`, so a
     // leak here would poison every later task and post-abort session.
-    const relaxTurns = this.shouldRelaxTurns(input);
     const originalMaxTurns = agent.maxTurns;
     let restoreSubAgentTurns: (() => void) | null = null;
-    if (relaxTurns) {
-      // The baseline comes from top-level `maxTurns` (read into agent.maxTurns
-      // in the core Agent constructor). Read it defensively too so a configured
-      // value above the relaxation floor is never lowered by this temporary
-      // relaxation. The floor itself is a SPEND POLICY default (spend-policy.ts
-      // `relaxedTurns` / `relaxedSubAgentTurns`) overridable via
-      // ~/.nexus/desktop.json `spendMode.relax` — see getTurnRelaxationFloors.
+    if (runPolicy.turnsPerCycle > 0) {
+      // Floor, never ceiling: a user-configured value above the floor is
+      // preserved (Math.max against the configured baseline).
       const configuredMaxTurns = agent.config.getMaxTurns?.() ?? originalMaxTurns;
-      const { parentFloor, subAgentFloor } = this.getTurnRelaxationFloors();
-      agent.maxTurns = Math.max(configuredMaxTurns, originalMaxTurns, parentFloor);
-      try {
-        const snapshot = agent.config.getSubAgentMaxTurnsSnapshot(RELAXABLE_SUBAGENT_ROLES);
-        const relaxed: Record<string, number> = {};
-        for (const [role, turns] of Object.entries(snapshot)) {
-          relaxed[role] = Math.max(turns, subAgentFloor);
+      agent.maxTurns = Math.max(configuredMaxTurns, originalMaxTurns, runPolicy.turnsPerCycle);
+      if (runPolicy.subAgentTurnsPerCycle > 0) {
+        try {
+          const snapshot = agent.config.getSubAgentMaxTurnsSnapshot(RELAXABLE_SUBAGENT_ROLES);
+          const relaxed: Record<string, number> = {};
+          for (const [role, turns] of Object.entries(snapshot)) {
+            relaxed[role] = Math.max(turns, runPolicy.subAgentTurnsPerCycle);
+          }
+          agent.config.setSubAgentMaxTurnsInMemory(relaxed);
+          restoreSubAgentTurns = () => agent.config.setSubAgentMaxTurnsInMemory(snapshot);
+        } catch (err) {
+          this.onLog?.('warn', `run policy: sub-agent budget override failed: ${err instanceof Error ? err.message : String(err)}`);
         }
-        agent.config.setSubAgentMaxTurnsInMemory(relaxed);
-        restoreSubAgentTurns = () => agent.config.setSubAgentMaxTurnsInMemory(snapshot);
-      } catch (err) {
-        this.onLog?.('warn', `turn relaxation: sub-agent budget override failed: ${err instanceof Error ? err.message : String(err)}`);
       }
+      this.onLog?.(
+        'info',
+        `[run-policy] ${runPolicy.reason} · maxTurns ${originalMaxTurns}→${agent.maxTurns}`,
+      );
     }
 
     try {
@@ -2983,10 +3012,8 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     } finally {
       // Restore turn budgets FIRST so no nested / follow-up path can inherit
       // the relaxed values. Unconditional — even on abort or chat() throwing.
-      if (relaxTurns) {
-        agent.maxTurns = originalMaxTurns;
-        try { restoreSubAgentTurns?.(); } catch { /* never block cleanup */ }
-      }
+      agent.maxTurns = originalMaxTurns;
+      try { restoreSubAgentTurns?.(); } catch { /* never block cleanup */ }
       this.finalizeCorrectionTurn(input);
       this.activeMonitor = null;
       this.activeRepMonitor = null;
@@ -3192,7 +3219,7 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
           });
           return;
         }
-        await this.runTurn(buildWakePrompt(req));
+        await this.runTurn(buildWakePrompt(req), 'wake');
       } catch (err) {
         if (this.wakeTurnPreempted) {
           this.onLog?.('info', 'Wake turn preempted by a new user message');
@@ -3434,7 +3461,7 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     if (subTasks.length <= 1) {
       // Single coherent task — skip the fan-out UI and run a normal single
       // turn so the agent (and its own planning tools) handles it directly.
-      await this.runTurn(prompt);
+      await this.runTurn(prompt, 'fanout');
       return;
     }
     
@@ -3540,7 +3567,7 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
           prevOnEvent?.(event);
         };
 
-        const usage = await this.runTurn(this.wrapWorkerPrompt(task.prompt, prompt));
+        const usage = await this.runTurn(this.wrapWorkerPrompt(task.prompt, prompt), 'fanout');
 
         this.onEvent = prevOnEvent;
         const actualOutput = textBuf.join('').trim();
@@ -4130,10 +4157,12 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
 
     if (sub === 'status' || sub === '') {
       const override = safeReadSpendOverride();
+      const runPolicy = this.resolveRunPolicy('user');
       const lines: string[] = [
         `Provider: ${spend.provider}`,
         `Spend mode: ${spend.mode} (${SPEND_MODE_LABEL[spend.mode]}) — ${spend.source === 'manual' ? 'manual' : 'default'}`,
         `Policy: ${describeSpendPolicy(spend.mode, override?.relax)}`,
+        `Run: ${describeRunPolicy(runPolicy)}`,
       ];
       if (spend.hostChanged) {
         lines.push(
@@ -4141,19 +4170,15 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         );
       }
       // Point the user at the other budget surfaces when they ask about
-      // "how long can a run stretch". The four surfaces (config.json
-      // maxTurns / desktop.json spendMode.relax / correction.json
+      // "how long can a run stretch". The surfaces (config.json maxTurns /
+      // desktop.json runContinuity + legacy spendMode.relax / correction.json
       // session.* / acp.timeouts.turnAbsoluteMs) are documented in
-      // docs/agent-turn-budgets.md; this hint is the one-line
-      // discoverability aid.
-      if (spend.mode === 'coding') {
-        lines.push(
-          'Turn budgets: see docs/agent-turn-budgets.md — config.json maxTurns (per-chat), ' +
-          'desktop.json spendMode.relax (unattended-coding floors), correction.json ' +
-          'session.maxWallClockMs (6h hard watchdog), acp.timeouts.turnAbsoluteMs ' +
-          '(20 min remote cap).',
-        );
-      }
+      // docs/agent-turn-budgets.md.
+      lines.push(
+        'Turn budgets: a per-cycle turn cap is a CHECKPOINT, not the end of the task — ' +
+        'see docs/agent-turn-budgets.md (config.json maxTurns, desktop.json runContinuity, ' +
+        'correction.json session.*).',
+      );
       this.emitText(lines.join('\n') + '\n');
       this.onEvent?.({
         type: 'spend_mode',
@@ -4165,6 +4190,10 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         hostChanged: spend.hostChanged,
       });
       return true;
+    }
+
+    if (sub === 'long' || sub === 'continuity') {
+      return this.handleLongRunSlash(args.slice(1));
     }
 
     if (sub === 'auto') {
@@ -4194,6 +4223,101 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     } else {
       this.emitText(`Failed to set spend mode: ${res.error}\n`);
     }
+    return true;
+  }
+
+  /**
+   * `/billing long` — the long-task continuity knob (desktop.json
+   * `runContinuity`). Split out of `handleBillingSlash` because it answers a
+   * different question ("how long may ONE run last?") than the spend mode
+   * ("how does the provider bill?").
+   *
+   * Usage:
+   *   /billing long                     status: settings + resolved policy
+   *   /billing long auto|manual|off     set the continuity mode
+   *   /billing long auto 240            …and the run wall clock (minutes)
+   *   /billing long minutes 0           remove the wall-clock cap (0 = no cap)
+   *   /billing long cycles 50           max checkpoint restarts per run
+   *
+   * Values are validated here so the user gets "out of range" instead of a
+   * silent fallback to the tier default; the normalizer still re-checks them
+   * before they are written.
+   */
+  private handleLongRunSlash(rest: string[]): boolean {
+    const cur = readRunContinuitySection();
+    const fmtMinutes = (m: number | undefined): string =>
+      m === 0 ? 'no cap' : `${m ?? DEFAULT_RUN_CONTINUITY.maxMinutes} min`;
+    if (rest.length === 0) {
+      const policy = this.resolveRunPolicy('user');
+      this.emitText(
+        [
+          `Run continuity: ${cur.mode ?? DEFAULT_RUN_CONTINUITY.mode} (auto|manual|off)`,
+          `Run wall clock: ${fmtMinutes(cur.maxMinutes)}`,
+          `Checkpoint cycles: ${cur.maxCycles ?? DEFAULT_RUN_CONTINUITY.maxCycles}`,
+          `Effective for this tier: ${describeRunPolicy(policy)}`,
+          'Set it with /billing long <auto|manual|off> [minutes] · /billing long minutes <n> · /billing long cycles <n>',
+        ].join('\n') + '\n',
+      );
+      return true;
+    }
+
+    const patch: RunContinuitySettings = {};
+    const first = rest[0].toLowerCase();
+    const parseNum = (raw: string | undefined): number | null => {
+      if (raw === undefined || !/^-?\d+$/.test(raw)) return null;
+      return Number(raw);
+    };
+
+    if (first === 'auto' || first === 'manual' || first === 'off') {
+      patch.mode = first;
+      if (rest[1] !== undefined) {
+        const n = parseNum(rest[1]);
+        if (n === null || n < 0 || n > RUN_POLICY_LIMITS.maxMinutesMax) {
+          this.emitText(
+            `Minutes must be 0–${RUN_POLICY_LIMITS.maxMinutesMax} (0 = no wall-clock cap).\n`,
+          );
+          return true;
+        }
+        patch.maxMinutes = n;
+      }
+    } else if (first === 'minutes') {
+      const n = parseNum(rest[1]);
+      if (n === null || n < 0 || n > RUN_POLICY_LIMITS.maxMinutesMax) {
+        this.emitText(
+          `Usage: /billing long minutes <0-${RUN_POLICY_LIMITS.maxMinutesMax}> (0 = no cap).\n`,
+        );
+        return true;
+      }
+      patch.maxMinutes = n;
+    } else if (first === 'cycles') {
+      const n = parseNum(rest[1]);
+      if (n === null || n < RUN_POLICY_LIMITS.maxCyclesMin || n > RUN_POLICY_LIMITS.maxCyclesMax) {
+        this.emitText(
+          `Usage: /billing long cycles <${RUN_POLICY_LIMITS.maxCyclesMin}-${RUN_POLICY_LIMITS.maxCyclesMax}>.\n`,
+        );
+        return true;
+      }
+      patch.maxCycles = n;
+    } else {
+      this.emitText(
+        'Usage: /billing long [auto|manual|off] [minutes] | minutes <n> | cycles <n>.\n',
+      );
+      return true;
+    }
+
+    const res = writeRunContinuity(patch);
+    if (!res.ok) {
+      this.emitText(`Failed to save run continuity: ${res.error}\n`);
+      return true;
+    }
+    const next = res.settings ?? {};
+    const policy = this.resolveRunPolicy('user');
+    this.emitText(
+      `Run continuity: ${next.mode ?? DEFAULT_RUN_CONTINUITY.mode} · wall clock ${fmtMinutes(
+        next.maxMinutes,
+      )} · cycles ${next.maxCycles ?? DEFAULT_RUN_CONTINUITY.maxCycles}.\n` +
+        `Effective for this tier: ${describeRunPolicy(policy)}\n`,
+    );
     return true;
   }
 
@@ -5260,40 +5384,32 @@ private resetAttachmentRagRoundCache(): void {
   }
 
   /**
-   * Whether to temporarily relax per-chat + per-sub-agent turn budgets for this
-   * run. Narrow on purpose (session 47f9e6c7, §8): only unattended coding work
-   * that the model itself classified as coding. Interactive / research / ops
-   * turns keep the stock limits, and every relaxation is restored in `finally`.
-   */
-  private shouldRelaxTurns(input: string): boolean {
-    return this.getActiveMode() === 'unattended'
-      && this.getSpendContext().mode === 'coding'
-      && inferTaskKind(input) === 'coding';
-  }
-
-  /**
-   * Resolve the two relaxation floors for the active spend tier:
-   *   - `parentFloor`    = Math.max(policy default, desktop.json override, 1)
-   *   - `subAgentFloor`  = same for the sub-agent roles
+   * Resolve the run-scoped budget for this turn: per-cycle turn floors, the
+   * sub-agent floor, the stream idle window and (from Phase 1 on, in the core)
+   * the run wall clock / cycle cap.
    *
-   * The override path is the same mtime-cached desktop.json reader already
-   * used for permissionTimeoutMs (desktop-config.ts), so a settings-page or
-   * /billing write takes effect on the NEXT runTurn — no worker restart.
-   * Invalid / absent values fall back to the policy default (200 / 60).
-   *
-   * Floor, never ceiling: runTurn still applies Math.max(configured, floor),
-   * so a user-configured value above the floor is preserved.
+   * This REPLACES the old `shouldRelaxTurns()` predicate
+   * (`unattended && spend==='coding' && inferTaskKind(input)==='coding'`),
+   * which silently dropped the relaxation for `auto` users, for scheduled
+   * runs, and for any follow-up ("继续") classified as `chat`. The budget now
+   * follows the BILLING TIER and AUTONOMY (approved plan): coding/free relax
+   * regardless of permission mode, unattended/automation relax any tier, and
+   * `token` keeps the configured value unless the user opts in. Task kind is
+   * still used for correction thresholds only — never for the turn budget.
    */
-  private getTurnRelaxationFloors(): { parentFloor: number; subAgentFloor: number } {
-    const ctx = this.getSpendContext();
-    const policy = ctx.policy;
-    const override = safeReadSpendOverride();
-    const parentFloor = resolveRelaxedTurns(policy, override?.relax?.turns);
-    const subAgentFloor = resolveRelaxedSubAgentTurns(policy, override?.relax?.subAgentTurns);
-    return {
-      parentFloor: Number.isFinite(parentFloor) && parentFloor > 0 ? Math.round(parentFloor) : 200,
-      subAgentFloor: Number.isFinite(subAgentFloor) && subAgentFloor > 0 ? Math.round(subAgentFloor) : 60,
-    };
+  resolveRunPolicy(origin: RunOrigin = 'user'): RunBudgetPolicy {
+    const spend = this.getSpendContext();
+    let settings: ReturnType<typeof readRunContinuity> = {};
+    try {
+      settings = readRunContinuity();
+    } catch { /* a malformed desktop.json must never break a turn */ }
+    return resolveRunBudgetPolicy({
+      spend: spend.mode,
+      permissionMode: this.getActiveMode(),
+      origin,
+      settings,
+      legacyRelax: safeReadSpendOverride()?.relax,
+    });
   }
 
   async setCwd(cwd: string): Promise<void> {

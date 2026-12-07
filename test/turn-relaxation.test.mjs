@@ -1,16 +1,24 @@
 /**
- * Verifies session 47f9e6c7 problem ② temporary turn relaxation:
- *  - unattended + coding spend + coding task raises the parent `maxTurns` and
- *    every sub-agent role budget for the duration of runTurn();
- *  - both are restored in `finally` (success AND thrown chat);
- *  - prompt mode / non-coding task never relax anything.
+ * Run continuity, Phase 0: the per-cycle turn floors are resolved from the
+ * BILLING TIER + AUTONOMY, not from a task-string guess.
+ *
+ * The old predicate (`unattended && spend==='coding' && inferTaskKind(input)
+ * ==='coding'`) meant:
+ *   - `auto`/`prompt` users never relaxed;
+ *   - a follow-up ("继续") classified as `chat` lost the floor mid-task;
+ *   - scheduled/automation runs (not `unattended`) never relaxed.
+ * This file pins the new contract (src/shared/run-policy.ts):
+ *   - coding/free relax on every permission mode;
+ *   - unattended/automation relax any tier;
+ *   - token keeps the configured value unless the user opts in;
+ *   - the per-cycle floors are restored in `finally`, floors never ceilings.
  *
  * Run: node --test test/turn-relaxation.test.mjs
  */
 import './sandbox-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -20,14 +28,27 @@ const { AgentService } = await import(pathToFileURL(join(dist, 'agent', 'service
 const { invalidateSpendModeCache } = await import(
   pathToFileURL(join(dist, 'agent', 'spend-mode-store.js')).href
 );
-
-// Force the `coding` spend tier for this whole file.
-const cfgDir = process.env.NEXUS_CONFIG_DIR;
-mkdirSync(cfgDir, { recursive: true });
-writeFileSync(join(cfgDir, 'desktop.json'), JSON.stringify({ spendMode: { default: 'coding' } }));
-invalidateSpendModeCache();
+const { invalidateDesktopConfigCache } = await import(
+  pathToFileURL(join(dist, 'agent', 'desktop-config.js')).href
+);
 
 const CODING_INPUT = '实现并修复代码模块里的 bug，重构函数并补充测试';
+const CHAT_INPUT = '继续';
+
+function setDesktopConfig(obj) {
+  const cfgDir = process.env.NEXUS_CONFIG_DIR;
+  mkdirSync(cfgDir, { recursive: true });
+  writeFileSync(join(cfgDir, 'desktop.json'), JSON.stringify(obj));
+  invalidateSpendModeCache();
+  invalidateDesktopConfigCache();
+}
+
+function clearDesktopConfig() {
+  const cfgDir = process.env.NEXUS_CONFIG_DIR;
+  try { rmSync(join(cfgDir, 'desktop.json')); } catch { /* best-effort */ }
+  invalidateSpendModeCache();
+  invalidateDesktopConfigCache();
+}
 
 function makeAgent({ mode = 'unattended' } = {}) {
   const a = {};
@@ -66,110 +87,156 @@ function makeService(agent) {
   return svc;
 }
 
-test('unattended + coding relaxes parent and sub-agent turns, then restores', async () => {
-  const agent = makeAgent({ mode: 'unattended' });
-  const original = { ...agent.subTurns };
-  const svc = makeService(agent);
-
-  await svc.runTurn(CODING_INPUT);
-
-  assert.equal(agent.maxTurnsDuringChat, 200, 'parent maxTurns raised during chat');
-  assert.ok(
-    Object.values(agent.subTurnsDuringChat).every((v) => v >= 60),
-    `sub-agent budgets raised during chat: ${JSON.stringify(agent.subTurnsDuringChat)}`,
-  );
-  assert.equal(agent.maxTurns, 25, 'parent maxTurns restored after chat');
-  assert.deepEqual(agent.subTurns, original, 'sub-agent budgets restored after chat');
-  assert.ok(agent.subOverrideCalls.length >= 2, 'relax + restore both wrote sub-agent overrides');
-});
-
-test('turn budgets are restored even when chat() throws', async () => {
-  const agent = makeAgent({ mode: 'unattended' });
-  const original = { ...agent.subTurns };
-  agent.chat = async () => { throw new Error('boom'); };
-  const svc = makeService(agent);
-
-  await assert.rejects(() => svc.runTurn(CODING_INPUT), /boom/);
-
-  assert.equal(agent.maxTurns, 25, 'parent maxTurns restored after throw');
-  assert.deepEqual(agent.subTurns, original, 'sub-agent budgets restored after throw');
-});
-
-test('configured maxTurns above the 200 floor is not lowered by relaxation', async () => {
-  // A user-configured baseline above the temporary-relaxation floor must be
-  // preserved — relaxation is a floor, never a ceiling.
-  const agent = makeAgent({ mode: 'unattended' });
-  agent.maxTurns = 350;
-  const svc = makeService(agent);
-
-  await svc.runTurn(CODING_INPUT);
-
-  assert.equal(agent.maxTurnsDuringChat, 350, 'configured 350 preserved during chat (not clamped to 200)');
-  assert.equal(agent.maxTurns, 350, 'configured 350 restored after chat');
-});
-
-test('prompt mode does not relax any turn budget', async () => {
-  const agent = makeAgent({ mode: 'prompt' });
-  const original = { ...agent.subTurns };
-  const svc = makeService(agent);
-
-  await svc.runTurn(CODING_INPUT);
-
-  assert.equal(agent.maxTurnsDuringChat, 25, 'no parent relaxation in prompt mode');
-  assert.deepEqual(agent.subTurns, original, 'no sub-agent relaxation in prompt mode');
-  assert.equal(agent.subOverrideCalls.length, 0, 'no sub-agent override writes in prompt mode');
-});
-
-test('unattended but non-coding task does not relax any turn budget', async () => {
-  const agent = makeAgent({ mode: 'unattended' });
-  const original = { ...agent.subTurns };
-  const svc = makeService(agent);
-
-  await svc.runTurn('你好，随便聊聊');
-
-  assert.equal(agent.maxTurnsDuringChat, 25, 'no parent relaxation for non-coding task');
-  assert.deepEqual(agent.subTurns, original, 'no sub-agent relaxation for non-coding task');
-  assert.equal(agent.subOverrideCalls.length, 0, 'no sub-agent override writes for non-coding task');
-});
-
-/**
- * A desktop.json `spendMode.relax` override RAISES the unattended-coding
- * floor (never lowers a configured value above the new floor). The test
- * points NEXUS_CONFIG_DIR at the sandbox tree and writes the section
- * between tests; invalidateDesktopConfigCache is needed because the
- * reader mtime-caches.
- */
-test('desktop.json spendMode.relax raises the relaxation floor', async () => {
-  const { writeFileSync, rmSync } = await import('node:fs');
-  const { join } = await import('node:path');
-  const { invalidateDesktopConfigCache } = await import(
-    pathToFileURL(join(__dirname, '..', 'dist', 'agent', 'desktop-config.js')).href
-  );
-  // Write the override into the same sandbox dir the rest of this test file
-  // already uses for desktop.json (NEXUS_CONFIG_DIR is set by sandbox-env.mjs).
-  const cfgDir = process.env.NEXUS_CONFIG_DIR;
-  writeFileSync(
-    join(cfgDir, 'desktop.json'),
-    JSON.stringify({ spendMode: { default: 'coding', relax: { turns: 500, subAgentTurns: 90 } } }),
-  );
-  invalidateDesktopConfigCache();
-
-  const agent = makeAgent({ mode: 'unattended' });
-  const original = { ...agent.subTurns };
-  const svc = makeService(agent);
-
+test('coding tier relaxes on prompt mode too (no unattended requirement)', async () => {
+  setDesktopConfig({ spendMode: { default: 'coding' } });
   try {
+    const agent = makeAgent({ mode: 'prompt' });
+    const original = { ...agent.subTurns };
+    const svc = makeService(agent);
+
     await svc.runTurn(CODING_INPUT);
-    assert.equal(agent.maxTurnsDuringChat, 500, 'override turns=500 applied during chat');
+
+    assert.equal(agent.maxTurnsDuringChat, 300, 'coding tier floor = 300 turns/cycle');
     assert.ok(
       Object.values(agent.subTurnsDuringChat).every((v) => v >= 90),
-      `override subAgentTurns=90 applied: ${JSON.stringify(agent.subTurnsDuringChat)}`,
+      `sub-agent floor 90 applied: ${JSON.stringify(agent.subTurnsDuringChat)}`,
     );
     assert.equal(agent.maxTurns, 25, 'parent maxTurns restored after chat');
     assert.deepEqual(agent.subTurns, original, 'sub-agent budgets restored after chat');
   } finally {
-    // Clean the override so subsequent tests see the spend-policy default.
-    try { rmSync(join(cfgDir, 'desktop.json')); } catch { /* best-effort */ }
-    invalidateDesktopConfigCache();
+    clearDesktopConfig();
+  }
+});
+
+test('a follow-up classified as "chat" keeps the coding floor', async () => {
+  setDesktopConfig({ spendMode: { default: 'coding' } });
+  try {
+    const agent = makeAgent({ mode: 'auto' });
+    const svc = makeService(agent);
+
+    await svc.runTurn(CHAT_INPUT);
+
+    assert.equal(
+      agent.maxTurnsDuringChat,
+      300,
+      'task-string classification must not shrink the budget mid-task',
+    );
+  } finally {
+    clearDesktopConfig();
+  }
+});
+
+test('token tier keeps the configured value (no surprise spend)', async () => {
+  setDesktopConfig({ spendMode: { default: 'token' } });
+  try {
+    const agent = makeAgent({ mode: 'prompt' });
+    const svc = makeService(agent);
+
+    await svc.runTurn(CODING_INPUT);
+
+    assert.equal(agent.maxTurnsDuringChat, 25, 'configured 25 preserved for pay-per-call');
+    assert.equal(agent.subOverrideCalls.length, 0, 'no sub-agent override for token tier');
+  } finally {
+    clearDesktopConfig();
+  }
+});
+
+test('unattended raises even the token tier to the autonomy floor', async () => {
+  setDesktopConfig({ spendMode: { default: 'token' } });
+  try {
+    const agent = makeAgent({ mode: 'unattended' });
+    const svc = makeService(agent);
+
+    await svc.runTurn(CODING_INPUT);
+
+    assert.equal(agent.maxTurnsDuringChat, 300, 'unattended floor = 300');
+  } finally {
+    clearDesktopConfig();
+  }
+});
+
+test('automation origin earns the long-run defaults', async () => {
+  setDesktopConfig({ spendMode: { default: 'token' } });
+  try {
+    const agent = makeAgent({ mode: 'prompt' });
+    const svc = makeService(agent);
+
+    await svc.runTurn(CODING_INPUT, 'automation');
+
+    assert.equal(agent.maxTurnsDuringChat, 300, 'automation floor = 300');
+  } finally {
+    clearDesktopConfig();
+  }
+});
+
+test('configured maxTurns above the floor is not lowered', async () => {
+  setDesktopConfig({ spendMode: { default: 'coding' } });
+  try {
+    const agent = makeAgent({ mode: 'unattended' });
+    agent.maxTurns = 500;
+    const svc = makeService(agent);
+
+    await svc.runTurn(CODING_INPUT);
+
+    assert.equal(agent.maxTurnsDuringChat, 500, 'floor semantics: configured 500 preserved');
+    assert.equal(agent.maxTurns, 500, 'configured 500 restored after chat');
+  } finally {
+    clearDesktopConfig();
+  }
+});
+
+test('runContinuity.turnsPerCycle is an explicit override', async () => {
+  setDesktopConfig({ spendMode: { default: 'coding' }, runContinuity: { turnsPerCycle: 120, subAgentTurnsPerCycle: 40 } });
+  try {
+    const agent = makeAgent({ mode: 'prompt' });
+    const svc = makeService(agent);
+
+    await svc.runTurn(CODING_INPUT);
+
+    assert.equal(agent.maxTurnsDuringChat, 120, 'explicit turnsPerCycle wins over the tier default');
+    assert.ok(
+      Object.values(agent.subTurnsDuringChat).every((v) => v >= 40),
+      `explicit sub-agent floor applied: ${JSON.stringify(agent.subTurnsDuringChat)}`,
+    );
+  } finally {
+    clearDesktopConfig();
+  }
+});
+
+test('legacy spendMode.relax still raises the floor (back-compat)', async () => {
+  setDesktopConfig({ spendMode: { default: 'coding', relax: { turns: 500, subAgentTurns: 90 } } });
+  try {
+    const agent = makeAgent({ mode: 'unattended' });
+    const original = { ...agent.subTurns };
+    const svc = makeService(agent);
+
+    await svc.runTurn(CODING_INPUT);
+
+    assert.equal(agent.maxTurnsDuringChat, 500, 'legacy override turns=500 applied');
+    assert.ok(
+      Object.values(agent.subTurnsDuringChat).every((v) => v >= 90),
+      `legacy override subAgentTurns=90 applied: ${JSON.stringify(agent.subTurnsDuringChat)}`,
+    );
+    assert.equal(agent.maxTurns, 25, 'parent maxTurns restored after chat');
+    assert.deepEqual(agent.subTurns, original, 'sub-agent budgets restored after chat');
+  } finally {
+    clearDesktopConfig();
+  }
+});
+
+test('turn budgets are restored even when chat() throws', async () => {
+  setDesktopConfig({ spendMode: { default: 'coding' } });
+  try {
+    const agent = makeAgent({ mode: 'prompt' });
+    const original = { ...agent.subTurns };
+    agent.chat = async () => { throw new Error('boom'); };
+    const svc = makeService(agent);
+
+    await assert.rejects(() => svc.runTurn(CODING_INPUT), /boom/);
+
+    assert.equal(agent.maxTurns, 25, 'parent maxTurns restored after throw');
+    assert.deepEqual(agent.subTurns, original, 'sub-agent budgets restored after throw');
+  } finally {
+    clearDesktopConfig();
   }
 });
