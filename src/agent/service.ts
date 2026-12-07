@@ -123,6 +123,7 @@ import {
   guardStopKind,
   type GuardKind,
 } from './recovery-policy.js';
+import { writeRunState, readRunState, clearRunState, RUN_STATE_TTL_MS } from './run-state.js';
 import {
   readSpendModeState,
   resolveSpendMode,
@@ -635,6 +636,16 @@ export class AgentService {
   private runStartedAt: number | null = null;
   private runResumes = 0;
   private maxRunResumes = 0;
+  // ---- Crash recovery (Phase 3) -------------------------------------------
+  /** Non-zero while runTurn() owns the agent; blocks a manual resume race. */
+  private runInFlight = 0;
+  /**
+   * Restored from a persisted run when `resumeRun()` continues a crashed run:
+   * the recovered run keeps its original origin (auto-resume eligibility) and
+   * its original start time (the wall-clock budget is not reset).
+   */
+  private pendingResumeOrigin: RunOrigin | null = null;
+  private pendingResumeStartedAt: number | null = null;
   /**
    * Sentinel verdicts captured on `tool_call_start` (before the permission
    * bridge) and consumed by the core `preToolUse` hook (before execution).
@@ -3068,7 +3079,14 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
    * enforced across every resumed cycle, so the total is still bounded.
    */
   private async runTurn(input: string, origin: RunOrigin = 'user'): Promise<TurnUsage> {
-    const policy = this.resolveRunPolicy(origin);
+    // A crash recovery restores the original origin and start time, so an
+    // unattended run that dies mid-way is still eligible for auto-resume and
+    // its wall clock is not reset by the resuming process.
+    const runOrigin = this.pendingResumeOrigin ?? origin;
+    const startedAt = this.pendingResumeStartedAt ?? Date.now();
+    this.pendingResumeOrigin = null;
+    this.pendingResumeStartedAt = null;
+    const policy = this.resolveRunPolicy(runOrigin);
     this.recovery = new RecoveryController({
       enabled: policy.continuity !== 'off',
       // One steer per guard, then stop if it did not help.
@@ -3077,42 +3095,185 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     });
     this.lastGuardKind = null;
     this.lastTerminalStop = null;
-    this.runStartedAt = Date.now();
+    this.runStartedAt = startedAt;
     // A fan-out sub-task has its own turn budget and result contract; resuming
-    // it here would duplicate work the parent is already accounting for.
-    const canResume = policy.continuity === 'auto' && origin !== 'fanout';
+    // it here would duplicate work the parent is already accounting for. A
+    // slash command is not a task either (its effects are not idempotent).
+    const canResume = policy.continuity === 'auto' && runOrigin !== 'fanout';
     this.maxRunResumes = canResume ? Math.min(5, Math.max(1, policy.maxCycles)) : 0;
     this.runResumes = 0;
 
-    let usage = await this.runTurnOnce(input, origin);
-    while (this.runResumes < this.maxRunResumes) {
-      const resume = this.resumableStopKind();
-      if (!resume) break;
-      if (!policy.continueOn.includes(resume.kind)) break;
-      if (policy.maxRunMs > 0 && Date.now() - this.runStartedAt >= policy.maxRunMs) {
+    // Phase 3: persist "a run is in flight" BEFORE the first LLM call. If this
+    // process dies, the next worker that binds the session finds the record and
+    // resumes the task instead of leaving it silently half-done.
+    const sessionId = this.agent?.getCurrentSessionId?.() ?? '';
+    const persistable =
+      policy.continuity !== 'off' && !!sessionId && runOrigin !== 'fanout' && !/^\//.test(input.trim());
+    if (persistable) {
+      writeRunState({
+        version: 1,
+        sessionId,
+        input: input.slice(0, 4000),
+        origin: runOrigin,
+        permissionMode: this.getActiveMode(),
+        startedAt,
+        updatedAt: Date.now(),
+      });
+    }
+    this.runInFlight += 1;
+    try {
+      let usage = await this.runTurnOnce(input, runOrigin);
+      while (this.runResumes < this.maxRunResumes) {
+        const resume = this.resumableStopKind();
+        if (!resume) break;
+        if (!policy.continueOn.includes(resume.kind)) break;
+        if (policy.maxRunMs > 0 && Date.now() - this.runStartedAt >= policy.maxRunMs) {
+          this.onLog?.(
+            'warn',
+            `[run-continuity] not resuming after ${resume.kind}: run wall clock exhausted`,
+          );
+          break;
+        }
+        this.runResumes += 1;
+        this.onLog?.(
+          'info',
+          `[run-continuity] auto-resume ${this.runResumes}/${this.maxRunResumes} after ${resume.kind}: ${resume.line}`,
+        );
+        this.onEvent?.({
+          type: 'auto_resume',
+          attempt: this.runResumes,
+          maxAttempts: this.maxRunResumes,
+          reason: resume.kind,
+        });
+        if (persistable) {
+          // Refresh the heartbeat on every resumed cycle so an old-but-live
+          // run is not mistaken for a stale one while it keeps working.
+          writeRunState({
+            version: 1,
+            sessionId,
+            input: input.slice(0, 4000),
+            origin: runOrigin,
+            permissionMode: this.getActiveMode(),
+            startedAt,
+            updatedAt: Date.now(),
+          });
+        }
+        usage = await this.runTurnOnce(buildResumePrompt(resume.line), runOrigin);
+      }
+      if (this.runResumes > 0) {
+        this.onLog?.('info', `[run-continuity] run finished after ${this.runResumes} auto-resume(s)`);
+      }
+      return usage;
+    } finally {
+      // Settled (done, user stop, security, spent budget) — nothing to recover.
+      if (persistable) clearRunState(sessionId);
+      this.runInFlight = Math.max(0, this.runInFlight - 1);
+    }
+  }
+
+  /**
+   * Phase 3: continue a run that a worker crash / app quit interrupted.
+   *
+   * The transcript was already persisted by the core, so this only needs a
+   * continuation prompt — the same `buildResumePrompt()` used by the in-process
+   * auto-resume, but triggered from the durable record instead of a stop reason.
+   * Runs on the ORIGINAL origin: an interrupted unattended run stays eligible
+   * for auto-resume and its wall clock continues.
+   */
+  async resumeRun(): Promise<{ ok: boolean; reason?: string }> {
+    const sessionId = this.agent?.getCurrentSessionId?.() ?? '';
+    if (!sessionId) return { ok: false, reason: 'no-session' };
+    if (this.runInFlight > 0) return { ok: false, reason: 'busy' };
+    const record = readRunState(sessionId);
+    if (!record) return { ok: false, reason: 'no-interrupted-run' };
+    const policy = this.resolveRunPolicy(record.origin as RunOrigin);
+    if (policy.continuity === 'off') return { ok: false, reason: 'disabled' };
+    if (policy.maxRunMs > 0 && Date.now() - record.startedAt >= policy.maxRunMs) {
+      clearRunState(sessionId);
+      this.onLog?.('info', '[run-continuity] not resuming: the interrupted run is past its wall clock');
+      return { ok: false, reason: 'run-expired' };
+    }
+    const idle = Math.max(0, Math.round((Date.now() - record.startedAt) / 1000));
+    this.onLog?.(
+      'info',
+      `[run-continuity] resuming an interrupted run (${record.origin}, ${idle}s in, ${record.input.slice(0, 80)})`,
+    );
+    this.pendingResumeOrigin = record.origin as RunOrigin;
+    this.pendingResumeStartedAt = record.startedAt;
+    try {
+      await this.chat(
+        buildResumePrompt(
+          `the previous worker stopped while the task was still running (${record.origin})`,
+        ),
+      );
+      return { ok: true };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      this.onLog?.('warn', `[run-continuity] resume failed: ${reason}`);
+      return { ok: false, reason };
+    } finally {
+      // runTurn clears these when it starts; clear again so a chat() that
+      // returned before runTurn (e.g. a slash/fan-out shortcut) cannot leak the
+      // recovered origin/start time into the next user turn.
+      this.pendingResumeOrigin = null;
+      this.pendingResumeStartedAt = null;
+    }
+  }
+
+  /** Drop the persisted interrupted run without continuing it. */
+  discardRunRecovery(): { ok: boolean } {
+    const sessionId = this.agent?.getCurrentSessionId?.() ?? '';
+    if (sessionId) clearRunState(sessionId);
+    return { ok: !!sessionId };
+  }
+
+  /**
+   * Called after a session is bound (normal open, crash respawn, app restart).
+   *
+   * An interrupted run is either resumed automatically (unattended /
+   * automation / wake: nobody is watching the tab) or surfaced to the user as a
+   * one-click resume card. The check is cheap (one stat + one small read) and
+   * never blocks the bind; the actual resume is detached.
+   */
+  private armCrashRecovery(sessionId: string): void {
+    const record = readRunState(sessionId);
+    if (!record) return;
+    const policy = this.resolveRunPolicy(record.origin as RunOrigin);
+    if (policy.continuity === 'off') {
+      // Total rollback switch: crash recovery is off too.
+      clearRunState(sessionId);
+      return;
+    }
+    if (policy.maxRunMs > 0 && Date.now() - record.startedAt >= policy.maxRunMs) {
+      clearRunState(sessionId);
+      return;
+    }
+    const auto =
+      record.origin === 'automation' ||
+      record.origin === 'wake' ||
+      record.permissionMode === 'unattended';
+    this.onLog?.(
+      'info',
+      `[run-continuity] found an interrupted run for ${sessionId} (${record.origin}) — ${auto ? 'resuming' : 'offering resume'}`,
+    );
+    this.onEvent?.({
+      type: 'run_recovered',
+      sessionId,
+      auto,
+      origin: record.origin,
+      startedAt: record.startedAt,
+      ageMs: Date.now() - record.startedAt,
+    });
+    if (!auto) return;
+    // Detached: a resume can run for hours and must not block startSession.
+    void Promise.resolve()
+      .then(() => this.resumeRun())
+      .catch((err) => {
         this.onLog?.(
           'warn',
-          `[run-continuity] not resuming after ${resume.kind}: run wall clock exhausted`,
+          `[run-continuity] auto-resume failed: ${err instanceof Error ? err.message : String(err)}`,
         );
-        break;
-      }
-      this.runResumes += 1;
-      this.onLog?.(
-        'info',
-        `[run-continuity] auto-resume ${this.runResumes}/${this.maxRunResumes} after ${resume.kind}: ${resume.line}`,
-      );
-      this.onEvent?.({
-        type: 'auto_resume',
-        attempt: this.runResumes,
-        maxAttempts: this.maxRunResumes,
-        reason: resume.kind,
       });
-      usage = await this.runTurnOnce(buildResumePrompt(resume.line), origin);
-    }
-    if (this.runResumes > 0) {
-      this.onLog?.('info', `[run-continuity] run finished after ${this.runResumes} auto-resume(s)`);
-    }
-    return usage;
   }
 
   /**
@@ -4891,6 +5052,10 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         this.setSessionMetadata(newSessionId, { projectDir: inherited });
       } catch {}
     }
+    // Phase 3: if this session was bound after a crash/quit, the persisted run
+    // record is still there. Offer or perform the resume AFTER the bind is
+    // complete (the actual resume is detached inside armCrashRecovery).
+    if (sessionId && !name) this.armCrashRecovery(newSessionId);
     return newSessionId;
   }
 

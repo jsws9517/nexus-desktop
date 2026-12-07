@@ -178,6 +178,8 @@ whether to resume.
   `/billing long`
 - `src/agent/recovery-policy.ts` — `RecoveryController`, guard steer text,
   `buildResumePrompt()`, `guardStopKind()`
+- `src/agent/run-state.ts` — persisted in-flight run record (`writeRunState` /
+  `readRunState` / `clearRunState`), crash-recovery source of truth
 - `src/agent/turn-monitor.ts` / `repetition-monitor.ts` — `recoverStall()` /
   `reset()` used by the recover-first path
 - `src/agent/desktop-config.ts` — `readRunContinuity()`,
@@ -277,7 +279,37 @@ cycles. The renderer shows `↻ auto-resuming n/m (reason)`.
 | core `run_budget` | — | no |
 | real turn deadline (`abortReason: timeout`) | — | no |
 
+## Crash recovery (Phase 3, landed)
+
+An in-flight run lives only in its worker process: a crash, a core hot-restart
+or an app quit loses it even though the core has already persisted the
+transcript. `src/agent/run-state.ts` makes the run itself durable:
+
+- `runTurn()` writes `$NEXUS_CONFIG_DIR/run-state/<sessionId>.json` **before**
+  the first LLM call (`origin`, permission mode, original prompt, `startedAt`)
+  and deletes it in `finally` once the run settles. A slash turn and a fan-out
+  sub-task are never recorded (neither is a resumable task).
+- The next worker binds the session (`startSession`, which is also the crash
+  respawn path and the app-restart tab open) and finds the leftover record.
+  Records older than the run wall clock are discarded; the absolute TTL is 24 h.
+- **Automation / unattended / wake** runs are resumed automatically — nobody is
+  watching the tab. The resume reuses the original `origin` and `startedAt`, so
+  the run's wall clock continues instead of restarting the allowance.
+- **Interactive** runs get a one-click card in the transcript
+  (`↻ Detected an unfinished run (…)`) with **Resume** / **Discard**; nothing
+  runs until the user clicks. `resumeRun` re-sends the same continuation prompt
+  as the in-process auto-resume, over the already-persisted transcript.
+
+`turn_lost` still fires first so the tab's busy chip is released; the recovery
+card (`run_recovered`) is the follow-up. The record is per session, so a crash
+in one tab can never resume another tab's task.
+
+The headless automation runner is a separate process (`automation-runner.ts`):
+on quit it marks running rows `interrupted` instead of `failed`, and its normal
+`missPolicy` decides whether the next tick re-runs them.
+
 ## Roadmap (remaining phases)
 
-1. **Crash recovery** — persist run state, resume a `turn_lost` run after a
-   worker/app restart (auto for automation/unattended, prompt for interactive).
+All three phases have landed on `feat/run-continuity`. The only rollback lever
+needed is `runContinuity.mode = "off"`, which restores the pre-plan behaviour
+(no auto-resume, no recover-first steering, no crash resume).

@@ -338,6 +338,17 @@ type AgentEvent =
   // progress is kept in the transcript; the worker is auto-respawned, so the
   // card just explains the interruption and the user continues by typing.
   | { type: 'turn_lost'; sessionId: string; reason: string }
+  // Phase 3: a session was bound with a persisted run that never finished.
+  // `auto` means unattended/automation — the worker is already resuming it;
+  // otherwise the user gets a one-click Resume card.
+  | {
+      type: 'run_recovered';
+      sessionId: string;
+      auto: boolean;
+      origin: string;
+      startedAt: number;
+      ageMs: number;
+    }
   // M9: a request in THIS worker's rate limiter just started waiting (429
   // backoff or a full RPM window). Informational — the turn continues once a
   // slot opens; the UI hints only when the cumulative wait crosses 60s.
@@ -438,6 +449,8 @@ declare global {
       closeSession(sessionId: string): Promise<{ ok: boolean }>;
       getOpenTabs(): Promise<TabInfo[]>;
       getTabStatus(sessionId: string): Promise<TabInfo | null>;
+      resumeRun(sessionId: string): Promise<{ ok: boolean; reason?: string }>;
+      discardRunRecovery(sessionId: string): Promise<{ ok: boolean }>;
       openConfigWeb(): Promise<{ ok: boolean; port?: number; error?: string }>;
       setCwd(cwd: string, opts?: { sessionId?: string }): Promise<unknown>;
       getDefaultProjectDir(): Promise<{ dir: string }>;
@@ -1975,6 +1988,78 @@ async function restoreRollback(backupPath: string, btn: HTMLButtonElement): Prom
   }
 }
 
+/** "12 min ago" / "3 h ago" for the crash-recovery card. */
+function formatRunAge(ageMs: number): string {
+  const min = Math.max(1, Math.round(ageMs / 60_000));
+  if (min < 60) return getUiLang() === 'zh-CN' ? `${min} 分钟前` : `${min} min ago`;
+  return getUiLang() === 'zh-CN'
+    ? `${Math.round(min / 60)} 小时前`
+    : `${Math.round(min / 60)} h ago`;
+}
+
+/**
+ * Phase 3 crash recovery card: a persisted run never finished (worker crash or
+ * app quit). Progress is already in the transcript, so resuming is one click —
+ * never a silent new turn the user did not ask for. Unattended runs are resumed
+ * by the worker itself and never reach this path.
+ */
+function addRunRecoveryNotice(
+  sessionId: string,
+  event: { origin: string; ageMs: number },
+): void {
+  const zh = getUiLang() === 'zh-CN';
+  const wrap = document.createElement('div');
+  wrap.className = 'msg system';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = zh
+    ? `↻ 检测到未完成的运行（${event.origin}，${formatRunAge(event.ageMs)}中断）。已完成的工作保留。`
+    : `↻ Detected an unfinished run (${event.origin}, interrupted ${formatRunAge(event.ageMs)}). Work so far is kept.`;
+  const resume = document.createElement('button');
+  resume.className = 'btn tiny';
+  resume.textContent = zh ? '继续' : 'Resume';
+  resume.addEventListener('click', () => {
+    resume.disabled = true;
+    discard.disabled = true;
+    // Fire-and-forget: the resumed run can take hours; its turn events drive
+    // the UI, and a failure is reported as a system line.
+    void window.nexusDesktop
+      .resumeRun(sessionId)
+      .then((res) => {
+        if (!res.ok) {
+          resume.disabled = false;
+          discard.disabled = false;
+          addSystem(
+            zh
+              ? `无法继续该运行：${res.reason ?? 'unknown'}`
+              : `Could not resume the run: ${res.reason ?? 'unknown'}`,
+          );
+        }
+      })
+      .catch((err) => {
+        resume.disabled = false;
+        discard.disabled = false;
+        addSystem(`${t('error')}${errText(err)}`);
+      });
+  });
+  const discard = document.createElement('button');
+  discard.className = 'btn tiny';
+  discard.textContent = zh ? '丢弃' : 'Discard';
+  discard.addEventListener('click', () => {
+    resume.disabled = true;
+    discard.disabled = true;
+    void window.nexusDesktop.discardRunRecovery(sessionId).catch(() => {});
+    addSystem(zh ? '已丢弃未完成的运行记录。' : 'Discarded the interrupted-run record.');
+  });
+  bubble.appendChild(document.createTextNode(' '));
+  bubble.appendChild(resume);
+  bubble.appendChild(document.createTextNode(' '));
+  bubble.appendChild(discard);
+  wrap.appendChild(bubble);
+  messagesEl.appendChild(wrap);
+  scrollToBottom();
+}
+
 /**
  * Re-pull the whole history window after the transcript changed underneath us
  * (rollback / restore). Deliberately NOT an incremental DOM patch: both
@@ -2307,6 +2392,23 @@ function handleEvent(event: AgentEvent): void {
       if (event.sessionId === currentSessionId) {
         addSystem(event.reason === 'worker_restarted' ? t('turnLostRestart') : t('turnLost'));
         inputEl.focus();
+      }
+      break;
+    case 'run_recovered':
+      // Phase 3: the bound session still had an unfinished run. Unattended /
+      // automation runs are already being resumed by the worker (the turn_start
+      // follows); an interactive run gets a one-click card instead of a silent
+      // restart.
+      if (event.sessionId === currentSessionId) {
+        if (event.auto) {
+          addSystem(
+            getUiLang() === 'zh-CN'
+              ? `↻ 检测到未完成的运行（${formatRunAge(event.ageMs)}中断），正在自动续跑。`
+              : `↻ Detected an unfinished run (interrupted ${formatRunAge(event.ageMs)}) — resuming automatically.`,
+          );
+        } else {
+          addRunRecoveryNotice(event.sessionId, event);
+        }
       }
       break;
     case 'rate_limit_queued': {

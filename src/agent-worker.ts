@@ -247,6 +247,12 @@ const HANDLERS: Record<DispatchMethod, DispatchHandler> = {
   chat: async (req: WorkerRequest & { method: 'chat' }) => {
     await service.chat(req.params.input);
   },
+  // Phase 3 crash recovery: continue a run a worker crash / app quit cut short.
+  // `resumeRun` runs the continuation turn to completion but the renderer does
+  // not await it (the click is fire-and-forget); `discardRunRecovery` drops the
+  // persisted record without running anything.
+  resumeRun: () => service.resumeRun(),
+  discardRunRecovery: () => service.discardRunRecovery(),
   // One-time attachment RAG: extract + index the picked files into the session's
   // transient store. `paths` is already validated as a string[] by the shared
   // spec; the per-file allowlist decision lives in the module.
@@ -276,8 +282,7 @@ const HANDLERS: Record<DispatchMethod, DispatchHandler> = {
     await ensureExtractors();
     return service.ragCapabilities();
   },
-  steer: (req: WorkerRequest & { method: 'steer' }) => service.steer(req.params.input, req.params.rollback === true),
-  restore: async (req: WorkerRequest & { method: 'restore' }) => {
+  steer: (req: WorkerRequest & { method: 'steer' }) => service.steer(req.params.input, req.params.rollback === true),  restore: async (req: WorkerRequest & { method: 'restore' }) => {
     const res = await service.restore(req.params.backupPath);
     return res ? { restored: res.restored } : null;
   },

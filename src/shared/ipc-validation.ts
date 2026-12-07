@@ -240,6 +240,11 @@ export const WORKER_METHODS = {
  */
 export const DESKTOP_WORKER_METHODS = {
   voiceTranscribe: { fields: { audio: S.str(MAX_VOICE_WAV_BASE64) } },
+  // Phase 3 crash recovery: no params (the record is keyed by the bound
+  // session inside the worker). Kept out of WORKER_METHODS because there is no
+  // core RPC counterpart.
+  resumeRun: { fields: {} },
+  discardRunRecovery: { fields: {} },
 } satisfies Record<string, MethodSpec>;
 
 const ALL_WORKER_METHODS: Record<string, MethodSpec> = {
