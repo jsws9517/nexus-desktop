@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Window } from 'happy-dom';
-import { esc, renderInline, renderBlocks, isAbsoluteLocalPath, hydrateImages } from '../dist/renderer/markdown.js';
+import { esc, renderInline, renderBlocks, isAbsoluteLocalPath, hydrateImages, attachMath } from '../dist/renderer/markdown.js';
 
 test('esc escapes HTML metacharacters', () => {
   assert.equal(esc('<b>&</b>'), '&lt;b&gt;&amp;&lt;/b&gt;');
@@ -174,5 +174,119 @@ test('hydrateImages without an IPC bridge removes unresolvable local images', as
   hydrateImages(div);
   await tick();
   assert.equal(div.querySelector('img'), null);
+  win.document.body.innerHTML = '';
+});
+
+// ── math (TeX) spans: data-math placeholders + attachMath hydration ──────
+
+const dataMaths = (out) =>
+  [...out.matchAll(/data-math="([^"]*)"/g)].map((m) => decodeURIComponent(m[1]));
+
+test('renderInline wraps $…$ as URL-encoded inline math placeholders', () => {
+  const out = renderInline('半径 $r$ 时，面积 $S = \\pi r^2$');
+  assert.ok(out.includes('<span class="math-inline"'));
+  assert.deepEqual(dataMaths(out), ['r', 'S = \\pi r^2']);
+  assert.ok(!out.includes('\u0000'), 'no raw tokens leak into the output');
+});
+
+test('renderInline treats $$…$$ as display math (div placeholder)', () => {
+  const out = renderInline('统一：$$S = \\dfrac{C^2}{4\\pi}$$');
+  assert.ok(out.includes('<div class="math-block"'));
+  assert.deepEqual(dataMaths(out), ['S = \\dfrac{C^2}{4\\pi}']);
+});
+
+test('renderInline supports \\( … \\) inline math and keeps < > raw in TeX', () => {
+  const out = renderInline('比较 \\(a < b \\) 与 \\(x \\in A \\cup B\\)');
+  assert.deepEqual(dataMaths(out), ['a < b ', 'x \\in A \\cup B']);
+  assert.ok(!out.includes('<div class="math-block"'), '\\(…\\) stays inline');
+});
+
+test('renderInline does not open a math span from a lone $ or spaced $', () => {
+  assert.equal(renderInline('a lone $ sign'), 'a lone $ sign');
+  assert.equal(renderInline('cost $ 5'), 'cost $ 5');
+});
+
+test('renderInline leaves math-looking text inside code spans inert', () => {
+  const out = renderInline('use `$\\pi$` and `$$x$$` literally');
+  assert.match(out, /<code>\$\\pi\$<\/code>/);
+  assert.match(out, /<code>\$\$x\$\$<\/code>/);
+  assert.ok(!out.includes('data-math'), 'no math placeholders from code spans');
+});
+
+test('renderInline still escapes HTML outside math/code spans', () => {
+  const out = renderInline('<b>$x$</b>');
+  assert.match(out, /&lt;b&gt;/);
+  assert.deepEqual(dataMaths(out), ['x']);
+});
+
+test('renderBlocks renders a standalone $$…$$ block (multi-line content)', () => {
+  const out = renderBlocks('$$\nC(\\lambda r) = \\lambda C(r),\\qquad S(\\lambda r) = \\lambda^2 S(r)\n$$');
+  assert.ok(out.includes('<div class="math-block"'));
+  assert.deepEqual(
+    dataMaths(out),
+    ['\nC(\\lambda r) = \\lambda C(r),\\qquad S(\\lambda r) = \\lambda^2 S(r)\n'],
+  );
+});
+
+test('renderBlocks renders a \\[…\\] block', () => {
+  const out = renderBlocks('\\[\n\\int_0^r 2\\pi\\rho\\,d\\rho\n\\]');
+  assert.ok(out.includes('<div class="math-block"'));
+  assert.deepEqual(dataMaths(out), ['\n\\int_0^r 2\\pi\\rho\\,d\\rho\n']);
+});
+
+test('renderBlocks leaves unclosed $$ as plain text (still streaming)', () => {
+  const out = renderBlocks('$$\nC(\\lambda r) =');
+  assert.match(out, /C\(\\lambda/);
+  assert.ok(!out.includes('data-math'));
+});
+
+test('renderBlocks keeps $…$ math inside table cells as placeholders', () => {
+  const out = renderBlocks('| 量 | 公式 |\n|---|---|\n| 周长 | $C = 2\\pi r$ |');
+  const cells = [...out.matchAll(/<td>([\s\S]*?)<\/td>/g)].map((m) => m[1]);
+  const mathCell = cells.find((c) => c.includes('data-math'));
+  assert.ok(mathCell, 'a table cell carries the math placeholder');
+  assert.deepEqual(dataMaths(mathCell), ['C = 2\\pi r']);
+});
+
+test('renderBlocks fences still take precedence over math markers', () => {
+  const out = renderBlocks('```\n$$x$$\n```');
+  assert.match(out, /class="code-block"/);
+  assert.ok(!out.includes('data-math'), 'fenced content must stay inert');
+});
+
+test('attachMath hydrates placeholders with a KaTeX-shaped renderer', () => {
+  const rendered = [];
+  win.katex = {
+    render: (tex, el, opts) => {
+      rendered.push({ tex, display: opts?.displayMode });
+      el.innerHTML = `<span class="katex">${tex}</span>`;
+    },
+  };
+  const div = win.document.createElement('div');
+  div.innerHTML =
+    '<span class="math-inline" data-math="r"></span>' +
+    `<div class="math-block" data-math="${encodeURIComponent('C = 2\\pi r')}"></div>`;
+  win.document.body.appendChild(div);
+  attachMath(div);
+  assert.deepEqual(rendered, [
+    { tex: 'r', display: false },
+    { tex: 'C = 2\\pi r', display: true },
+  ]);
+  assert.equal(div.querySelector('.katex')?.textContent, 'r');
+  // Idempotent on the same nodes.
+  attachMath(div);
+  assert.equal(rendered.length, 2, 'guard prevents re-rendering hydrated nodes');
+  delete win.katex;
+  win.document.body.innerHTML = '';
+});
+
+test('attachMath falls back to raw TeX in <code> when KaTeX is absent', () => {
+  delete win.katex;
+  const div = win.document.createElement('div');
+  div.innerHTML = `<span class="math-inline" data-math="${encodeURIComponent('a < b')}"></span>`;
+  win.document.body.appendChild(div);
+  attachMath(div);
+  const span = div.querySelector('.math-inline');
+  assert.equal(span.querySelector('code')?.textContent, 'a < b');
   win.document.body.innerHTML = '';
 });

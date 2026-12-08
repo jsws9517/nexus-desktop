@@ -3263,6 +3263,28 @@ html[data-theme='matcha'] #fx-vignette {
 }
 .task-item input[type='checkbox'] { margin-top: 3px; accent-color: var(--accent); }
 
+/* ---- math (KaTeX placeholders emitted by renderer/markdown.ts) ----
+   Placeholders start empty and are hydrated in place; block math scrolls
+   horizontally instead of wrapping. The raw-TeX fallback (<code> inside a
+   placeholder) keeps unreadable formulas copyable. */
+.math-block {
+  margin: 8px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0;
+  min-height: 1.3em;
+}
+.math-inline { padding: 0 1px; }
+.math-block code, .math-inline code {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  white-space: nowrap;
+}
+
 /* ---- settings log viewer (E4) ---- */
 .log-row { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .log-viewer {

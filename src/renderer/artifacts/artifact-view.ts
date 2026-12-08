@@ -8,7 +8,7 @@
 
 import { parseArtifactContent, type Artifact } from '../../shared/artifact.js';
 import { t } from '../i18n.js';
-import { renderBlocks } from '../markdown.js';
+import { renderBlocks, attachMath } from '../markdown.js';
 import { buildSheetTable, csvFromSheet } from './table-view.js';
 import { mountChart, type ChartMenu } from './chart-view.js';
 import { mountDocxView } from './docx-view.js';
@@ -97,6 +97,7 @@ export function mountMarkdownView(container: HTMLElement, artifact: Artifact): v
   el.className = 'artifact-markdown';
   el.innerHTML = renderBlocks(text);
   container.appendChild(el);
+  attachMath(el);
 }
 
 /** HTML inline view (AC-5): a fully sandboxed iframe. No `allow-scripts` and

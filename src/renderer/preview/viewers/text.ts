@@ -10,7 +10,7 @@
  * columns looked odd for prose / dump files).
  */
 
-import { renderBlocks, hydrateImages, attachCodeCopy } from '../../markdown.js';
+import { renderBlocks, hydrateImages, attachCodeCopy, attachMath } from '../../markdown.js';
 import type { PreviewState, ViewerHandle } from '../core.js';
 import { t } from '../../i18n.js';
 
@@ -51,6 +51,7 @@ export function mountTextViewer(state: PreviewState): ViewerHandle {
         container.appendChild(md);
         hydrateImages(container);
         attachCodeCopy(container, (text) => window.nexusDesktop.writeClipboard(text));
+        attachMath(container);
         return;
       }
 

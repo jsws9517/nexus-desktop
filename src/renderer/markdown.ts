@@ -4,7 +4,14 @@
  * Kept dependency-free (CSP `script-src 'self'`), unit-testable pure functions.
  * Supports: fenced code (+lang badge + copy button), diff blocks, headings,
  * lists, horizontal rules, inline code/bold/links, images (data:/blob:/local via
- * IPC hydration), GitHub-style tables and task checklists.
+ * IPC hydration), GitHub-style tables, task checklists, and TeX math
+ * (`$…$` / `$$…$$` / `\(…\)` inline, `$$…$$` / `\[…\]` block).
+ *
+ * Math is emitted as URL-encoded `data-math` placeholders and hydrated after
+ * the innerHTML is set: `attachMath(container)` runs the vendored KaTeX
+ * (`window.katex`, classic script in static/index.html) against those nodes.
+ * When KaTeX is unavailable the placeholders fall back to raw TeX in <code>,
+ * so content stays readable instead of blank.
  */
 
 export function esc(s: string): string {
@@ -32,30 +39,65 @@ export function isAbsoluteLocalPath(url: string): boolean {
   return false;
 }
 
+/** Turn a TeX source into a data-math placeholder block. The source is
+ *  URL-encoded so raw `&`, `<`, `>` in TeX are inert inside the HTML
+ *  attribute; attachMath() decodes it back before handing it to KaTeX. */
+export function mathBlockHtml(tex: string): string {
+  return `<div class="math-block" data-math="${encodeURIComponent(tex)}"></div>`;
+}
+
 export function renderInline(src: string): string {
-  // Escape first so headings/plain lines/cells are always safe; callers that
-  // previously pre-escaped (escapeHtml) no longer need to.
-  const safe = esc(src);
-  // Images first (data:/blob:/http inline, local paths get a data-src for
-  // hydration).
-  let out = safe.replace(IMG_RE, (m, alt, url) => {
-    if (/^(data:image\/|blob:|https?:\/\/)/.test(url)) {
-      return `<img alt="${alt}" src="${url}" loading="lazy" />`;
-    }
-    // Local references: the explicit `local:` prefix, plus raw absolute paths
-    // (Windows drive / UNC / POSIX) that tools or models emit — those need
-    // IPC hydration, not a same-origin <img>.
-    if (url.startsWith('local:') || isAbsoluteLocalPath(url)) {
-      const ref = url.startsWith('local:') ? url.slice(6) : url;
-      return `<img alt="${alt}" data-src="${ref}" loading="lazy" />`;
-    }
-    return m;
+  // 1. Protect inline code spans first: math / bold / link / image rules must
+  //    not fire inside `…` (GFM treats code spans as inert).
+  const codes: string[] = [];
+  let text = src.replace(/`([^`]+)`/g, (_, code) => {
+    codes.push(`<code>${esc(code)}</code>`);
+    return `\u0000C${codes.length - 1}\u0000`;
   });
-  out = out
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
+  // 2. Extract math spans from the still-RAW text (TeX keeps its literal
+  //    & / < / > characters; only the plain-text remainder gets escaped).
+  //    Order matters: `$$…$$` before `\(…\)` before `$…$`. The `$…$` rule
+  //    requires a non-space right after the opening $ and right before the
+  //    closing $ (standard markdown-math heuristic, so a lone `$` or a
+  //    currency-like `$ 5` does not open a span).
+  const maths: string[] = [];
+  const stashMath = (tex: string, display: boolean): string => {
+    maths.push(encodeURIComponent(tex));
+    return `\u0000M${maths.length - 1}${display ? 1 : 0}\u0000`;
+  };
+  text = text
+    .replace(/\$\$([^\n$]+?)\$\$/g, (_, tex) => stashMath(tex, true))
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_, tex) => stashMath(tex, false))
+    .replace(/(?<!\\)\$([^\s$][^$\n]*?)\$/g, (_, tex) => stashMath(tex, false));
+  // 3. Escape the plain remainder, then images (data:/blob:/http inline,
+  //    local paths get a data-src for hydration), bold, links.
+  text = esc(text)
+    .replace(IMG_RE, (m, alt, url) => {
+      if (/^(data:image\/|blob:|https?:\/\/)/.test(url)) {
+        return `<img alt="${alt}" src="${url}" loading="lazy" />`;
+      }
+      // Local references: the explicit `local:` prefix, plus raw absolute
+      // paths (Windows drive / UNC / POSIX) that tools or models emit —
+      // those need IPC hydration, not a same-origin <img>.
+      if (url.startsWith('local:') || isAbsoluteLocalPath(url)) {
+        const ref = url.startsWith('local:') ? url.slice(6) : url;
+        return `<img alt="${alt}" data-src="${ref}" loading="lazy" />`;
+      }
+      return m;
+    })
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(LINK_RE, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-  return out;
+  // 4. Restore protected spans: code spans are already inert HTML; math
+  //    becomes data-math placeholders that attachMath() hydrates.
+  text = text
+    .replace(/\u0000C(\d+)\u0000/g, (_, i) => codes[+i])
+    .replace(/\u0000M(\d+)([01])\u0000/g, (_, i, f) => {
+      const enc = maths[+i];
+      return f === '1'
+        ? `<div class="math-block" data-math="${enc}"></div>`
+        : `<span class="math-inline" data-math="${enc}"></span>`;
+    });
+  return text;
 }
 
 function renderDiff(src: string): string {
@@ -108,6 +150,28 @@ function splitRow(line: string): string[] {
   }
   cells.push(cur);
   return cells.map((c) => c.trim());
+}
+
+/** Match a `$$…$$` or `\[…\]` block starting at lines[i]. The markers may
+ *  share a line with the content, and the pair may span multiple lines.
+ *  Returns null when the open marker is not actually a block math open
+ *  (e.g. `$$x$$ rest` — inline display math, handled by renderInline) or
+ *  when no closing marker was found (content still streaming). */
+function matchBlockMath(lines: string[], i: number): { tex: string; end: number } | null {
+  const line = lines[i].trimStart();
+  const marker = line.startsWith('$$') ? '$$' : line.startsWith('\\[') ? '\\[' : null;
+  if (!marker) return null;
+  const close = marker === '$$' ? '$$' : '\\]';
+  const rest = line.slice(marker.length);
+  if (rest.includes(close)) return null; // both markers on one line → inline path
+  let content = rest;
+  let j = i;
+  while (!content.endsWith(close)) {
+    j++;
+    if (j >= lines.length) return null;
+    content += '\n' + lines[j];
+  }
+  return { tex: content.slice(0, content.length - close.length), end: j + 1 };
 }
 
 /** Parse a run of consecutive `|…|` lines starting at index i. Returns rows. */
@@ -183,6 +247,15 @@ export function renderBlocks(src: string): string {
       i++;
       continue;
     }
+    // Block math: `$$ … $$` or `\[ … \]`, markers may share a line with the
+    // content or span several lines. (A `$$x$$ rest` line falls through to
+    // renderInline, which renders it as display math mid-paragraph.)
+    const mb = matchBlockMath(lines, i);
+    if (mb) {
+      out.push(mathBlockHtml(mb.tex));
+      i = mb.end;
+      continue;
+    }
     if (/^###\s/.test(line)) out.push(`<h3>${renderInline(line.replace(/^###\s/, ''))}</h3>`);
     else if (/^##\s/.test(line)) out.push(`<h2>${renderInline(line.replace(/^##\s/, ''))}</h2>`);
     else if (/^#\s/.test(line)) out.push(`<h1>${renderInline(line.replace(/^#\s/, ''))}</h1>`);
@@ -237,6 +310,46 @@ export function attachCodeCopy(
         }
       }).catch((e) => console.error('[codeCopy] writeText threw:', e));
     });
+  });
+}
+
+/**
+ * Hydrate `[data-math]` placeholders with the vendored KaTeX (`window.katex`,
+ * loaded by static/index.html; see scripts/copy-assets.mjs). Call after the
+ * container's innerHTML was set, alongside attachCodeCopy(). Each node is
+ * rendered once (`data-math-done` guard; streaming re-renders create fresh
+ * nodes, which render on demand). When KaTeX is unavailable — or the build
+ * shipped without the vendored bundle — the TeX source is shown as plain
+ * `<code>` so the content stays readable instead of blank.
+ */
+export function attachMath(container: HTMLElement): void {
+  const katex = (window as unknown as {
+    katex?: {
+      render?(
+        tex: string,
+        el: HTMLElement,
+        opts?: { displayMode?: boolean; throwOnError?: boolean },
+      ): void;
+    };
+  }).katex;
+  container.querySelectorAll<HTMLElement>('[data-math]').forEach((el) => {
+    if (el.dataset.mathDone) return;
+    el.dataset.mathDone = '1';
+    const tex = decodeURIComponent(el.getAttribute('data-math') ?? '');
+    if (katex?.render) {
+      try {
+        katex.render(tex, el, {
+          displayMode: el.classList.contains('math-block'),
+          throwOnError: false,
+        });
+        return;
+      } catch {
+        /* fall through to the raw-TeX fallback */
+      }
+    }
+    const code = el.ownerDocument?.createElement('code') ?? document.createElement('code');
+    code.textContent = tex;
+    el.appendChild(code);
   });
 }
 

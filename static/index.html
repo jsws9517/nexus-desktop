@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: nexus-preview:; font-src 'self'; script-src 'self' 'unsafe-eval'; media-src 'self' blob: nexus-preview:; frame-src 'self' nexus-preview:; object-src 'self' nexus-preview:; worker-src 'self' blob:;" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: nexus-preview:; font-src 'self' file:; script-src 'self' 'unsafe-eval'; media-src 'self' blob: nexus-preview:; frame-src 'self' nexus-preview:; object-src 'self' nexus-preview:; worker-src 'self' blob:;" />
   <title>Nexus Desktop</title>
   <link rel="stylesheet" href="./styles.css" />
     <!-- Vega chart runtime (vendored bundles, loaded as classic scripts; the
@@ -10,6 +10,10 @@
     <script src="./vega.min.js"></script>
     <script src="./vega-lite.min.js"></script>
     <script src="./vega-embed.min.js"></script>
+    <!-- KaTeX math runtime (vendored bundle; feeds window.katex for the
+         markdown math spans emitted by renderer/markdown.ts) -->
+    <link rel="stylesheet" href="./katex.min.css" />
+    <script src="./katex.min.js"></script>
 </head>
 <body>
   <!-- Ambient sci-fi background layer (canvas particles + CSS grid/vignette) -->

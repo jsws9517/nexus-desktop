@@ -14,7 +14,7 @@ import {
 } from '../shared/constants.js';
 import { formatSpeed } from '../shared/update-sources.js';
 import { t, fmtNum, getUiLang, loadLanguage, localizeError, onI18nApplied } from './i18n.js';
-import { renderBlocks, attachCodeCopy, hydrateImages } from './markdown.js';
+import { renderBlocks, attachCodeCopy, hydrateImages, attachMath } from './markdown.js';
 import { classify, isPreviewable } from '../shared/preview.js';
 import type { ParsedDocument } from '../shared/preview-docs.js';
 import { tryMountArtifact } from './artifacts/index.js';
@@ -3388,6 +3388,7 @@ function renderAssistantStream(asst: { stream: HTMLElement; buffer: string }): v
     asst.stream.innerHTML = renderBlocks(asst.buffer);
     attachCodeCopy(asst.stream, (text) => window.nexusDesktop.writeClipboard(text));
     hydrateImages(asst.stream);
+    attachMath(asst.stream);
     linkifyPreviewPaths(asst.stream);
   } catch (err) {
     console.error('Markdown render error:', err);

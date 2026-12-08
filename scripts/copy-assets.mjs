@@ -21,6 +21,12 @@ const vegaBundles = [
   ['vega-lite', 'build/vega-lite.min.js'],
   ['vega-embed', 'build/vega-embed.min.js'],
 ];
+// KaTeX is vendored the same way: katex.min.js (UMD -> window.katex) plus the
+// stylesheet and the font files it references via relative url(fonts/…).
+const katexAssets = [
+  ['katex', 'dist/katex.min.js'],
+  ['katex', 'dist/katex.min.css'],
+];
 mkdirSync(outStatic, { recursive: true });
 for (const [pkg, rel] of vegaBundles) {
   const from = join(__dirname, '..', 'node_modules', pkg, rel);
@@ -31,4 +37,25 @@ for (const [pkg, rel] of vegaBundles) {
   const to = join(outStatic, rel.split('/').at(-1));
   copyFileSync(from, to);
   console.log(`[nexus-desktop] copied ${pkg} bundle -> static/${rel.split('/').at(-1)}`);
+}
+for (const [pkg, rel] of katexAssets) {
+  const from = join(__dirname, '..', 'node_modules', pkg, rel);
+  if (!existsSync(from)) {
+    console.warn(`[nexus-desktop] WARN: missing ${pkg} bundle at ${from}`);
+    continue;
+  }
+  const to = join(outStatic, rel.split('/').at(-1));
+  copyFileSync(from, to);
+  console.log(`[nexus-desktop] copied ${pkg} bundle -> static/${rel.split('/').at(-1)}`);
+}
+const katexFonts = join(__dirname, '..', 'node_modules', 'katex', 'dist', 'fonts');
+if (existsSync(katexFonts)) {
+  const to = join(outStatic, 'fonts');
+  mkdirSync(to, { recursive: true });
+  for (const file of readdirSync(katexFonts)) {
+    copyFileSync(join(katexFonts, file), join(to, file));
+  }
+  console.log(`[nexus-desktop] copied katex fonts (${readdirSync(katexFonts).length} files) -> static/fonts/`);
+} else {
+  console.warn('[nexus-desktop] WARN: missing katex fonts at node_modules/katex/dist/fonts');
 }
