@@ -19,25 +19,11 @@ const src = (p) => readFileSync(join(dist, p), 'utf8');
 const {
   NEXUS_RULES_EXTERNAL_ENV,
   EXTERNAL_RULES_ENV,
-  coreHonorsExternalRules,
 } = await import(pathToFileURL(join(dist, 'shared', 'rules-external.js')).href);
 
 test('external-rules env flag constant matches the coder contract', () => {
   assert.equal(NEXUS_RULES_EXTERNAL_ENV, 'NEXUS_PROJECT_RULES_EXTERNAL');
   assert.deepEqual(EXTERNAL_RULES_ENV, { NEXUS_PROJECT_RULES_EXTERNAL: '1' });
-});
-
-test('coreHonorsExternalRules detects a native core and rejects an old overlay', () => {
-  assert.equal(
-    coreHonorsExternalRules(
-      "export const NEXUS_RULES_EXTERNAL_ENV = 'NEXUS_PROJECT_RULES_EXTERNAL';",
-    ),
-    true,
-  );
-  // Old overlay: flag never referenced -> would double-inject -> warn.
-  assert.equal(coreHonorsExternalRules('loadRules(cwd) { /* old */ }'), false);
-  assert.equal(coreHonorsExternalRules(''), false);
-  assert.equal(coreHonorsExternalRules(null), false);
 });
 
 test('WorkerHost injects the flag into both child-process and utility-process spawns', () => {

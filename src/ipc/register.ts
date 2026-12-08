@@ -39,7 +39,7 @@ import {
   automationRuns,
   automationUpsert,
 } from '../main/automation-runner.js';
-import { globalRulesPath, ensureGlobalRules, resetGlobalRules, loadConstitutionBundle, resolveConstitutionFiles } from '../tools/agents.js';
+import { globalRulesPath, ensureGlobalRules, resetGlobalRules, resolveConstitutionFiles } from '../tools/agents.js';
 import { buildProjectRuleEntries } from '../shared/project-rules.js';
 import {
   scanCustomAgents, userAgentsDir, safeAgentId, serializeCustomAgent,
@@ -52,8 +52,7 @@ import {
   getMessageWindow,
   getMessageLast,
 } from '../session-db.js';
-import { readState as readCoreOverlayState, coreDirFor } from '../bootstrap/overlay.js';
-import { coreHonorsExternalRules } from '../shared/rules-external.js';
+import { readState as readCoreOverlayState } from '../bootstrap/overlay.js';
 import { recentLogLines } from '../shared/logger.js';
 import { isBoolean, isFiniteNumber, isNonEmptyString, isString, isValidPathList, validateAutomationParams, validateMainLocalParams, validateWorkerParams } from '../shared/ipc-validation.js';
 import { mergePermissionsIntoConfig } from '../shared/permissions-config.js';
@@ -1110,51 +1109,6 @@ export function registerIpc(ctx: IpcContext): void {
       return err ? { ok: false, error: err } : { ok: true };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-  });
-
-  // Active project rules for the info panel (T1-1). Reports the merged
-  // constitution files plus whether source-level dedup is actually in effect.
-  // No rule BODY is returned — the body is only ever injected as
-  // `[Project Constitution]` by AgentService, never re-sent to the renderer.
-  ipcMain.handle(CHANNELS.getActiveRules, async (event, params: unknown): Promise<{
-    ok: boolean;
-    files: Array<{ name: string; file: string; size: number; source: 'desktop-constitution'; authority: 'hard'; reason: string }>;
-    mergedBytes: number;
-    dedupActive: boolean;
-    reason: 'ok' | 'not-found' | 'partial';
-  }> => {
-    if (!isTrustedSender(event)) return { ok: false, files: [], mergedBytes: 0, dedupActive: false, reason: 'not-found' };
-    const p = (params && typeof params === 'object' ? params : {}) as { cwd?: unknown };
-    const cwd = typeof p.cwd === 'string' && p.cwd.length > 0 && p.cwd.length <= 4096
-      ? p.cwd : ctx.loadSavedCwd() ?? process.cwd();
-
-    let dedupActive = false;
-    try {
-      // Read-only capability probe (no source rewriting). The core skips its own
-      // loadRules() when the worker env sets NEXUS_PROJECT_RULES_EXTERNAL=1. An
-      // old overlay core that predates the flag still injects rules twice, so
-      // inspect the copy that actually runs and warn in that case only.
-      const activeCore = readCoreOverlayState(ctx.coreOverlayRoot()).activeCore;
-      const coreFile = activeCore
-        ? join(coreDirFor(ctx.coreOverlayRoot(), activeCore), 'dist', 'src', 'context', 'project-context.js')
-        : join(app.getAppPath(), 'node_modules', 'nexus-coder', 'dist', 'src', 'context', 'project-context.js');
-      dedupActive = await readFile(coreFile, 'utf8').then(coreHonorsExternalRules).catch(() => false);
-    } catch {
-      dedupActive = false;
-    }
-
-    try {
-      const bundle = await loadConstitutionBundle(cwd);
-      return {
-        ok: true,
-        files: bundle.files,
-        mergedBytes: bundle.mergedBytes,
-        dedupActive,
-        reason: bundle.reason,
-      };
-    } catch (e) {
-      return { ok: false, files: [], mergedBytes: 0, dedupActive, reason: 'not-found' };
     }
   });
 

@@ -89,14 +89,6 @@ const api = {
     ipcRenderer.invoke('nexus:openExternalFile', path, trustedArtifact) as Promise<{ ok: boolean; error?: string }>,
   openInEditor: (path: string) =>
     ipcRenderer.invoke('nexus:openInEditor', path) as Promise<{ ok: boolean; error?: string }>,
-  getActiveRules: (cwd?: string) =>
-    ipcRenderer.invoke('nexus:getActiveRules', { cwd }) as Promise<{
-      ok: boolean;
-      files: Array<{ name: string; file: string; size: number; source: string; authority: string; reason: string }>;
-      mergedBytes: number;
-      dedupActive: boolean;
-      reason: string;
-    }>,
   // T1-2: @Rule mention candidates (metadata only; no rule body crosses IPC).
   listProjectRules: (cwd: string) =>
     ipcRenderer.invoke('nexus:listProjectRules', { cwd }) as Promise<{
