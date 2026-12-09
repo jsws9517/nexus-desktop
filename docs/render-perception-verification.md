@@ -4,7 +4,7 @@
 即可验证 render perception（渲染感知 / 视觉验收）是否真的生效。
 
 - **提示词 A**：完整验收（推荐）——覆盖整副 deck 的逐页测量、focus 钻取、
-  缓存命中、修复前后 `render_compare`、docx 分页 QA、pptx 双轨、pdf 诚实降级。
+  缓存命中、修复前后 `render_compare`、docx 分页 QA、pptx 双轨、pdf 原生包几何 QA。
 - **提示词 B**：30 秒冒烟——只验证「逐页测量 + focus + 缓存」三条核心链路。
 
 > 关键语义（先读）：`ok:true` 只代表「渲染与测量成功」；
@@ -13,7 +13,9 @@
 
 环境前提：当前项目目录已授权给工具；`docx.write` / `pptx.write` / `pdf.write` 需要
 Settings → Native Packages 里的 office-write 原生包，未安装会返回 `needs_package`
-（该项标 SKIP，不算感知能力失败）；PDF 视觉 QA 本版本不内置，会返回明确的降级错误。
+（该项标 SKIP，不算感知能力失败）；PDF 视觉 QA 由 pdf-qa 原生包提供（Settings → Native
+Packages 一键安装、离线优先、无需 npm），未安装时 `render_inspect` 的 .pdf 会返回明确的
+`needs_package` 结构化错误而非静默失败。
 
 ---
 
@@ -77,10 +79,15 @@ content.blocks = 1 个 heading + 6 段较长正文 + 1 个 4 列 5 行表格（�
 pptx.write 用与 fixed deck 相同的 5 页 slides 写 render-verify/acceptance.pptx；
 期望返回 artifact type=ppt 且文件真实存在。若 needs_package 同样标记 SKIP。
 
-第 8 步（PDF 诚实降级）：
+第 8 步（PDF 几何 QA）：
 如果第 6 步可用，用 pdf.write 生成 render-verify/acceptance.pdf 并 render_inspect 它；
 否则在项目里找一个现成 .pdf 来测；都找不到就 SKIP。
-期望：ok=false，error 明确说明本版本未内置 PDF 视觉 QA，并指向 office.read 或 docx/slides 的可检查侧。
+若 pdf-qa 原生包未安装：先执行 `nexus config tools native install pdf-qa`（或 Settings →
+Native Packages → PDF QA 一键安装），再 render_inspect；安装前调用应返回 ok=false、
+errorCode='needs_package' 与安装指引（诚实降级，不是静默失败）。
+期望（已安装且启用）：ok=true、report/summary 由 pdfjs 文本层几何驱动、pages 等于页数、
+且无 offscreen 截图（screenshotPath 缺省）。坏页（文本出界/超小字号/空页）会触发
+pdf-empty-page / pdf-text-outside-page / pdf-tiny-font finding。
 
 最后输出：
 1) 表格：检查项 | 期望 | 实测 | PASS/FAIL/SKIP
@@ -126,7 +133,7 @@ pptx.write 用与 fixed deck 相同的 5 页 slides 写 render-verify/acceptance
 | `focus` 回显 + 只返回该页 finding | 钻取隔离生效 |
 | 修复后 `blocking=false`、`resolvedInB` 含旧 finding | 验收门与前后对比生效 |
 | 第二次相同调用 `durationMs` 骤降、`screenshotPath`/`ahash` 不变 | 文件缓存（`~/.nexus/render/cache/`）命中 |
-| `.pdf` 返回明确的 `ok=false` + 指引 | 诚实降级，不是静默失败 |
+| `.pdf`（已装 pdf-qa）`ok=true` + `pages` + pdf finding | 几何 QA 生效；未装则 `errorCode='needs_package'` + 安装指引，诚实降级不是静默失败 |
 | `docx.write` / `pptx.write` 返回 `needs_package` | 原生包未安装，标 SKIP；与感知能力无关 |
 
 产物位置：截图在 `~/.nexus/render/captures/`，缓存条目在 `~/.nexus/render/cache/`。

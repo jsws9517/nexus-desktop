@@ -36,6 +36,8 @@ export interface RenderFindingSlim {
 export interface RenderInspectView {
   ok: boolean;
   error?: string;
+  /** Machine-readable error code ('needs_package' | 'disabled' …) when !ok. */
+  errorCode?: string;
   /** Zero error-severity findings? `true` = the visual gate blocks. */
   blocking?: boolean;
   summary?: {

@@ -580,6 +580,10 @@ declare global {
       setMcpServer(name: string, enabled: boolean): Promise<{ ok: boolean; error?: string }>;
       getDeferMcp(): Promise<boolean>;
       setDeferMcp(enabled: boolean): Promise<{ ok: boolean }>;
+      getRenderPdfQa(): Promise<boolean>;
+      setRenderPdfQa(enabled: boolean): Promise<{ ok: boolean }>;
+      pdfQaStatus(): Promise<{ installed: boolean; source?: 'vendored' | 'npm'; version?: string }>;
+      installPdfQa(): Promise<{ ok: boolean; source: 'vendored' | 'npm'; error?: string }>;
       getPinned(): Promise<string[]>;
       setPinned(ids: string[]): Promise<{ ok: boolean }>;
       getMinimizeToTray(): Promise<boolean>;

@@ -46,6 +46,7 @@ import { PersistentLru } from './render-cache.js';
 import {
   hasBlockingFindings,
   lintRenderMetrics,
+  lintPdfGeometry,
   pickRulesPack,
   summarizeFindings,
   type Finding,
@@ -53,6 +54,8 @@ import {
   type LintReport,
   type RulesPack,
 } from '../shared/design-lint.js';
+import { pdfjsPagesToGeometry } from '../shared/pdf-geometry.js';
+import { createDesktopState } from './desktop-state.js';
 import { isInsideAllowed } from './preview-protocol.js';
 import { logger } from '../shared/logger.js';
 
@@ -99,6 +102,8 @@ export interface RenderInspectSpec {
 export interface RenderInspectResult {
   ok: boolean;
   error?: string;
+  /** Structured machine-readable error code ('needs_package' | 'disabled' …). */
+  errorCode?: string;
   /** The DOM metrics snapshot (collector output). Omitted on failure. */
   snapshot?: RenderMetricsSnapshot;
   /** The deterministic lint verdict under the selected pack. */
@@ -111,6 +116,8 @@ export interface RenderInspectResult {
   screenshotPath?: string;
   /** 8×8 aHash of the capture (change detector across runs/machines). */
   ahash?: string;
+  /** Measured page count (deck slides, docx pages, pdf pages) when known. */
+  pages?: number;
   durationMs: number;
 }
 
@@ -182,6 +189,13 @@ interface ResolvedTarget {
   cacheIdentity?: string;
   /** True when the target was converted to a .docx__page paged preview. */
   docxPreview?: boolean;
+  /**
+   * PDF geometry mode: the .pdf is measured from its pdfjs text layer, not the
+   * offscreen window. 'ready' = installed+enabled, run runPdfGeometry; 'fail'
+   * = the result already carries an error (not installed / disabled) and the
+   * window and parse must both be skipped.
+   */
+  geometryMode?: 'ready' | 'fail';
   /** Page-per selector the paged preview is measured with (unless the caller set one). */
   pageSelector?: string;
   /** The page geometry the preview was built at (window size hint). */
@@ -189,6 +203,9 @@ interface ResolvedTarget {
 }
 
 // ── Service ─────────────────────────────────────────────────────────────────
+
+/** Fresh mtime-aware read of the desktop feature flags on each call site. */
+const desktopState = createDesktopState();
 
 class RenderServiceImpl {
   private win: BrowserWindow | null = null;
@@ -312,17 +329,39 @@ class RenderServiceImpl {
     let resolved: ResolvedTarget | null = null;
     try {
       resolved = await this.resolveTarget(spec);
-      // A .docx preview governs its own pack + page geometry; let it default
-      // the kind so the docx pack and sectPr viewport apply unless explicit.
+      // A .docx preview / .pdf geometry target governs its own pack; default
+      // the kind so the docx / pdf rule pack applies unless the caller set one.
       const run: RenderInspectSpec =
-        resolved.docxPreview && !spec.kind ? { ...spec, kind: 'docx' } : spec;
-      // LRU cache hit: same content + params already rendered — skip offscreen.
-      // The screenshot path from the original render is still valid (captures
-      // live in ~/.nexus/render/captures/, not in the temp inline dir).
+        (resolved.docxPreview || resolved.geometryMode) && !spec.kind
+          ? { ...spec, kind: resolved.geometryMode ? 'pdf' : 'docx' }
+          : spec;
+      // LRU cache hit: same content + params already rendered — skip work.
+      // For pixels the screenshot from the original render is still valid
+      // (captures live in ~/.nexus/render/captures/, not the temp inline dir).
       const key = this.computeCacheKey(run, resolved);
       const cached = await this.cacheGet(key);
       if (cached && cached.ok) {
         return { ...cached, durationMs: Date.now() - t0 };
+      }
+      // PDF geometry path: measure the pdfjs text layer directly — no offscreen
+      // window, no pixels. 'fail' already carries its structured error from
+      // resolveTarget; 'ready' parses + lints and caches by file identity.
+      if (resolved.geometryMode) {
+        if (resolved.geometryMode === 'ready') {
+          await this.runPdfGeometry(resolved);
+          const out = resolved.result;
+          if (out.ok) {
+            this.cacheSet(key, {
+              ok: out.ok,
+              report: out.report,
+              summary: out.summary,
+              blocking: out.blocking,
+              pages: out.pages,
+            });
+          }
+        }
+        const out = resolved.result;
+        return { ...out, durationMs: Date.now() - t0 };
       }
       const win = await this.ensureWindow(viewportFor(run, resolved.viewport));
       await this.runInspection(win, resolved, run, t0);
@@ -399,20 +438,37 @@ class RenderServiceImpl {
         };
       }
       if (ext === '.pdf') {
-        // Honest, actionable: PDF visual QA needs pdfjs text geometry, which
-        // this build does not bundle. Point the model at what it CAN do.
-        throw new Error(
-          'PDF visual QA is not bundled in this build (it needs pdfjs text geometry). ' +
-          'Text QA: use office.read on the file. For deterministic LAYOUT QA, produce the ' +
-          'inspectable side instead — docx.write (.docx) or slides.write (HTML deck) — and ' +
-          'run render_inspect on that.',
-        );
+        // PDF visual QA is a mountable native package (pdf-qa). When installed
+        // and enabled the .pdf is measured from its pdfjs text layer — no
+        // offscreen window, no pixels (runPdfGeometry below). Otherwise return
+        // an actionable, structured hint (needs_package / disabled) instead of
+        // pretending we ran a visual check.
+        const { isPdfQaInstalled } = await import('./pdf-qa.js');
+        const installed = isPdfQaInstalled();
+        const enabled = desktopState.getRenderPdfQa();
+        const target: ResolvedTarget = {
+          loadPath: real,
+          tempPath: null,
+          result,
+          fileStat: { mtimeMs: st.mtimeMs, size: st.size },
+          cacheIdentity: real,
+          geometryMode: installed && enabled ? 'ready' : 'fail',
+        };
+        if (target.geometryMode === 'fail') {
+          result.ok = false;
+          result.errorCode = installed ? 'disabled' : 'needs_package';
+          result.error = installed
+            ? 'PDF visual QA is installed but disabled. Enable it (Settings → Native Packages → PDF QA) to inspect .pdf files.'
+            : 'PDF visual QA is not installed. Install it (Settings → Native Packages → PDF QA, one-click, no restart) or CLI: `nexus config tools native install pdf-qa`. Then re-run render_inspect on this .pdf.';
+        }
+        return target;
       }
       if (!['.html', '.htm', '.xhtml'].includes(ext)) {
         throw new Error(
-          `only .html/.htm/.xhtml and .docx files can be rendered directly (got "${ext}"); ` +
-          `pass html content with source=html. For .pdf use office.read (text); visual QA of ` +
-          `office deliverables goes through the .docx / HTML-deck side.`,
+          `only .html/.htm/.xhtml, .docx, and .pdf files can be rendered directly (got "${ext}"); ` +
+          `pass html content with source=html. For .pdf install the pdf-qa native package ` +
+          `(Settings → Native Packages → PDF QA); for other office deliverables QA the ` +
+          `inspectable side instead (docx.write / slides.write).`,
         );
       }
       return {
@@ -524,6 +580,31 @@ class RenderServiceImpl {
     out.ahash = captureResult?.ahash;
     // The temp copy is unlinked by inspectInner's finally (all exit paths);
     // the capture dir stays (user-visible PNGs).
+  }
+
+  /**
+   * PDF geometry measurement: parse the pdfjs text layer via the pdf-qa native
+   * package and run the deterministic `pdf` rule pack over it. No offscreen
+   * window, no pixels — the page box comes from the PDF itself, so width/height
+   * and focus in the spec do not apply to this path.
+   */
+  private async runPdfGeometry(resolved: ResolvedTarget): Promise<void> {
+    const out = resolved.result;
+    try {
+      const { loadPdfQa } = await import('./pdf-qa.js');
+      const mod = await loadPdfQa();
+      const raw = await mod.extractPdfRaw(resolved.loadPath, { maxPages: MAX_MEASURED_PAGES });
+      const geom = pdfjsPagesToGeometry(raw);
+      const report = lintPdfGeometry(geom);
+      out.ok = true;
+      out.report = report;
+      out.summary = summarizeFindings(report.findings);
+      out.blocking = hasBlockingFindings(report);
+      out.pages = geom.length;
+    } catch (e) {
+      out.ok = false;
+      out.error = e instanceof Error ? e.message : String(e);
+    }
   }
 
   private async loadAndCollect(

@@ -109,6 +109,8 @@ export const CHANNELS = {
   // renderer → main: desktop-only (desktop.json state) channels.
   getDeferMcp: 'nexus:getDeferMcp',
   setDeferMcp: 'nexus:setDeferMcp',
+  getRenderPdfQa: 'nexus:getRenderPdfQa',
+  setRenderPdfQa: 'nexus:setRenderPdfQa',
   getIntentRecognition: 'nexus:getIntentRecognition',
   getPinned: 'nexus:getPinned',
   setPinned: 'nexus:setPinned',
@@ -154,6 +156,11 @@ export const CHANNELS = {
   getSpendMode: 'nexus:getSpendMode',
   setSpendModeDefault: 'nexus:setSpendModeDefault',
   setProviderSpendMode: 'nexus:setProviderSpendMode',
+
+  // Native packages (desktop-owned installers, e.g. pdf-qa). Status + install
+  // + the pdf-qa feature switch (persisted in desktop.json).
+  pdfQaStatus: 'nexus:pdfQaStatus',
+  installPdfQa: 'nexus:installPdfQa',
 
   // renderer → main: main-local (no worker round-trip) channels.
   openSession: 'nexus:openSession',

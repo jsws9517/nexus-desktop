@@ -40,6 +40,10 @@ function desktopConfigPath(): string { return join(configDir(), 'desktop.json');
 
 interface DesktopStateData {
   deferMcp?: boolean;
+  // PDF visual QA (the pdf-qa native package) feature switch. Absent means ON
+  // (opt-out): once the package is installed it is active; a deliberate `false`
+  // turns the .pdf render_inspect path off without uninstalling the package.
+  renderPdfQa?: boolean;
   lastCwd?: string;
   windowBounds?: WindowBounds;
   pinnedIds?: string[];
@@ -100,6 +104,9 @@ const DEFAULT_PANEL_IDLE_MS = 10_000;
 export interface DesktopStateAccess {
   getDeferMcp(): boolean;
   setDeferMcp(enabled: boolean): void;
+  /** PDF visual QA on/off; defaults to ON when absent (opt-out, see data field). */
+  getRenderPdfQa(): boolean;
+  setRenderPdfQa(enabled: boolean): void;
   getPinnedIds(): string[];
   setPinnedIds(ids: string[]): void;
   getMinimizeToTray(): boolean;
@@ -323,6 +330,12 @@ export function createDesktopState(): DesktopStateStore {
     },
     setDeferMcp(enabled: boolean): void {
       write({ deferMcp: enabled });
+    },
+    getRenderPdfQa(): boolean {
+      return read().renderPdfQa !== false;
+    },
+    setRenderPdfQa(enabled: boolean): void {
+      write({ renderPdfQa: enabled });
     },
     getPinnedIds(): string[] {
       const ids = read().pinnedIds;

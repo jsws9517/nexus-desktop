@@ -51,8 +51,10 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
   {
     name: 'render_inspect',
     description:
-      'Visually QA a rendered surface: HTML pages, slide decks, charts, .docx documents, and docx previews. ' +
-      'Renders it in an isolated offscreen window, runs the deterministic design-lint ' +
+      'Visually QA a rendered surface: HTML pages, slide decks, charts, .docx documents, ' +
+      'docx previews, and .pdf files (via the pdf-qa native package: the pdfjs text layer, ' +
+      'no pixels). ' +
+      'Renders it in an isolated offscreen window (except .pdf), runs the deterministic design-lint ' +
       'rule pack (overflow / contrast / tiny font / failed media / out-of-bounds / empty pages), ' +
       'captures a PNG screenshot, and returns a structured render artifact whose body holds ' +
       'ok/blocking/summary (error + warning counts with the top findings) / screenshotPath / ' +
@@ -70,21 +72,24 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
       'display:none) are revealed for the measurement and capture, then restored. ' +
       'With pageSelector (or kind="slide") every page is measured individually, so a broken ' +
       'slide anywhere in the deck blocks acceptance — not just the visible first one. ' +
-      '.pdf files are not visually QA-able in this build (needs pdfjs geometry): use ' +
-      'office.read for their text, or QA the inspectable side (docx.write / slides.write) instead.',
+      '.pdf files are measured from their pdfjs text layer through the pdf-qa native package ' +
+      '(no offscreen window, no pixels): a missing or disabled package returns errorCode ' +
+      "'needs_package' / 'disabled' with an actionable install/enable hint (Settings → Native " +
+      'Packages → PDF QA) instead of pretending a visual check ran.',
     inputSchema: {
       type: 'object',
       properties: {
         source: {
           type: 'string',
           enum: ['file', 'html'],
-          description: "'file' renders a local .html/.htm or .docx path; 'html' renders an inline markup string.",
+          description: "'file' renders a local .html/.htm, .docx, or .pdf path; 'html' renders an inline markup string.",
         },
         path: {
           type: 'string',
           description:
-            'Absolute .html/.htm/.xhtml or .docx file path (required when source=file). ' +
-            '.docx is measured through its paged preview (docx pack, sectPr page box).',
+            'Absolute .html/.htm/.xhtml, .docx, or .pdf file path (required when source=file). ' +
+            '.docx is measured through its paged preview (docx pack, sectPr page box). ' +
+            '.pdf is measured from its pdfjs text layer (pdf pack) when the pdf-qa package is installed.',
         },
         html: { type: 'string', description: 'Inline HTML markup (required when source=html).' },
         kind: {
@@ -215,11 +220,12 @@ function inspectForModel(r: RenderInspectResult, spec?: RenderInspectSpec): Rend
   };
   if (!r.ok) {
     out.error = r.error;
+    if (r.errorCode) out.errorCode = r.errorCode;
     return out;
   }
   out.blocking = r.blocking ?? false;
   out.summary = r.summary as RenderInspectView['summary'];
-  if (r.snapshot) out.pages = r.snapshot.pages.length;
+  out.pages = r.pages ?? (r.snapshot ? r.snapshot.pages.length : undefined);
   if (r.screenshotPath) out.screenshotPath = r.screenshotPath;
   if (r.ahash) out.ahash = r.ahash;
   if (spec?.fonts?.length) {

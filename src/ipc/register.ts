@@ -183,6 +183,10 @@ export interface IpcContext extends DesktopStateAccess {
    * project switch). No-op when the preview protocol is not registered.
    */
   notifyCwdChanged?: (cwd: string) => void;
+  /** pdf-qa native package install status (installed + source). */
+  pdfQaStatus: () => { installed: boolean; source?: 'vendored' | 'npm' };
+  /** Install the pdf-qa native package (offline-first, no restart). */
+  installPdfQa: () => Promise<{ ok: boolean; source: 'vendored' | 'npm'; error?: string }>;
 }
 
 /**
@@ -626,6 +630,19 @@ export function registerIpc(ctx: IpcContext): void {
     ctx.setDeferMcp(enabled);
     return { ok: true };
   });
+
+  // PDF visual QA feature switch (desktop.json; default ON). The .pdf
+  // render_inspect path checks this in the main process on every call.
+  ipcMain.handle(CHANNELS.getRenderPdfQa, (): boolean => ctx.getRenderPdfQa());
+  ipcMain.handle(CHANNELS.setRenderPdfQa, (_e, enabled: unknown): { ok: boolean } => {
+    if (!isBoolean(enabled)) return { ok: false };
+    ctx.setRenderPdfQa(enabled);
+    return { ok: true };
+  });
+
+  // Native packages (pdf-qa): status + desktop-owned install (offline-first).
+  ipcMain.handle(CHANNELS.pdfQaStatus, () => ctx.pdfQaStatus());
+  ipcMain.handle(CHANNELS.installPdfQa, () => ctx.installPdfQa());
 
   // E3: pinned sessions + minimize-to-tray, persisted to desktop.json.
   ipcMain.handle(CHANNELS.getPinned, (): string[] => ctx.getPinnedIds());
