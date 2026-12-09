@@ -50,6 +50,13 @@ import { logger } from '../shared/logger.js';
  * download is disabled for the session (full download instead).
  */
 const MANIFEST_TIMEOUT_MS = 6000;
+/**
+ * Gitee's JSON API is the CN fallback's last resort and is measurably slower
+ * than the GitHub-family CDN endpoints on mainland networks; give it a longer
+ * window so a merely slow (not dead) API does not collapse discovery to
+ * "no reachable update source".
+ */
+const GITEE_API_TIMEOUT_MS = 10000;
 /** 256 KiB Range probe per candidate feed (A1). */
 const RANGE_PROBE_BYTES = 256 * 1024;
 /** Hard cap on probe bytes even when a server ignores the Range header. */
@@ -593,7 +600,15 @@ export class Updater {
         if (beta) found.push(beta);
       }
     }
-    if (found.length === 0) return null;
+    if (found.length === 0) {
+      const tried = override
+        ? `override ${override}`
+        : `${feeds.length} GitHub/mirror feeds + Gitee fallback`;
+      logger.error(
+        `update discovery: no reachable source (${tried} all failed, manifest ${manifest}, ${MANIFEST_TIMEOUT_MS}ms per feed)`,
+      );
+      return null;
+    }
     // Rank newest-first. compareVersions treats a release as newer than its
     // own prerelease (0.3.4 > 0.3.4-beta.2), so without a re-rank the stable
     // feed would always win and the beta would never surface. When the user
@@ -757,41 +772,43 @@ export class Updater {
 
   /**
    * Gitee does not implement GitHub's `releases/latest/download` alias, so
-   * query the public releases API, pick the newest stable tag, and read that
-   * tag's update manifest. Returns null when the API or the manifest fails.
+   * ask the releases API for the newest release and read that tag's update
+   * manifest. `/releases/latest` is a single authoritative request: the
+   * plain `/releases` list paginates OLDEST-FIRST with a 20-item default
+   * page, so a "pick the newest tag" over that page could never surface the
+   * real latest release (the pre-fix fallback was structurally capped — on a
+   * repo with 39 releases it could only ever discover v0.3.2, which meant a
+   * CN user whose mirrors were all dead either saw a phantom "up to date"
+   * or, when that stale manifest fetch failed, the all-sources-dead error).
+   * Returns null when the API or the manifest fails.
    */
   private async fetchGiteeManifest(manifest: string): Promise<DiscoveredUpdate | null> {
-    let releases: Array<{ tag_name?: string; prerelease?: boolean }> = [];
+    let tag = '';
     {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), MANIFEST_TIMEOUT_MS);
+      const timer = setTimeout(() => controller.abort(), GITEE_API_TIMEOUT_MS);
       try {
-        const res = await fetch(`https://gitee.com/api/v5/repos/${GITEE_REPO}/releases`, {
+        const res = await fetch(`https://gitee.com/api/v5/repos/${GITEE_REPO}/releases/latest`, {
           signal: controller.signal,
           headers: { Accept: 'application/json' },
         });
         if (res.ok) {
-          releases = (await res.json()) as Array<{ tag_name?: string; prerelease?: boolean }>;
+          const latest = (await res.json()) as { tag_name?: string };
+          tag = latest.tag_name ?? '';
+        } else if (res.status !== 404) {
+          // 404 = "no release yet" (a legitimate null, not a fault).
+          logger.warn(`update discovery: Gitee releases/latest HTTP ${res.status} (CN manifest fallback unavailable)`);
         }
-      } catch {
-        /* Gitee API unreachable: CN fallback unavailable */
+      } catch (e) {
+        logger.warn(
+          `update discovery: Gitee API unreachable (${e instanceof Error ? e.message : String(e)}); CN manifest fallback skipped`,
+        );
       } finally {
         clearTimeout(timer);
       }
     }
-    const tagged = releases
-      .map((r) => ({
-        tag: r.tag_name ?? '',
-        prerelease: r.prerelease === true,
-        version: parseTagVersion(r.tag_name ?? ''),
-      }))
-      .filter((r): r is { tag: string; prerelease: boolean; version: string } => r.version !== null);
-    const stable = tagged.filter((r) => !r.prerelease);
-    const pool = stable.length > 0 ? stable : tagged;
-    if (pool.length === 0) return null;
-    pool.sort((a, b) => compareVersions(b.version, a.version));
-    const base = giteeReleaseBase(pool[0].tag);
-    return this.fetchManifest(base, 'Gitee', manifest);
+    if (parseTagVersion(tag) === null) return null;
+    return this.fetchManifest(giteeReleaseBase(tag), 'Gitee', manifest);
   }
 
   // ── Stage 2: throughput race ───────────────────────────────────────────────
