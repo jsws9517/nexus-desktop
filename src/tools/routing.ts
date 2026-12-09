@@ -215,6 +215,20 @@ const DESKTOP_ROUTING: Record<string, ToolRouting> = {
   fetch: { group: 'web', readOnly: true, keywords: ['fetch', 'url', '网页', '抓取', '抓取网页', 'http'] },
   get_current_time: { group: 'meta', readOnly: true, keywords: ['time', '时间', '现在几点', '日期', 'current time'] },
   convert_time: { group: 'meta', readOnly: true, keywords: ['time', '时间', '时区', '转换时间', 'convert time'] },
+
+  // render perception (offscreen measurement window; read-only by
+  // construction — the only writes are the capture PNG and temp copies)
+  render_inspect: {
+    group: 'media',
+    readOnly: true,
+    keywords: ['渲染', '布局', '溢出', '截断', '视觉验收', '美化', '对比度', '渲染检查', '截图验收', 'render', 'inspect', 'layout', 'overflow', 'visual qa'],
+  },
+  render_compare: {
+    group: 'media',
+    readOnly: true,
+    keywords: ['渲染对比', '视觉回归', '前后对比', '改动前后', '对比验收', 'render diff', 'visual regression', 'compare'],
+  },
+
   inline_search: { group: 'fs', keywords: ['inline', '搜索', '查找', 'search'] },
 };
 

@@ -26,7 +26,10 @@ const dist = join(__dirname, '..', 'dist');
 // utilityProcess fork). Under plain node the npm `electron` package only
 // exports a binary path string, so the named imports cannot link. Stub it with
 // a synchronous resolve+load hook pair BEFORE the module under test is
-// imported; the respawn logic never forks, so the stubs are inert.
+// imported; the respawn logic never forks, so the stubs are inert. The stub
+// also covers the main-process modules session-workers.js pulls in transitively
+// (mcp-hub → render-tools → render-service → preview-protocol), which only
+// touch electron at construction/inspect time, never during import.
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'electron') {
@@ -41,6 +44,11 @@ registerHooks({
         shortCircuit: true,
         source:
           'export const app = { getPath: () => "", on: () => {} };\n' +
+          'export const ipcMain = { handle: () => {} };\n' +
+          'export const protocol = { registerSchemesAsPrivileged: () => {}, handle: () => {} };\n' +
+          'export class BrowserWindow { constructor() {} isDestroyed() { return true; } };\n' +
+          'export const session = { fromPartition: () => ({ setPermissionRequestHandler: () => {}, webRequest: { onBeforeRequest: () => {} } }) };\n' +
+          'export const nativeImage = { createFromBuffer: () => ({ toPNG: () => Buffer.alloc(0), isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }), toBitmap: () => Buffer.alloc(0) }) };\n' +
           'export const utilityProcess = { fork: () => { throw new Error("no electron fork in tests"); } };\n',
       };
     }

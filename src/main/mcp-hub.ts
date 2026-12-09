@@ -14,6 +14,7 @@ import { INTERNAL_MEMORY_TOOLS, MEMORY_TOOL_DEFS, callMemoryTool } from './memor
 import { GIT_INTERNAL_TOOLS, GIT_TOOL_DEFS, callGitTool } from './git-internal.js';
 import { FETCH_TOOLS, FETCH_TOOL_DEFS, callFetchTool } from './fetch-tools.js';
 import { TIME_TOOLS, TIME_TOOL_DEFS, callTimeTool } from './time-tools.js';
+import { RENDER_TOOLS, RENDER_TOOL_DEFS, callRenderTool } from './render-tools.js';
 
 // MCP server names fully superseded by in-process implementations. The hub
 // must never spawn these (no external process, no npx), and the settings UI
@@ -30,6 +31,7 @@ const INTERNAL_BUILTIN_SERVERS = new Set([
   'git-internal',
   'fetch',
   'time',
+  'render',
 ]);
 
 const BUILTIN_TOOL_COUNTS: Record<string, number> = {
@@ -40,6 +42,7 @@ const BUILTIN_TOOL_COUNTS: Record<string, number> = {
   git: GIT_TOOL_DEFS.length, // the 36 git_* tools
   fetch: FETCH_TOOL_DEFS.length, // fetch
   time: TIME_TOOL_DEFS.length, // get_current_time / convert_time
+  render: RENDER_TOOL_DEFS.length, // render_inspect / render_compare
 };
 
 // nexus-coder exports ClientManager (src/mcp/client-manager.js) and
@@ -125,7 +128,7 @@ class McpHubImpl {
     const remote = this.manager.getAllTools()
       .filter((t: McpToolDef) => !!t.server)
       .map((t: McpToolDef) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, server: t.server }));
-    const injected = [...MEMORY_TOOL_DEFS, ...GIT_TOOL_DEFS, ...FETCH_TOOL_DEFS, ...TIME_TOOL_DEFS].map((t) => ({ ...t }));
+    const injected = [...MEMORY_TOOL_DEFS, ...GIT_TOOL_DEFS, ...FETCH_TOOL_DEFS, ...TIME_TOOL_DEFS, ...RENDER_TOOL_DEFS].map((t) => ({ ...t }));
     const shadowed = new Set(injected.map((t) => t.name));
     return [...remote.filter((t) => !shadowed.has(t.name)), ...injected];
   }
@@ -142,6 +145,9 @@ class McpHubImpl {
     }
     if (TIME_TOOLS.has(name)) {
       return callTimeTool(name, args);
+    }
+    if (RENDER_TOOLS.has(name)) {
+      return callRenderTool(name, args);
     }
     await this.ensureConnected();
     const res = await this.manager.callTool(name, (args ?? {}) as Record<string, unknown>);

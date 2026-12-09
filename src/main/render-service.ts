@@ -1,0 +1,470 @@
+/**
+ * Offscreen render measurement window — the perception core.
+ *
+ * One sandboxed `BrowserWindow({ offscreen: true })` renders local content in
+ * complete isolation from the user-facing preview surface:
+ *
+ *   - partition `nexus-render` (in-memory, never persisted), sandbox on,
+ *     context isolation on, no node integration;
+ *   - 断网: all http(s)/ws(s) subresources are cancelled at the session
+ *     level, so a page can never phone home or pull a CDN font it did not
+ *     ship; local (file:) subresources stay available so multi-file decks
+ *     render for real;
+ *   - locked navigation: JS-driven top-frame navigations and popup windows
+ *     are denied; every permission request is refused;
+ *   - deterministic: animations/transitions paused in-page,
+ *     `document.fonts.ready` awaited before the metrics collector runs.
+ *
+ * Requests are serialized through a FIFO queue on the single window
+ * (one render at a time, no window farm). Each inspect is bounded by a 10 s
+ * timeout (which destroys the window, so a wedged page cannot poison the
+ * next render); the window idles out after 60 s of no work and is destroyed
+ * on app quit. The measurement itself is pure: the page script comes from
+ * `src/shared/render-metrics.ts` and the verdict from
+ * `src/shared/design-lint.ts` — this module only drives the window, captures
+ * the PNG, and pipes pixels to the aHash helper.
+ *
+ * Containment reuses the preview subsystem's policy (`isInsideAllowed`), so a
+ * render inspection can never read outside the same roots FileBrowser can.
+ */
+
+import { app, BrowserWindow, session, type WebContents } from 'electron';
+import { realpath, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { homedir } from 'node:os';
+import {
+  aHashDistance,
+  aHashFromRgba,
+  buildCollectorScript,
+  type RenderMetricsSnapshot,
+  type ViewportSpec,
+} from '../shared/render-metrics.js';
+import {
+  hasBlockingFindings,
+  lintRenderMetrics,
+  pickRulesPack,
+  summarizeFindings,
+  type Finding,
+  type FindingsSummary,
+  type LintReport,
+  type RulesPack,
+} from '../shared/design-lint.js';
+import { isInsideAllowed } from './preview-protocol.js';
+import { logger } from '../shared/logger.js';
+
+// ── Request / result shapes ─────────────────────────────────────────────────
+
+export type RenderSource =
+  | { source: 'file'; path: string }
+  | { source: 'html'; html: string };
+
+export interface RenderInspectSpec {
+  /** Where the content comes from. */
+  target: RenderSource;
+  /** Content kind — picks the default rule pack when `pack` is not explicit. */
+  kind?: string;
+  /** Explicit rule pack override (`page`/`slide`/`chart`/`docx`/`pdf`). */
+  pack?: string;
+  /** Measurement viewport (CSS px). Defaults per kind when omitted. */
+  width?: number;
+  height?: number;
+  /** Per-page element selector (docx-preview pages). Default `body`. */
+  pageSelector?: string;
+  /** Element cap per page (payload bound). Default 300. */
+  maxElements?: number;
+  /** Write the capture to disk (`~/.nexus/render/captures/`) and hash it. Default true. */
+  capture?: boolean;
+  /** Settle time after load, for chart libraries that paint on rAF. Default 400ms. */
+  settleMs?: number;
+}
+
+export interface RenderInspectResult {
+  ok: boolean;
+  error?: string;
+  /** The DOM metrics snapshot (collector output). Omitted on failure. */
+  snapshot?: RenderMetricsSnapshot;
+  /** The deterministic lint verdict under the selected pack. */
+  report?: LintReport;
+  /** Compact counts + top findings, model-facing. */
+  summary?: FindingsSummary;
+  /** True when error-severity findings exist (the visual gate). */
+  blocking?: boolean;
+  /** PNG capture on disk, when `capture` was requested (default on). */
+  screenshotPath?: string;
+  /** 8×8 aHash of the capture (change detector across runs/machines). */
+  ahash?: string;
+  durationMs: number;
+}
+
+/** Findings that exist on exactly one side of a compare. */
+export interface CompareDiff {
+  onlyA: Array<Pick<Finding, 'id' | 'severity' | 'message'>>;
+  onlyB: Array<Pick<Finding, 'id' | 'severity' | 'message'>>;
+}
+
+export interface RenderCompareResult {
+  ok: boolean;
+  error?: string;
+  a?: RenderInspectResult;
+  b?: RenderInspectResult;
+  /** Hamming distance between the two captures (0..64); null when no capture. */
+  hashDistance?: number | null;
+  /** True when the captures are "the same render" (<= threshold). */
+  similar?: boolean | null;
+  /** Finding ids present on one side only. */
+  diff?: CompareDiff;
+  durationMs: number;
+}
+
+// ── Constants ───────────────────────────────────────────────────────────────
+
+const RENDER_PARTITION = 'nexus-render'; // no persist: prefix → in-memory
+const INSPECT_TIMEOUT_MS = 10_000;
+const IDLE_DESTROY_MS = 60_000;
+const MAX_HTML_INLINE_BYTES = 2 * 1024 * 1024;
+
+/** Fixed measurement viewports, per content kind (CSS px). */
+const KIND_VIEWPORTS: Record<string, ViewportSpec> = {
+  page: { width: 1280, height: 800 },
+  slide: { width: 960, height: 540 },
+  pptx: { width: 960, height: 540 },
+  ppt: { width: 960, height: 540 },
+  chart: { width: 960, height: 540 },
+  docx: { width: 794, height: 1123 },
+  pdf: { width: 794, height: 1123 },
+};
+
+function viewportFor(spec: RenderInspectSpec): ViewportSpec {
+  if (spec.width && spec.height) return { width: spec.width, height: spec.height };
+  return KIND_VIEWPORTS[spec.kind ?? 'page'] ?? KIND_VIEWPORTS['page'];
+}
+
+const CAPTURE_DIR = (): string => join(homedir(), '.nexus', 'render', 'captures');
+const INLINE_DIR = (): string => join(homedir(), '.nexus', 'render', 'inline');
+
+interface ResolvedTarget {
+  loadPath: string;
+  /** Temp copy to unlink afterwards (inline html only). */
+  tempPath: string | null;
+  result: RenderInspectResult;
+}
+
+// ── Service ─────────────────────────────────────────────────────────────────
+
+class RenderServiceImpl {
+  private win: BrowserWindow | null = null;
+  private sessionHardened = false;
+  private idleTimer: NodeJS.Timeout | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  /** FIFO: one inspect at a time; each waits for the previous to finish. */
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  /** Render + measure + lint one target (FIFO-serialized). */
+  inspect(spec: RenderInspectSpec): Promise<RenderInspectResult> {
+    return this.enqueue(() => this.inspectInner(spec));
+  }
+
+  /** Render two targets and diff their verdicts (one FIFO slot, sequential). */
+  compare(a: RenderInspectSpec, b: RenderInspectSpec, similarMaxDistance = 8): Promise<RenderCompareResult> {
+    return this.enqueue(async () => {
+      const t0 = Date.now();
+      const ra = await this.inspectInner(a);
+      const rb = await this.inspectInner(b);
+      if (!ra.ok || !rb.ok) {
+        return {
+          ok: false,
+          error: !ra.ok ? `a: ${ra.error}` : `b: ${rb.error}`,
+          a: ra,
+          b: rb,
+          durationMs: Date.now() - t0,
+        };
+      }
+      const distance = ra.ahash && rb.ahash ? aHashDistance(ra.ahash, rb.ahash) : null;
+      return {
+        ok: true,
+        a: ra,
+        b: rb,
+        hashDistance: distance,
+        similar: distance === null ? null : distance <= similarMaxDistance,
+        diff: diffFindings(ra.report?.findings ?? [], rb.report?.findings ?? []),
+        durationMs: Date.now() - t0,
+      };
+    });
+  }
+
+  /** One inspection with no FIFO (caller owns serialization). */
+  private async inspectInner(spec: RenderInspectSpec): Promise<RenderInspectResult> {
+    const t0 = Date.now();
+    const fail = (error: string): RenderInspectResult => ({ ok: false, error, durationMs: Date.now() - t0 });
+    try {
+      const resolved = await this.resolveTarget(spec);
+      const win = await this.ensureWindow(viewportFor(spec));
+      await this.runInspection(win, resolved, spec, t0);
+      const out = resolved.result;
+      return { ...out, durationMs: Date.now() - t0 };
+    } catch (e) {
+      // A wedged or crashed window must not leak into the next render.
+      this.destroyWindow();
+      return fail(e instanceof Error ? e.message : String(e));
+    } finally {
+      this.armIdleDestroy();
+    }
+  }
+
+  // ── target resolution ────────────────────────────────────────────────────
+
+  private async resolveTarget(spec: RenderInspectSpec): Promise<ResolvedTarget> {
+    const target = spec.target;
+    const result: RenderInspectResult = { ok: false, durationMs: 0 };
+    if (target.source === 'file') {
+      let real: string;
+      try {
+        real = await realpath(target.path);
+      } catch {
+        throw new Error(`file not found: ${target.path}`);
+      }
+      const st = await stat(real).catch(() => null);
+      if (!st || !st.isFile()) throw new Error(`not a regular file: ${target.path}`);
+      if (!(await isInsideAllowed(real))) {
+        throw new Error(`path outside the allowed roots: ${target.path}`);
+      }
+      const ext = real.toLowerCase().slice(real.lastIndexOf('.'));
+      if (!['.html', '.htm', '.xhtml'].includes(ext)) {
+        throw new Error(
+          `only .html/.htm files can be rendered directly (got "${ext}"); pass html content with source=html, or use the docx/pdf geometry path for office files`,
+        );
+      }
+      return { loadPath: real, tempPath: null, result };
+    }
+    // Inline html: render a temp copy so relative assets (when any) resolve
+    // against a stable directory, and the window loads a real file:// URL.
+    const html = target.html;
+    if (typeof html !== 'string' || !html) {
+      throw new Error('html source requires a non-empty html string');
+    }
+    if (Buffer.byteLength(html) > MAX_HTML_INLINE_BYTES) {
+      throw new Error(`inline html exceeds ${MAX_HTML_INLINE_BYTES} bytes; write it to a file and use source=file`);
+    }
+    const fs = await import('node:fs/promises');
+    const dir = INLINE_DIR();
+    await fs.mkdir(dir, { recursive: true });
+    const tempPath = join(dir, `${Date.now()}-${randomUUID().slice(0, 8)}.html`);
+    await fs.writeFile(tempPath, html, 'utf-8');
+    return { loadPath: tempPath, tempPath, result };
+  }
+
+  // ── window management ────────────────────────────────────────────────────
+
+  private async ensureWindow(vp: ViewportSpec): Promise<BrowserWindow> {
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.setSize(vp.width, vp.height);
+      return this.win;
+    }
+    this.hardenSession();
+    const win = new BrowserWindow({
+      show: false,
+      width: vp.width,
+      height: vp.height,
+      backgroundColor: '#ffffff',
+      webPreferences: {
+        // Electron 30+: offscreen rendering moved into webPreferences.
+        offscreen: true,
+        partition: RENDER_PARTITION,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+      },
+    });
+    this.lockNavigation(win.webContents);
+    win.webContents.on('render-process-gone', (_e, details) => {
+      logger.warn(`[render-service] render process gone: ${details.reason}`);
+    });
+    this.win = win;
+    return win;
+  }
+
+  /** Refuse every permission (camera/geolocation/notifications/…); block all
+   *  remote schemes. One-time per partition. */
+  private hardenSession(): void {
+    if (this.sessionHardened) return;
+    const ses = session.fromPartition(RENDER_PARTITION);
+    ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    // 断网: block every remote scheme; file:/data: stay usable (local decks).
+    ses.webRequest.onBeforeRequest(
+      { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
+      (_details, callback) => callback({ cancel: true }),
+    );
+    this.sessionHardened = true;
+  }
+
+  private lockNavigation(wc: WebContents): void {
+    // will-navigate = JS-initiated top-frame navigation (location.href, link
+    // clicks). Programmatic loadFile/loadURL bypass it, so our own loads pass.
+    wc.on('will-navigate', (e) => e.preventDefault());
+    wc.on('will-attach-webview', (e) => e.preventDefault());
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  }
+
+  // ── one inspection ───────────────────────────────────────────────────────
+
+  private async runInspection(
+    win: BrowserWindow,
+    resolved: ResolvedTarget,
+    spec: RenderInspectSpec,
+    t0: number,
+  ): Promise<void> {
+    const wc = win.webContents;
+    const work = this.loadAndCollect(wc, resolved, spec);
+    const timed = await withTimeout(work, INSPECT_TIMEOUT_MS, 'render inspection timed out (10s)');
+    if ('error' in timed) {
+      // The timed-out load may have wedged the page; the outer catch destroys
+      // the window so the next render starts clean.
+      throw new Error(timed.error);
+    }
+    const { snapshot, captureResult } = timed;
+    const pack: RulesPack = pickRulesPack(spec.kind, spec.pack);
+    const report = lintRenderMetrics(snapshot, {
+      pack,
+      contentBox: pack === 'slide' ? viewportFor(spec) : undefined,
+    });
+    const out: RenderInspectResult = resolved.result;
+    out.ok = true;
+    out.snapshot = snapshot;
+    out.report = report;
+    out.summary = summarizeFindings(report.findings);
+    out.blocking = hasBlockingFindings(report);
+    out.screenshotPath = captureResult?.path;
+    out.ahash = captureResult?.ahash;
+    // Unlink the inline temp copy; the capture dir stays (user-visible PNGs).
+    if (resolved.tempPath) {
+      await import('node:fs/promises').then((fs) => fs.unlink(resolved.tempPath!)).catch(() => {});
+    }
+  }
+
+  private async loadAndCollect(
+    wc: WebContents,
+    resolved: ResolvedTarget,
+    spec: RenderInspectSpec,
+  ): Promise<{ snapshot: RenderMetricsSnapshot; captureResult: { path: string; ahash: string } | null }> {
+    // loadFile rejects on main-frame load failure (file vanished mid-load,
+    // crashed render, …) — no separate did-fail-load listener needed.
+    await wc.loadFile(resolved.loadPath);
+
+    // Determinism: freeze motion, wait for webfonts, let chart rAFs paint.
+    await wc
+      .executeJavaScript(
+        `(function () {
+          var s = document.createElement('style');
+          s.textContent = '*,*::before,*::after{animation-play-state:paused!important;transition:none!important}';
+          (document.head || document.documentElement).appendChild(s);
+          return true;
+        })()`,
+        true,
+      )
+      .catch(() => {});
+    await withTimeout(
+      wc.executeJavaScript(
+        `document.fonts ? document.fonts.ready.then(function(){return 'ok'}) : Promise.resolve('no-api')`,
+        true,
+      ),
+      4_000,
+      'font wait timed out (4s)',
+    ).catch(() => {});
+    const settleMs = spec.settleMs ?? 400;
+    if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
+
+    const snapshot = (await wc.executeJavaScript(
+      buildCollectorScript({
+        pageSelector: spec.pageSelector,
+        maxElementsPerPage: spec.maxElements,
+        viewport: viewportFor(spec),
+      }),
+      true,
+    )) as RenderMetricsSnapshot;
+
+    let captureResult: { path: string; ahash: string } | null = null;
+    if (spec.capture !== false) {
+      const img = await wc.capturePage();
+      if (!img.isEmpty()) {
+        const png = img.toPNG();
+        // toBitmap(): raw RGBA buffer; dimensions come from getSize().
+        const bitmap = img.toBitmap();
+        const size = img.getSize();
+        const fs = await import('node:fs/promises');
+        const dir = CAPTURE_DIR();
+        await fs.mkdir(dir, { recursive: true });
+        const path = join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}.png`);
+        await fs.writeFile(path, png);
+        captureResult = {
+          path,
+          ahash: aHashFromRgba(new Uint8Array(bitmap), size.width, size.height),
+        };
+      }
+    }
+    return { snapshot, captureResult };
+  }
+
+  // ── lifecycle ────────────────────────────────────────────────────────────
+
+  private armIdleDestroy(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      this.destroyWindow();
+    }, IDLE_DESTROY_MS);
+    this.idleTimer.unref?.();
+  }
+
+  /** Close the measurement window (idle / resource pressure / quit). */
+  destroyWindow(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    if (this.win && !this.win.isDestroyed()) this.win.close();
+    this.win = null;
+  }
+
+  /** App-quit hook (idempotent; registered at module scope below). */
+  shutdown(): void {
+    this.destroyWindow();
+  }
+}
+
+export const renderService = new RenderServiceImpl();
+
+// Module-scope registration: the mcp-hub import chain pulls this in at boot,
+// so the hook arms exactly once per process.
+app.on('will-quit', () => renderService.shutdown());
+
+// ── helpers (exported for the compare tool / tests) ────────────────────────
+
+/** Findings present on exactly one side of a compare. */
+export function diffFindings(a: Finding[], b: Finding[]): CompareDiff {
+  const key = (f: Finding): string => f.id;
+  const inA = new Map<string, Finding>();
+  const inB = new Map<string, Finding>();
+  for (const f of a) if (!inA.has(key(f))) inA.set(key(f), f);
+  for (const f of b) if (!inB.has(key(f))) inB.set(key(f), f);
+  const slim = (f: Finding) => ({ id: f.id, severity: f.severity, message: f.message });
+  return {
+    onlyA: [...inA.values()].filter((f) => !inB.has(key(f))).map(slim),
+    onlyB: [...inB.values()].filter((f) => !inA.has(key(f))).map(slim),
+  };
+}
+
+/** Race a promise against a wall-clock timeout; the winner decides. */
+function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T | { error: string }> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<{ error: string }>((resolve) => {
+    timer = setTimeout(() => resolve({ error: message }), ms);
+    timer.unref?.();
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}

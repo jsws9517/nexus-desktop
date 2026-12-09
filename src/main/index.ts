@@ -12,6 +12,7 @@ import { protocolMismatch, readCoreDirProtocol } from '../core-overlay/protocol.
 import { Updater } from './updater.js';
 import { CoreUpdateManager } from '../core-overlay/manager.js';
 import { ResourceMonitor } from './resource-monitor.js';
+import { seedRenderPermissions } from './render-permission-seed.js';
 import { SessionWorkers } from './session-workers.js';
 import { RateLimitRegistry } from './rate-limit-registry.js';
 import { mcpHub } from './mcp-hub.js';
@@ -873,6 +874,10 @@ if (gotLock) {
     // keep it consistent with the registerIpc call below.
     logger.info(`core version: ${currentCoreVersion()}`);
     createTray();
+    // Seed the render tools into the permission allowlist (append-only) BEFORE
+    // the first worker's Agent constructor reads config.json — unattended
+    // visual-QA loops must not dead-end on a prompt.
+    seedRenderPermissions();
     startWorker();
     wireSessionWorkers();
     // T6 automation control plane: start the in-process runner (tick timer
