@@ -54,6 +54,12 @@ test('adapter template is a self-contained pdfjs driver', () => {
   assert.match(src, /node_modules\/pdfjs-dist\//);
   // native items only — the geometry math is NOT in the adapter
   assert.doesNotMatch(src, /pdfjsPagesToGeometry/);
+  // pdfjs is loaded lazily: the module body must stay side-effect-free so the
+  // agent worker's extractor scan (which imports every index.mjs under
+  // extractors/) never pulls pdfjs in or records a spurious "failed" entry.
+  assert.match(src, /async function loadPdfjs/);
+  assert.doesNotMatch(src, /^const pdfjs = await import/m);
+  assert.doesNotMatch(src, /^if \(!base\)/m);
 });
 
 test('installPdfQa copies the vendored subset and writes the entry', async () => {

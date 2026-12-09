@@ -82,8 +82,9 @@ pptx.write 用与 fixed deck 相同的 5 页 slides 写 render-verify/acceptance
 第 8 步（PDF 几何 QA）：
 如果第 6 步可用，用 pdf.write 生成 render-verify/acceptance.pdf 并 render_inspect 它；
 否则在项目里找一个现成 .pdf 来测；都找不到就 SKIP。
-若 pdf-qa 原生包未安装：先执行 `nexus config tools native install pdf-qa`（或 Settings →
-Native Packages → PDF QA 一键安装），再 render_inspect；安装前调用应返回 ok=false、
+若 pdf-qa 原生包未安装：先在桌面端 Settings → Native Packages → PDF QA 一键安装
+（离线优先、无需 npm、无需重启；该包是桌面自持安装器，不在 nexus CLI 的 CATALOG 里），
+再 render_inspect；安装前调用应返回 ok=false、
 errorCode='needs_package' 与安装指引（诚实降级，不是静默失败）。
 期望（已安装且启用）：ok=true、report/summary 由 pdfjs 文本层几何驱动、pages 等于页数、
 且无 offscreen 截图（screenshotPath 缺省）。坏页（文本出界/超小字号/空页）会触发

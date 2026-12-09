@@ -459,7 +459,7 @@ class RenderServiceImpl {
           result.errorCode = installed ? 'disabled' : 'needs_package';
           result.error = installed
             ? 'PDF visual QA is installed but disabled. Enable it (Settings → Native Packages → PDF QA) to inspect .pdf files.'
-            : 'PDF visual QA is not installed. Install it (Settings → Native Packages → PDF QA, one-click, no restart) or CLI: `nexus config tools native install pdf-qa`. Then re-run render_inspect on this .pdf.';
+            : 'PDF visual QA is not installed. Install it from the desktop (Settings → Native Packages → PDF QA, one-click, no restart) or on the CLI host that ships the pdf-qa package. Then re-run render_inspect on this .pdf.';
         }
         return target;
       }

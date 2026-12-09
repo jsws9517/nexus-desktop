@@ -149,18 +149,29 @@ import { fileURLToPath } from 'node:url';
 
 const here = new URL('.', import.meta.url);
 // vendor/pdfjs/ (offline) wins over node_modules/pdfjs-dist/ (npm install).
-const baseCandidates = [
+// This is a cheap fs probe; it must NOT load pdfjs — the module body has to
+// stay side-effect-free because the agent worker imports every index.mjs under
+// ~/.nexus/native/extractors/ at startup (the extractor scan) and must not
+// pull pdfjs into itself or record a spurious "failed package" entry.
+const base = [
   new URL('vendor/pdfjs/', here),
   new URL('node_modules/pdfjs-dist/', here),
-];
-const base = baseCandidates.find((u) => existsSync(new URL(u.href + 'build/pdf.min.mjs')));
-if (!base) {
-  throw new Error('pdf-qa: pdfjs not provisioned (missing vendor/pdfjs and node_modules/pdfjs-dist)');
-}
+].find((u) => existsSync(new URL(u.href + 'build/pdf.min.mjs')));
 
-const pdfjs = await import(new URL('build/pdf.min.mjs', base).href);
-if (pdfjs.GlobalWorkerOptions) {
-  pdfjs.GlobalWorkerOptions.workerSrc = new URL('build/pdf.worker.min.mjs', base).href;
+// pdfjs is loaded lazily, only when extractPdfRaw is actually called — which
+// happens solely from the desktop's render_inspect .pdf path, never from the
+// extractor scan.
+let pdfjsMod;
+async function loadPdfjs() {
+  if (pdfjsMod) return pdfjsMod;
+  if (!base) {
+    throw new Error('pdf-qa: pdfjs not provisioned (missing vendor/pdfjs and node_modules/pdfjs-dist)');
+  }
+  pdfjsMod = await import(new URL('build/pdf.min.mjs', base).href);
+  if (pdfjsMod.GlobalWorkerOptions) {
+    pdfjsMod.GlobalWorkerOptions.workerSrc = new URL('build/pdf.worker.min.mjs', base).href;
+  }
+  return pdfjsMod;
 }
 
 /**
@@ -168,6 +179,7 @@ if (pdfjs.GlobalWorkerOptions) {
  * Returns: { index, width, height, items: [{ str, transform, width, height, hasEOL }] }
  */
 export async function extractPdfRaw(pdfPath, opts = {}) {
+  const pdfjs = await loadPdfjs();
   const maxPages = opts && opts.maxPages ? Number(opts.maxPages) : 80;
   const data = readFileSync(pdfPath);
   const doc = await pdfjs.getDocument({
