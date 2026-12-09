@@ -7163,6 +7163,7 @@ function buildSettings(providersList: ProviderInfo[]): void {
     { id: 'rules', label: t('rulesSection') },
     { id: 'permissions', label: t('permissionsSection') },
     { id: 'resource', label: t('resourceSection') },
+    { id: 'nativePackages', label: t('nativePackagesSection') },
     { id: 'appearance', label: t('appearanceSection') },
     { id: 'update', label: t('updateSection') },
   ];
@@ -7318,6 +7319,10 @@ function buildSettings(providersList: ProviderInfo[]): void {
   buildResourceSection(resourceSection);
   buildSpendModeSection(resourceSection);
 
+  // Build native packages section (pdf-qa install + enable toggle)
+  const nativePackagesSection = sectionElements['nativePackages'];
+  void buildNativePackagesSection(nativePackagesSection);
+
   // Build appearance section
   const appearanceSection = sectionElements['appearance'];
   buildAppearanceSection(appearanceSection);
@@ -7378,6 +7383,125 @@ function buildEditingSection(container?: HTMLElement): void {
       }),
     target,
   );
+}
+
+/**
+ * Native packages — desktop-owned installers. `pdf-qa` is the first: one-click
+ * install (offline-first, no CLI/npm) + the `renderPdfQa` enable toggle. This is
+ * the GUI entry point for users who never touch the coder CLI.
+ */
+async function buildNativePackagesSection(container?: HTMLElement): Promise<void> {
+  const target = container || settingsBody;
+  const title = document.createElement('div');
+  title.className = 'settings-section-title';
+  title.textContent = t('nativePackagesSection');
+  target.appendChild(title);
+
+  const hint = document.createElement('div');
+  hint.className = 'startup-hint';
+  hint.textContent = t('nativePackagesHint');
+  target.appendChild(hint);
+
+  // pdf-qa card.
+  const card = document.createElement('div');
+  card.className = 'pkg-card';
+  target.appendChild(card);
+
+  const head = document.createElement('div');
+  head.className = 'pkg-head';
+  const pkgTitle = document.createElement('span');
+  pkgTitle.className = 'pkg-title';
+  pkgTitle.textContent = t('pdfQaLabel');
+  const badge = document.createElement('span');
+  badge.className = 'pkg-badge pkg-badge-off';
+  head.appendChild(pkgTitle);
+  head.appendChild(badge);
+  card.appendChild(head);
+
+  const desc = document.createElement('div');
+  desc.className = 'pkg-desc';
+  desc.textContent = t('pdfQaHint');
+  card.appendChild(desc);
+
+  const actions = document.createElement('div');
+  actions.className = 'pkg-actions';
+  card.appendChild(actions);
+
+  const msg = document.createElement('div');
+  msg.className = 'pkg-msg';
+  card.appendChild(msg);
+
+  let toggleHost: HTMLElement | null = null;
+
+  const setBadge = (installed: boolean, source?: 'vendored' | 'npm'): void => {
+    badge.className = installed ? 'pkg-badge pkg-badge-on' : 'pkg-badge pkg-badge-off';
+    badge.textContent = !installed
+      ? t('pdfQaNotInstalled')
+      : source === 'npm'
+        ? t('pdfQaInstalledNpm')
+        : t('pdfQaInstalledVendored');
+  };
+
+  const buildActions = (installed: boolean): void => {
+    actions.innerHTML = '';
+    if (toggleHost) {
+      toggleHost.remove();
+      toggleHost = null;
+    }
+    if (!installed) {
+      const installBtn = document.createElement('button');
+      installBtn.className = 'btn primary small';
+      installBtn.textContent = t('pdfQaInstall');
+      installBtn.addEventListener('click', () => void runInstall(installBtn));
+      actions.appendChild(installBtn);
+    } else {
+      toggleHost = document.createElement('div');
+      toggleHost.className = 'pkg-toggle';
+      buildToggle(
+        t('pdfQaEnabledLabel'),
+        t('pdfQaEnabledHint'),
+        window.nexusDesktop.getRenderPdfQa(),
+        (v) => window.nexusDesktop.setRenderPdfQa(v),
+        toggleHost,
+      );
+      card.insertBefore(toggleHost, actions);
+      const refreshBtn = document.createElement('button');
+      refreshBtn.className = 'btn ghost small';
+      refreshBtn.textContent = t('pdfQaReinstall');
+      refreshBtn.addEventListener('click', () => void runInstall(refreshBtn));
+      actions.appendChild(refreshBtn);
+    }
+  };
+
+  const runInstall = async (btn: HTMLButtonElement): Promise<void> => {
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = t('pdfQaInstallBusy');
+    msg.className = 'pkg-msg';
+    msg.textContent = '';
+    try {
+      const res = await window.nexusDesktop.installPdfQa();
+      if (res.ok) {
+        msg.textContent = t('pdfQaInstalled');
+        const st = await window.nexusDesktop.pdfQaStatus();
+        setBadge(st.installed, st.source);
+        buildActions(st.installed);
+      } else {
+        msg.className = 'pkg-msg err';
+        msg.textContent = t('pdfQaInstallFailed') + (res.error ?? '');
+      }
+    } catch (err) {
+      msg.className = 'pkg-msg err';
+      msg.textContent = t('pdfQaInstallFailed') + errText(err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  };
+
+  const st = await window.nexusDesktop.pdfQaStatus();
+  setBadge(st.installed, st.source);
+  buildActions(st.installed);
 }
 
 /**

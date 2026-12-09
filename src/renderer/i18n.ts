@@ -543,6 +543,35 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   },
   resourceSection: { 'zh-CN': '资源与会话', en: 'Resources & Sessions' },
 
+  // Native packages — desktop-owned installers (pdf-qa first). No CLI/
+  // CATALOG involvement: the whole install + toggle lives here so a
+  // CLI-agnostic desktop user can enable PDF visual QA without the coder CLI.
+  nativePackagesSection: { 'zh-CN': '原生包', en: 'Native Packages' },
+  nativePackagesHint: {
+    'zh-CN':
+      '原生包是桌面端自持安装的扩展能力，一键安装、无需 CLI / npm。安装后 render_inspect 等工具即可用它。',
+    en: 'Native packages are desktop-owned extension capabilities: one-click install, no CLI / npm required. Once installed, tools like render_inspect can use them.',
+  },
+  pdfQaLabel: { 'zh-CN': 'PDF 视觉 QA（pdf-qa）', en: 'PDF visual QA (pdf-qa)' },
+  pdfQaHint: {
+    'zh-CN':
+      '让 render_inspect 对 .pdf 做几何级视觉验收：解析 pdfjs 文本层（无需离屏像素），检测文本出界 / 超小字号 / 空页。离线优先（随应用内置的裁剪子集），无需 npm。',
+    en: 'Lets render_inspect do geometry-level visual QA on .pdf: parses the pdfjs text layer (no offscreen pixels) and flags text out of bounds / tiny fonts / empty pages. Offline-first (ships a trimmed subset), no npm.',
+  },
+  pdfQaNotInstalled: { 'zh-CN': '未安装', en: 'Not installed' },
+  pdfQaInstalledVendored: { 'zh-CN': '已安装（随应用内置）', en: 'Installed (bundled subset)' },
+  pdfQaInstalledNpm: { 'zh-CN': '已安装（npm）', en: 'Installed (npm)' },
+  pdfQaInstall: { 'zh-CN': '安装', en: 'Install' },
+  pdfQaInstallBusy: { 'zh-CN': '安装中…', en: 'Installing…' },
+  pdfQaReinstall: { 'zh-CN': '重装 / 刷新', en: 'Reinstall / refresh' },
+  pdfQaInstalled: { 'zh-CN': '安装成功（无需重启）', en: 'Installed (no restart needed)' },
+  pdfQaInstallFailed: { 'zh-CN': '安装失败：', en: 'Install failed: ' },
+  pdfQaEnabledLabel: { 'zh-CN': '启用 PDF 视觉 QA', en: 'Enable PDF visual QA' },
+  pdfQaEnabledHint: {
+    'zh-CN': '关闭后 render_inspect 对 .pdf 返回 disabled（包仍保留）；默认开启。',
+    en: 'When off, render_inspect on .pdf returns disabled (the package stays installed); on by default.',
+  },
+
   // T1-4 security & permissions settings.
   permissionsSection: { 'zh-CN': '安全与权限', en: 'Security & Permissions' },
   permissionsModeHint: {
