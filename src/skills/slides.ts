@@ -1,22 +1,27 @@
 /**
- * `slides.write` — generates a standalone HTML slide deck from structured
- * slide definitions. The output is immediately compatible with
- * `render_inspect` (`kind: 'slide'`, `pageSelector: '[data-role="slide"]'`)
- * for deterministic visual QA.
+ * `slides.write` — generates an HTML slide deck from structured slide
+ * definitions, in two output modes:
  *
- * The generated HTML is a single self-contained file: no external CSS, JS,
- * fonts, or images (images must be inlined as data URLs or passed as file
- * paths that the offscreen window can resolve via file://).
+ *   single-file: one self-contained .html (no external CSS/JS; images inlined
+ *                as data URLs or referenced as local file paths);
+ *   multi-file : .html + a sibling .css linked relatively — the offscreen
+ *                renderer resolves the link through file: subresources, so a
+ *                deck with a separate stylesheet renders for real.
+ *
+ * The output is immediately compatible with `render_inspect`
+ * (`kind: 'slide'`, `pageSelector: '[data-role="slide"]'`,
+ * `focus: 'section[data-index=N]'` to drill into one slide) for
+ * deterministic visual QA.
  *
  * PPT dual-track:
  *   1. HTML deck → `render_inspect` → fix findings → clean verdict
  *   2. `pptx.write` → native PptxGenJS package → real .pptx file
  *
- * Zero new npm dependencies; the skill writes a plain .html file.
+ * Zero new npm dependencies; the skill writes plain .html/.css files.
  */
 
-import { existsSync, mkdirSync, writeFileSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { mkdirSync, writeFileSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { authorizePath, revalidateSymlinkGuard } from 'nexus-coder/dist/src/desktop-api.js';
 import type { ToolDef, ToolResult, ToolContext } from '../tools/types.js';
@@ -64,10 +69,26 @@ interface SlidesWriteInput {
     background?: string;
     fontFamily?: string;
   };
+  /**
+   * External stylesheet (the multi-file mode): written NEXT TO the deck as
+   * `<stem>.css` (or `fileName`) and linked with a relative `<link>`. The
+   * offscreen renderer resolves it through file: subresources, so a deck is
+   * a real two-file project, not one inlined blob. When present, the theme
+   * (font/background) moves into the CSS file; only the structural deck
+   * rules stay inline.
+   */
+  css?: {
+    /** The CSS text to write. */
+    text: string;
+    /** File name next to the deck (default `<stem>.css`). */
+    fileName?: string;
+  };
   /** Viewport width (CSS px). Default 960. */
   width?: number;
   /** Viewport height (CSS px). Default 540. */
   height?: number;
+  /** Resolved css file name (dispatcher-computed; pure builder reads it). */
+  cssFileName?: string;
 }
 
 // ── HTML generation (pure string build) ────────────────────────────────────
@@ -120,6 +141,13 @@ function slideHtml(s: SlideDef, idx: number, theme: ResolvedTheme): string {
 
 /**
  * Build the full standalone HTML deck. Pure string — no I/O, testable.
+ *
+ * When `input.css` is present the deck is multi-file: the CSS text is NOT
+ * inlined; instead a relative `<link>` points at `input.cssFileName` (the
+ * dispatcher writes that file next to the deck). The offscreen renderer
+ * resolves the link through file: subresources. Only the structural deck
+ * rules stay inline in that mode — the theme (font/background) belongs to
+ * the external sheet.
  */
 export function buildSlidesHtml(input: SlidesWriteInput): string {
   const width = input.width ?? 960;
@@ -134,19 +162,28 @@ export function buildSlidesHtml(input: SlidesWriteInput): string {
   const all: SlideDef[] = input.slides;
   const slides = all.map((s, i) => slideHtml(s, i, theme));
   const deckTitle = input.title ?? all[0]?.title ?? 'Untitled Deck';
+  const cssHref = input.css?.fileName || input.cssFileName || 'deck.css';
+  const hasCss = Boolean(input.css);
   return [
     '<!DOCTYPE html>',
     '<html lang="en">',
     '<head>',
     `<meta charset="utf-8" />`,
     `<title>${esc(deckTitle)}</title>`,
+    hasCss
+      ? `<link rel="stylesheet" href="${esc(cssHref)}" />`
+      : '',
     `<style>`,
     `  * { box-sizing: border-box; margin: 0; }`,
     `  body {`,
     `    width: ${width}px; height: ${height}px;`,
     `    overflow: hidden;`,
-    `    font-family: ${theme.fontFamily};`,
-    `    background: ${theme.background};`,
+    // Structural deck rules always stay inline (slide positioning/visibility).
+    // In the multi-file mode the theme comes from the linked sheet instead.
+    ...(hasCss ? [] : [
+      `    font-family: ${theme.fontFamily};`,
+      `    background: ${theme.background};`,
+    ]),
     `  }`,
     `  .slides { width: 100%; height: 100%; }`,
     `  [data-role="slide"] { position: absolute; inset: 0; display: none; }`,
@@ -160,7 +197,15 @@ export function buildSlidesHtml(input: SlidesWriteInput): string {
     '</div>',
     '</body>',
     '</html>',
-  ].join('\n');
+  ].filter((l) => l !== '').join('\n');
+}
+
+/** The css file name for a deck written to `htmlPath` (pure; testable). */
+export function cssFileNameFor(htmlPath: string, override?: string): string {
+  if (override && override.trim()) return override.trim();
+  const base = htmlPath.split(/[\\/]/).pop() ?? 'deck.html';
+  const stem = base.replace(/\.(html?|xhtml)$/i, '');
+  return `${stem || 'deck'}.css`;
 }
 
 // ── path guard ──────────────────────────────────────────────────────────────
@@ -217,6 +262,18 @@ const SLIDES_WRITE_SCHEMA = {
         fontFamily: { type: 'string' },
       },
     },
+    css: {
+      type: 'object',
+      description:
+        'Multi-file mode: an external stylesheet written next to the deck and linked ' +
+        'relatively (the offscreen renderer resolves it via file:). When set, the theme ' +
+        '(font/background) must live in this sheet; only structural deck rules stay inline.',
+      properties: {
+        text: { type: 'string', description: 'The CSS text to write.' },
+        fileName: { type: 'string', description: 'File name next to the deck (default `<stem>.css`).' },
+      },
+      required: ['text'],
+    },
     width: { type: 'number', description: 'Viewport width in CSS px (default 960).' },
     height: { type: 'number', description: 'Viewport height in CSS px (default 540).' },
   },
@@ -227,13 +284,16 @@ export const SLIDES_TOOL_DEFS: ToolDef[] = [
   {
     name: 'slides.write',
     description:
-      'Write a standalone HTML slide deck (self-contained, no external deps). ' +
+      'Write an HTML slide deck. Single-file mode: self-contained .html (no external deps). ' +
+      'Multi-file mode: pass `css` and the deck becomes `<stem>.html` + `<stem>.css` linked ' +
+      'relatively, rendered through file: subresources. ' +
       'Each slide is a <section data-role="slide"> with title/bullets/image. ' +
       'The output is immediately QA-able with render_inspect (kind="slide", ' +
-      'pageSelector="[data-role=slide]") and exportable via pptx.write for PPTX. ' +
+      'pageSelector="[data-role=slide]", focus="section[data-index=N]" to drill into one slide) ' +
+      'and exportable via pptx.write for PPTX. ' +
       'Use for presenting data, building pitch decks, or producing presentation deliverables. ' +
-      'Returns a ppt artifact with the HTML path in refs — preview the deck in the inline card, ' +
-      'run visual QA, then call pptx.write for the native PPTX file.',
+      'Returns a ppt artifact with the written file paths in refs — preview the deck in the ' +
+      'inline card, run visual QA, then call pptx.write for the native PPTX file.',
     inputSchema: SLIDES_WRITE_SCHEMA,
     server: 'slides',
     group: 'data',
@@ -303,6 +363,17 @@ export async function callSlidesTool(
   }
 
   try {
+    const cssSrc = a.css && typeof a.css === 'object' ? (a.css as Record<string, unknown>) : undefined;
+    const cssText =
+      cssSrc && typeof cssSrc.text === 'string' && cssSrc.text ? cssSrc.text : undefined;
+    // The css file lives next to the deck (same authorized directory).
+    const cssFileName =
+      cssText !== undefined
+        ? cssFileNameFor(
+            p,
+            typeof cssSrc?.fileName === 'string' ? cssSrc.fileName : undefined,
+          )
+        : undefined;
     const input: SlidesWriteInput = {
       path: p,
       title: typeof a.title === 'string' ? a.title : undefined,
@@ -318,6 +389,8 @@ export async function callSlidesTool(
               };
             })()
           : undefined,
+      css: cssText !== undefined ? { text: cssText, fileName: cssFileName } : undefined,
+      cssFileName,
       width: typeof a.width === 'number' ? a.width : undefined,
       height: typeof a.height === 'number' ? a.height : undefined,
     };
@@ -325,10 +398,17 @@ export async function callSlidesTool(
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, html, 'utf-8');
     const size = statSync(p).size;
+    // Multi-file mode: write the linked sheet next to the deck.
+    const cssPath =
+      cssText !== undefined && cssFileName ? join(dirname(p), cssFileName) : undefined;
+    if (cssPath && cssText !== undefined) {
+      writeFileSync(cssPath, cssText, 'utf-8');
+    }
+    const multiFile = cssPath !== undefined;
     const artifact: Artifact = {
       id: `slides-${randomUUID().slice(0, 8)}`,
       type: 'ppt',
-      title: `Slides · ${slides.length} slide(s)`,
+      title: `Slides · ${slides.length} slide(s)${multiFile ? ' · multi-file' : ''}`,
       version: 1,
       status: 'done',
       meta: { sessionId: '', skill: 'slides.write', origin: 'main' },
@@ -338,12 +418,21 @@ export async function callSlidesTool(
         width: input.width ?? 960,
         height: input.height ?? 540,
         size,
+        multiFile,
+        ...(cssPath ? { cssPath } : {}),
         qaHint:
           'QA before export: render_inspect({ source:"file", path:<this file>, kind:"slide", ' +
-          'pageSelector:"[data-role=slide]" }) — fix blocking findings, then call ' +
-          'pptx.write with the same slides (title/bullets/notes) for the native PPTX file.',
+          'pageSelector:"[data-role=slide]", focus:"section[data-index=N]" }) — drill into ' +
+          'one slide, fix blocking findings, then call ' +
+          'pptx.write with the same slides (title/bullets/notes) for the native PPTX file.' +
+          (multiFile
+            ? ' The linked CSS resolves via file: — keep the .css next to the .html.'
+            : ''),
       },
-      refs: [{ kind: 'file', path: p }],
+      refs: [
+        { kind: 'file', path: p },
+        ...(cssPath ? [{ kind: 'file' as const, path: cssPath }] : []),
+      ],
     };
     return { content: toArtifactContent(artifact) };
   } catch (e) {

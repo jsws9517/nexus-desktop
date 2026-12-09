@@ -238,7 +238,7 @@ test('T7: office-write tools return needs_package when package is not installed'
 
 // ── T8 slides.write (HTML deck, render-inspectable, pptx dual-track) ─────
 
-const { callSlidesTool, SLIDES_TOOLS, buildSlidesHtml } = await import(
+const { callSlidesTool, SLIDES_TOOLS, buildSlidesHtml, cssFileNameFor } = await import(
   pathToFileURL(join(dist, 'skills', 'slides.js'))
 );
 
@@ -330,6 +330,58 @@ test('T8: slides.write rejects an empty slide list', async () => {
   const art = parseArtifactContent(res.content);
   assert.equal(art?.status, 'error');
   assert.match(String(art?.error ?? art?.body.error), /at least one slide/i);
+});
+
+test('T8: cssFileNameFor derives the sibling sheet name', () => {
+  assert.equal(cssFileNameFor('C:/decks/q3-report.html'), 'q3-report.css');
+  assert.equal(cssFileNameFor('/tmp/deck/index.htm'), 'index.css');
+  assert.equal(cssFileNameFor('a.xhtml', 'theme.css'), 'theme.css');
+});
+
+test('T8: multi-file mode links an external stylesheet, dropping the inline theme', () => {
+  const html = buildSlidesHtml({
+    path: 'unused.html',
+    slides: [{ title: 'S', layout: 'content' }],
+    css: { text: 'body { background: #111; }', fileName: 'theme.css' },
+    cssFileName: 'theme.css',
+  });
+  assert.match(html, /<link rel="stylesheet" href="theme.css" \/>/);
+  // The theme moved to the sheet: no inline font-family/background on body…
+  assert.doesNotMatch(html, /font-family:\s*'Segoe UI'/);
+  // …but the structural deck rules stay inline (slide positioning/visibility).
+  assert.match(html, /\[data-role="slide"\] \{ position: absolute/);
+  assert.match(html, /\[data-role="slide"\]:first-child \{ display: flex/);
+});
+
+test('T8: slides.write multi-file mode writes .html + .css as sibling files', async () => {
+  const outPath = join(workDir, 't8-multi-deck.html');
+  const res = await callSlidesTool(
+    'slides.write',
+    {
+      path: outPath,
+      title: 'Multi',
+      slides: [{ title: 'Multi' }, { title: 'Two', layout: 'content' }],
+      css: { text: 'h1[data-role="title"] { color: #0f0 !important; }' },
+    },
+    ctx,
+  );
+  assert.ok(!res.isError, res.content);
+  const art = parseArtifactContent(res.content);
+  const cssPath = art?.body.cssPath;
+  assert.ok(cssPath && cssPath.endsWith('.css'), 'cssPath reported in body');
+  assert.equal(art?.body.multiFile, true);
+  assert.deepEqual(art?.refs, [
+    { kind: 'file', path: outPath },
+    { kind: 'file', path: cssPath },
+  ]);
+  const { existsSync: ex, readFileSync: rf, rmSync: rm } = await import('node:fs');
+  assert.ok(ex(outPath) && ex(cssPath), 'both files on disk');
+  const html = rf(outPath, 'utf-8');
+  // The link is RELATIVE — the offscreen renderer resolves it via file:.
+  assert.match(html, /<link rel="stylesheet" href="t8-multi-deck\.css" \/>/);
+  assert.match(rf(cssPath, 'utf-8'), /h1\[data-role="title"\]/);
+  rm(outPath, { force: true });
+  rm(cssPath, { force: true });
 });
 
 test('T8: slides.write unknown tool name errors', async () => {
