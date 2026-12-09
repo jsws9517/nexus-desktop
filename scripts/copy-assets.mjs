@@ -59,3 +59,37 @@ if (existsSync(katexFonts)) {
 } else {
   console.warn('[nexus-desktop] WARN: missing katex fonts at node_modules/katex/dist/fonts');
 }
+// pdfjs trimmed subset, vendored for the pdf-qa native package's OFFLINE install.
+// The desktop's installer (src/main/pdf-qa.ts) copies this into
+// ~/.nexus/native/extractors/pdf-qa/vendor/pdfjs/ when the user clicks install,
+// so PDF visual QA works without npm. Only the min core + worker + CJK cmaps +
+// standard-font baseline ship; the viewer/web, image_decoders, maps, and the
+// unmin builds are deliberately left out.
+const pdfjsRoot = join(__dirname, '..', 'node_modules', 'pdfjs-dist');
+if (existsSync(join(pdfjsRoot, 'build', 'pdf.min.mjs'))) {
+  const pdfjsOut = join(outStatic, 'pdfjs');
+  const pdfjsBundles = [
+    ['build/pdf.min.mjs', 'build/pdf.min.mjs'],
+    ['build/pdf.worker.min.mjs', 'build/pdf.worker.min.mjs'],
+  ];
+  for (const [rel, outRel] of pdfjsBundles) {
+    mkdirSync(join(pdfjsOut, outRel, '..'), { recursive: true });
+    copyFileSync(join(pdfjsRoot, rel), join(pdfjsOut, outRel));
+    console.log(`[nexus-desktop] copied pdfjs ${rel} -> static/pdfjs/${outRel}`);
+  }
+  for (const sub of ['cmaps', 'standard_fonts']) {
+    const from = join(pdfjsRoot, sub);
+    if (existsSync(from)) {
+      const to = join(pdfjsOut, sub);
+      mkdirSync(to, { recursive: true });
+      for (const file of readdirSync(from)) {
+        copyFileSync(join(from, file), join(to, file));
+      }
+      console.log(`[nexus-desktop] copied pdfjs ${sub} (${readdirSync(from).length} files) -> static/pdfjs/${sub}/`);
+    } else {
+      console.warn(`[nexus-desktop] WARN: missing pdfjs ${sub} at ${from}`);
+    }
+  }
+} else {
+  console.warn('[nexus-desktop] WARN: missing pdfjs-dist subset at node_modules/pdfjs-dist (offline pdf-qa install will fall back to npm)');
+}
