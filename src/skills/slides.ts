@@ -103,7 +103,10 @@ function slideHtml(s: SlideDef, idx: number, theme: ResolvedTheme): string {
   parts.push(
     `<section data-role="slide" data-index="${idx}"` +
       (s.notes ? ` data-notes="${esc(s.notes)}"` : '') +
-      ` style="width:100%;height:100%;display:flex;flex-direction:column;padding:48px 56px;background:${bg};color:#1a1a2e;position:relative;">`,
+      // `display`/`position` are owned by the structural stylesheet: an inline
+      // `display:flex` would override `[data-role="slide"] { display:none }`
+      // and stack every slide down the page instead of showing one at a time.
+      ` style="width:100%;height:100%;flex-direction:column;padding:48px 56px;background:${bg};color:#1a1a2e;">`,
   );
   if (layout !== 'blank' && s.title) {
     parts.push(`<h1 data-role="title" style="font-size:28px;font-weight:700;margin:0 0 16px;color:${theme.primary};">${esc(s.title)}</h1>`);
@@ -185,7 +188,10 @@ export function buildSlidesHtml(input: SlidesWriteInput): string {
       `    background: ${theme.background};`,
     ]),
     `  }`,
-    `  .slides { width: 100%; height: 100%; }`,
+    // The deck box is the containing block for the absolutely positioned
+    // slides, so each slide covers the fixed canvas regardless of its offset
+    // in the DOM (absolute slides still paint above earlier siblings).
+    `  .slides { position: relative; width: 100%; height: 100%; }`,
     `  [data-role="slide"] { position: absolute; inset: 0; display: none; }`,
     // Each slide is positioned absolutely; only the first is shown by default.
     `  [data-role="slide"][data-active="true"], [data-role="slide"]:first-child { display: flex; }`,
@@ -288,8 +294,8 @@ export const SLIDES_TOOL_DEFS: ToolDef[] = [
       'Multi-file mode: pass `css` and the deck becomes `<stem>.html` + `<stem>.css` linked ' +
       'relatively, rendered through file: subresources. ' +
       'Each slide is a <section data-role="slide"> with title/bullets/image. ' +
-      'The output is immediately QA-able with render_inspect (kind="slide", ' +
-      'pageSelector="[data-role=slide]", focus="section[data-index=N]" to drill into one slide) ' +
+      'The output is immediately QA-able with render_inspect (kind="slide" measures ' +
+      'every slide; focus="section[data-index=N]" to drill into one slide) ' +
       'and exportable via pptx.write for PPTX. ' +
       'Use for presenting data, building pitch decks, or producing presentation deliverables. ' +
       'Returns a ppt artifact with the written file paths in refs — preview the deck in the ' +
@@ -421,8 +427,9 @@ export async function callSlidesTool(
         multiFile,
         ...(cssPath ? { cssPath } : {}),
         qaHint:
-          'QA before export: render_inspect({ source:"file", path:<this file>, kind:"slide", ' +
-          'pageSelector:"[data-role=slide]", focus:"section[data-index=N]" }) — drill into ' +
+          'QA before export: render_inspect({ source:"file", path:<this file>, kind:"slide" }) ' +
+          'measures every slide (pageSelector defaults to [data-role=slide]); add ' +
+          'focus:"section[data-index=N]" — drill into ' +
           'one slide, fix blocking findings, then call ' +
           'pptx.write with the same slides (title/bullets/notes) for the native PPTX file.' +
           (multiFile

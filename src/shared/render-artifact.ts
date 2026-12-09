@@ -28,6 +28,8 @@ export interface RenderFindingSlim {
   severity: string;
   message: string;
   selector?: string;
+  /** 0-based page/slide index the finding belongs to, when known. */
+  page?: number;
 }
 
 /** Model-facing shape of one inspection (the `body` of an inspect envelope). */
@@ -44,6 +46,8 @@ export interface RenderInspectView {
   };
   screenshotPath?: string;
   ahash?: string;
+  /** Number of pages/slides the measurement covered. */
+  pages?: number;
   durationMs?: number;
   hint?: string;
   /** Font family names that were injected for this render (deterministic layout). */

@@ -66,7 +66,10 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
       'deterministic text layout regardless of installed system fonts. ' +
       'focus: drill into one element subtree (a single slide of a deck) instead of the whole ' +
       'document — the interactive half of perception: re-lint one slide after fixing it, ' +
-      'without re-capturing every page. ' +
+      'without re-capturing every page. Hidden targets (a deck slide past the first is ' +
+      'display:none) are revealed for the measurement and capture, then restored. ' +
+      'With pageSelector (or kind="slide") every page is measured individually, so a broken ' +
+      'slide anywhere in the deck blocks acceptance — not just the visible first one. ' +
       '.pdf files are not visually QA-able in this build (needs pdfjs geometry): use ' +
       'office.read for their text, or QA the inspectable side (docx.write / slides.write) instead.',
     inputSchema: {
@@ -94,7 +97,13 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
         pack: { type: 'string', enum: PACK_ENUM, description: 'Explicit rule pack override, wins over kind.' },
         width: { type: 'number', description: 'Measurement viewport width in CSS px (defaults per kind).' },
         height: { type: 'number', description: 'Measurement viewport height in CSS px (defaults per kind).' },
-        pageSelector: { type: 'string', description: 'Per-page element selector (docx-preview pages, e.g. .docx__page).' },
+        pageSelector: {
+          type: 'string',
+          description:
+            'Per-page element selector (docx-preview pages, e.g. .docx__page; deck slides, ' +
+            'e.g. [data-role=slide]). Hidden pages are revealed one at a time for measurement. ' +
+            'Defaults to [data-role=slide] when kind="slide".',
+        },
         maxElements: { type: 'number', description: 'Element cap per page (default 300).' },
         capture: { type: 'boolean', description: 'Write the PNG capture to disk and compute its aHash (default true).' },
         settleMs: { type: 'number', description: 'Extra settle time for chart rAFs after load (default 400).' },
@@ -210,6 +219,7 @@ function inspectForModel(r: RenderInspectResult, spec?: RenderInspectSpec): Rend
   }
   out.blocking = r.blocking ?? false;
   out.summary = r.summary as RenderInspectView['summary'];
+  if (r.snapshot) out.pages = r.snapshot.pages.length;
   if (r.screenshotPath) out.screenshotPath = r.screenshotPath;
   if (r.ahash) out.ahash = r.ahash;
   if (spec?.fonts?.length) {

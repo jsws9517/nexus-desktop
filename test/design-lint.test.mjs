@@ -233,6 +233,23 @@ test('slide: vertical document overflow is an error (fixed canvas)', () => {
   assert.equal(byId(r, 'page-overflow-y').length, 1);
 });
 
+test('slide: a paged deck is not blamed for its summed stack height', () => {
+  const r = lintRenderMetrics(
+    snapshot({
+      viewport: { width: 960, height: 540 },
+      scrollH: 2160, // four 540px slides
+      pages: [
+        page({ index: 0, bbox: { x: 0, y: 0, w: 960, h: 540 } }),
+        page({ index: 1, bbox: { x: 0, y: 0, w: 960, h: 540 } }),
+        page({ index: 2, bbox: { x: 0, y: 0, w: 960, h: 540 } }),
+        page({ index: 3, bbox: { x: 0, y: 0, w: 960, h: 540 } }),
+      ],
+    }),
+    { pack: 'slide' },
+  );
+  assert.equal(byId(r, 'page-overflow-y').length, 0, 'each page is already measured on its own');
+});
+
 // ── chart pack ──────────────────────────────────────────────────────────────
 
 test('chart: a zero-area chart container is an empty-render error', () => {
@@ -331,6 +348,30 @@ test('summarizeFindings ranks errors first and honors the limit', () => {
   assert.equal(s.errors, 1);
   assert.equal(s.warnings, 1);
   assert.equal(s.top[0].id, 'low-contrast', 'errors rank before warnings');
+});
+
+test('summarizeFindings carries the page index for deck-wide triage', () => {
+  const el = textEl({ color: '119,119,119,1' }); // 1 error on slide 3
+  const r = lintRenderMetrics(
+    snapshot({ pages: [page({ index: 2, elements: [el] })] }),
+    { pack: 'slide' },
+  );
+  const s = summarizeFindings(r.findings, 5);
+  assert.equal(s.top[0].page, 2, 'the model learns WHICH slide to fix');
+});
+
+test('summarizeFindings collapses duplicates without losing the counts', () => {
+  // 12 identical out-of-bounds rows on the same page + one document-level
+  // failed-media: the model must still see the distinct finding in `top`.
+  const els = Array.from({ length: 12 }, (_, i) => textEl({ selector: `p#${i}`, bbox: { x: 10, y: 900, w: 100, h: 20 } }));
+  const r = lintRenderMetrics(
+    snapshot({ viewport: { width: 960, height: 540 }, pages: [page({ index: 1, elements: els, bbox: { x: 0, y: 0, w: 960, h: 540 } })], failedMedia: 1 }),
+    { pack: 'slide' },
+  );
+  const s = summarizeFindings(r.findings, 5);
+  assert.ok(s.errors > 12, 'every instance still counts');
+  assert.equal(s.top.filter((f) => f.id === 'content-out-of-bounds').length, 1, 'one row per rule+page');
+  assert.ok(s.top.some((f) => f.id === 'failed-media'), 'a distinct finding is not crowded out');
 });
 
 test('hasBlockingFindings: warnings alone never block', () => {

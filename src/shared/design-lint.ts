@@ -343,8 +343,10 @@ export function lintRenderMetrics(snapshot: RenderMetricsSnapshot, opts?: LintRu
   const viewport = snapshot.viewport;
   const doc = snapshot.document;
 
-  // Document-level overflow (single-page packs only; paged docs are per-page).
-  const paged = pack === 'docx' && snapshot.pages.length > 1;
+  // Document-level overflow only makes sense for a single-surface document:
+  // a paged snapshot (deck slides, docx pages) is measured page by page, so
+  // the summed scroll height of the whole stack is not a layout defect.
+  const paged = snapshot.pages.length > 1;
   if (!paged) {
     if (doc.scrollW - doc.clientW > tolerance) {
       findings.push({
@@ -516,7 +518,8 @@ export interface FindingsSummary {
   errors: number;
   warnings: number;
   infos: number;
-  top: Array<Pick<Finding, 'id' | 'severity' | 'selector' | 'message'>>;
+  /** Most important findings first (error > warning > info), with the page. */
+  top: Array<Pick<Finding, 'id' | 'severity' | 'selector' | 'message' | 'page'>>;
 }
 
 /** Compact model-facing summary: counts + the most important findings first. */
@@ -524,10 +527,17 @@ export function summarizeFindings(findings: Finding[], limit = 10): FindingsSumm
   const rank: Record<FindingSeverity, number> = { error: 0, warning: 1, info: 2 };
   const counts = { errors: 0, warnings: 0, infos: 0 };
   for (const f of findings) counts[plural(f.severity)] += 1;
-  const top = [...findings]
-    .sort((a, b) => rank[a.severity] - rank[b.severity])
-    .slice(0, limit)
-    .map((f) => ({ id: f.id, severity: f.severity, selector: f.selector, message: f.message }));
+  // One entry per rule per page: 25 identical out-of-bounds rows must not
+  // crowd a distinct finding (e.g. failed media) out of the model's top list.
+  const top: FindingsSummary['top'] = [];
+  const seen = new Set<string>();
+  for (const f of [...findings].sort((a, b) => rank[a.severity] - rank[b.severity])) {
+    if (top.length >= limit) break;
+    const key = `${f.id}:${f.page ?? '-'}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    top.push({ id: f.id, severity: f.severity, selector: f.selector, message: f.message, page: f.page });
+  }
   return { errors: counts.errors, warnings: counts.warnings, infos: counts.infos, top };
 }
 

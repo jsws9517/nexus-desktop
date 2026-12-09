@@ -62,6 +62,16 @@ test('collector template carries the metrics contract fields', () => {
   }
 });
 
+test('collector counts a zero-area broken image before skipping it', () => {
+  const t = collectorTemplateForTest();
+  // A broken <img> has no intrinsic size, so the area guard must run AFTER
+  // the media check or the QA gate never learns the image failed.
+  const failAt = t.indexOf('failedMedia += 1');
+  const areaAt = t.indexOf('rect.width === 0 && rect.height === 0');
+  assert.ok(failAt >= 0 && areaAt >= 0);
+  assert.ok(failAt < areaAt, 'media failure is counted before the zero-area skip');
+});
+
 // ── aHash ───────────────────────────────────────────────────────────────────
 
 function solidImage(color, size = 8) {

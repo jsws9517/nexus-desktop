@@ -146,7 +146,7 @@ test('renderCompareArtifact: match → status=done, both captures in refs', () =
 
 test('renderInspectContent: produces a valid artifact envelope', () => {
   const content = renderInspectContent(
-    { ok: true, blocking: false, summary: { errors: 0, warnings: 0, infos: 0 }, screenshotPath: SHOT },
+    { ok: true, blocking: false, summary: { errors: 0, warnings: 0, infos: 0 }, screenshotPath: SHOT, pages: 4 },
     'slides.html',
   );
   const env = parseArtifactContent(content);
@@ -154,6 +154,7 @@ test('renderInspectContent: produces a valid artifact envelope', () => {
   assert.equal(env.type, 'render');
   assert.equal(env.status, 'done');
   assert.equal(env.refs?.[0]?.path, SHOT);
+  assert.equal(env.body.pages, 4, 'the deck-wide page count reaches the model');
   assert.ok(isArtifact(env), 'isArtifact passes');
 });
 

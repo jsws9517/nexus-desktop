@@ -38,6 +38,7 @@ import {
   aHashFromRgba,
   buildCollectorScript,
   renderCacheKey,
+  type PageMetric,
   type RenderMetricsSnapshot,
   type ViewportSpec,
 } from '../shared/render-metrics.js';
@@ -139,6 +140,12 @@ const RENDER_PARTITION = 'nexus-render'; // no persist: prefix → in-memory
 const INSPECT_TIMEOUT_MS = 10_000;
 const IDLE_DESTROY_MS = 60_000;
 const MAX_HTML_INLINE_BYTES = 2 * 1024 * 1024;
+/** Per-run page cap for multi-page decks (payload + time bound). */
+const MAX_MEASURED_PAGES = 80;
+/** Temporary attribute naming the page currently revealed for measurement. */
+const PROBE_ATTR = 'data-nexus-render-page';
+/** Window key holding the saved inline styles a reveal must restore. */
+const REVEAL_STATE = '__nexusRenderReveal';
 
 /** Fixed measurement viewports, per content kind (CSS px). */
 const KIND_VIEWPORTS: Record<string, ViewportSpec> = {
@@ -597,38 +604,237 @@ class RenderServiceImpl {
     const settleMs = spec.settleMs ?? 400;
     if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
 
-    const snapshot = (await wc.executeJavaScript(
+    const viewport = viewportFor(spec, resolved.viewport);
+    // Kind "slide" implies the deck contract slides.write emits; default the
+    // page selector so an agent that only says kind:"slide" still gets every
+    // slide measured. A page with no such elements falls back to body.
+    const slidePack = pickRulesPack(spec.kind, spec.pack) === 'slide';
+    const pageSelector =
+      spec.pageSelector ?? resolved.pageSelector ?? (slidePack ? '[data-role="slide"]' : undefined);
+
+    // Interactive focus: reveal a hidden drill-down target (a slide past the
+    // first is `display:none` in a deck), measure it, capture it, then restore
+    // — so the PNG actually shows the slide the findings are about.
+    if (spec.focusSelector) {
+      await this.revealOne(wc, spec.focusSelector).catch(() => false);
+      try {
+        const snapshot = await this.collectOnce(wc, {
+          pageSelector,
+          focusSelector: spec.focusSelector,
+          maxElements: spec.maxElements,
+          viewport,
+        });
+        const captureResult = spec.capture === false ? null : await this.capture(wc);
+        return { snapshot, captureResult };
+      } finally {
+        await this.restoreReveal(wc);
+      }
+    }
+
+    // Paged HTML decks stack slides as `display:none` siblings, so a single
+    // collector pass only sees the visible one. When more than one page exists
+    // and any is hidden, reveal → measure → restore each page and merge: the
+    // acceptance gate then covers EVERY slide, not just the first.
+    const probe =
+      pageSelector && pageSelector !== 'body'
+        ? await this.probePages(wc, pageSelector)
+        : { count: 0, anyHidden: false };
+
+    const snapshot =
+      probe.anyHidden && probe.count > 1
+        ? await this.collectPerPage(wc, pageSelector!, {
+            maxElements: spec.maxElements,
+            viewport,
+          })
+        : await this.collectOnce(wc, {
+            pageSelector,
+            maxElements: spec.maxElements,
+            viewport,
+          });
+
+    const captureResult = spec.capture === false ? null : await this.capture(wc);
+    return { snapshot, captureResult };
+  }
+
+  // ── measurement internals ────────────────────────────────────────────────
+
+  private async collectOnce(
+    wc: WebContents,
+    opts: {
+      pageSelector?: string;
+      focusSelector?: string;
+      maxElements?: number;
+      viewport: ViewportSpec;
+    },
+  ): Promise<RenderMetricsSnapshot> {
+    return (await wc.executeJavaScript(
       buildCollectorScript({
-        // Paged docx previews measure per .docx__page div; callers can still
-        // override with an explicit pageSelector.
-        pageSelector: spec.pageSelector ?? resolved.pageSelector,
-        maxElementsPerPage: spec.maxElements,
-        viewport: viewportFor(spec, resolved.viewport),
-        focusSelector: spec.focusSelector,
+        pageSelector: opts.pageSelector,
+        maxElementsPerPage: opts.maxElements,
+        viewport: opts.viewport,
+        focusSelector: opts.focusSelector,
       }),
       true,
     )) as RenderMetricsSnapshot;
+  }
 
-    let captureResult: { path: string; ahash: string } | null = null;
-    if (spec.capture !== false) {
-      const img = await wc.capturePage();
-      if (!img.isEmpty()) {
-        const png = img.toPNG();
-        // toBitmap(): raw RGBA buffer; dimensions come from getSize().
-        const bitmap = img.toBitmap();
-        const size = img.getSize();
-        const fs = await import('node:fs/promises');
-        const dir = CAPTURE_DIR();
-        await fs.mkdir(dir, { recursive: true });
-        const path = join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}.png`);
-        await fs.writeFile(path, png);
-        captureResult = {
-          path,
-          ahash: aHashFromRgba(new Uint8Array(bitmap), size.width, size.height),
-        };
+  private async capture(wc: WebContents): Promise<{ path: string; ahash: string } | null> {
+    const img = await wc.capturePage();
+    if (img.isEmpty()) return null;
+    const png = img.toPNG();
+    // toBitmap(): raw RGBA buffer; dimensions come from getSize().
+    const bitmap = img.toBitmap();
+    const size = img.getSize();
+    const fs = await import('node:fs/promises');
+    const dir = CAPTURE_DIR();
+    await fs.mkdir(dir, { recursive: true });
+    const path = join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}.png`);
+    await fs.writeFile(path, png);
+    return { path, ahash: aHashFromRgba(new Uint8Array(bitmap), size.width, size.height) };
+  }
+
+  /** Count page elements and whether any is hidden (stacked deck layout). */
+  private async probePages(
+    wc: WebContents,
+    selector: string,
+  ): Promise<{ count: number; anyHidden: boolean }> {
+    return (await wc.executeJavaScript(
+      `(function (sel) {
+        var els = Array.prototype.slice.call(document.querySelectorAll(sel));
+        for (var i = 0; i < els.length; i += 1) {
+          var cs = getComputedStyle(els[i]);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return { count: els.length, anyHidden: true };
+          var r = els[i].getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) return { count: els.length, anyHidden: true };
+        }
+        return { count: els.length, anyHidden: false };
+      })(${JSON.stringify(selector)})`,
+      true,
+    )) as { count: number; anyHidden: boolean };
+  }
+
+  /** Force a hidden element (and hidden ancestors) visible long enough to
+   *  measure/capture it, saving the inline styles that must be restored. */
+  private async revealOne(wc: WebContents, selector: string): Promise<boolean> {
+    return (await wc.executeJavaScript(
+      `(function (sel) {
+        var state = window[${JSON.stringify(REVEAL_STATE)}] || (window[${JSON.stringify(REVEAL_STATE)}] = []);
+        var touched = false;
+        function save(node) {
+          for (var i = 0; i < state.length; i += 1) if (state[i].el === node) return;
+          state.push({ el: node, props: [
+            ['display', node.style.getPropertyValue('display'), node.style.getPropertyPriority('display')],
+            ['visibility', node.style.getPropertyValue('visibility'), node.style.getPropertyPriority('visibility')]
+          ]});
+        }
+        function reveal(node, isTarget) {
+          var cs = getComputedStyle(node);
+          if (cs.display === 'none') {
+            save(node);
+            var d = node.style.display;
+            if (!d || d === 'none') d = isTarget ? 'flex' : 'block';
+            node.style.setProperty('display', d, 'important');
+            touched = true;
+          }
+          if (cs.visibility === 'hidden') {
+            save(node);
+            node.style.setProperty('visibility', 'visible', 'important');
+            touched = true;
+          }
+        }
+        var targets = document.querySelectorAll(sel);
+        for (var t = 0; t < targets.length; t += 1) {
+          var el = targets[t];
+          reveal(el, true);
+          var node = el.parentElement;
+          while (node && node !== document.body) { reveal(node, false); node = node.parentElement; }
+          if (typeof el.scrollIntoView === 'function') {
+            try { el.scrollIntoView({ block: 'start', inline: 'start' }); } catch (e) { el.scrollIntoView(); }
+          }
+        }
+        return touched;
+      })(${JSON.stringify(selector)})`,
+      true,
+    )) as boolean;
+  }
+
+  private async restoreReveal(wc: WebContents): Promise<void> {
+    await wc
+      .executeJavaScript(
+        `(function () {
+          var state = window[${JSON.stringify(REVEAL_STATE)}] || [];
+          for (var i = 0; i < state.length; i += 1) {
+            var entry = state[i];
+            for (var p = 0; p < entry.props.length; p += 1) {
+              var pr = entry.props[p];
+              if (pr[1]) entry.el.style.setProperty(pr[0], pr[1], pr[2]);
+              else entry.el.style.removeProperty(pr[0]);
+            }
+          }
+          window[${JSON.stringify(REVEAL_STATE)}] = [];
+          var marked = document.querySelectorAll('[${PROBE_ATTR}]');
+          for (var m = 0; m < marked.length; m += 1) marked[m].removeAttribute('${PROBE_ATTR}');
+          // A drill-down may have scrolled the document to the target; put the
+          // page back at the top so the next capture is the real cover.
+          window.scrollTo(0, 0);
+          return true;
+        })()`,
+        true,
+      )
+      .catch(() => {});
+  }
+
+  /** Measure a stacked deck page by page: mark + reveal one, collect just it,
+   *  restore, repeat. Returns one snapshot with every page renumbered. */
+  private async collectPerPage(
+    wc: WebContents,
+    pageSelector: string,
+    opts: { maxElements?: number; viewport: ViewportSpec },
+  ): Promise<RenderMetricsSnapshot> {
+    let base: RenderMetricsSnapshot | null = null;
+    const pages: PageMetric[] = [];
+    let failedMedia = 0;
+    const probed = await this.probePages(wc, pageSelector);
+    const count = Math.min(probed.count, MAX_MEASURED_PAGES);
+    for (let i = 0; i < count; i += 1) {
+      const marked = await this.markPage(wc, pageSelector, i);
+      if (!marked) continue;
+      await this.revealOne(wc, `[${PROBE_ATTR}="${i}"]`);
+      try {
+        const snap = await this.collectOnce(wc, {
+          maxElements: opts.maxElements,
+          viewport: opts.viewport,
+          focusSelector: `[${PROBE_ATTR}="${i}"]`,
+        });
+        base = base ?? snap;
+        failedMedia += snap.failedMedia;
+        const page = snap.pages[0];
+        if (page) {
+          page.index = i;
+          for (const el of page.elements) el.page = i;
+          pages.push(page);
+        }
+      } finally {
+        await this.restoreReveal(wc);
       }
     }
-    return { snapshot, captureResult };
+    const seed: RenderMetricsSnapshot =
+      base ?? (await this.collectOnce(wc, { viewport: opts.viewport, maxElements: opts.maxElements }));
+    return { ...seed, pages: pages.length ? pages : seed.pages, failedMedia };
+  }
+
+  /** Mark the i-th page element with the probe attribute so the collector can
+   *  target exactly that page. */
+  private async markPage(wc: WebContents, selector: string, index: number): Promise<boolean> {
+    return (await wc.executeJavaScript(
+      `(function (sel, idx, attr) {
+        var el = document.querySelectorAll(sel)[idx];
+        if (!el) return false;
+        el.setAttribute(attr, String(idx));
+        return true;
+      })(${JSON.stringify(selector)}, ${index}, ${JSON.stringify(PROBE_ATTR)})`,
+      true,
+    )) as boolean;
   }
 
   // ── lifecycle ────────────────────────────────────────────────────────────

@@ -264,15 +264,17 @@ const COLLECTOR_BODY = `
       const opacity = parseFloat(style.opacity || '1');
       if (opacity === 0) continue;
       const rect = el.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) continue;
 
       const tag = el.tagName.toLowerCase();
       const cls = typeof el.className === 'string' ? el.className : (el.className && el.className.baseVal) || '';
       let kind = 'other';
+      let directText = '';
       let media;
       if (tag === 'img') {
         kind = 'image';
         media = { complete: !!el.complete, naturalW: el.naturalWidth || 0, naturalH: el.naturalHeight || 0 };
+        // Count failures BEFORE the zero-area skip: a broken img usually has no
+        // intrinsic size, so it would otherwise be invisible to the QA gate.
         if (el.complete && el.naturalWidth === 0) failedMedia += 1;
       } else if (tag === 'video' || tag === 'audio') {
         kind = 'media';
@@ -284,16 +286,23 @@ const COLLECTOR_BODY = `
       } else if (TEXT_TAGS[tag]) {
         kind = 'text';
       } else {
-        let directText = '';
         for (const n of el.childNodes) {
           if (n.nodeType === 3) directText += n.nodeValue || '';
         }
         kind = directText.trim() ? 'text' : 'other';
       }
 
+      // Zero-area elements carry no layout signal — except the media failure
+      // counted above, which is why this check lives after the kind branch.
+      if (rect.width === 0 && rect.height === 0) continue;
+
       let textLength = 0;
       if (kind === 'text') {
-        textLength = TEXT_TAGS[tag] ? (el.textContent || '').trim().length : 0;
+        // A div/cell carrying its own text node is text too — measuring 0
+        // there used to hide out-of-bounds/contrast rules on wrapper blocks.
+        textLength = directText.trim()
+          ? directText.trim().length
+          : (el.textContent || '').trim().length;
       }
 
       const scrollX = el.scrollWidth - el.clientWidth > 1;

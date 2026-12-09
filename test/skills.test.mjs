@@ -264,6 +264,14 @@ test('T8: buildSlidesHtml emits a self-contained, render-inspectable deck', () =
   // Deterministic structure render_inspect(kind='slide') expects.
   assert.equal((html.match(/<section data-role="slide"/g) ?? []).length, 3);
   assert.match(html, /data-role="slides"/);
+  // Visibility/positioning belong to the structural rules: an inline
+  // `display:flex` on each slide would defeat `[data-role="slide"] { display:none }`
+  // and stack every slide down the page (only slide 1 would ever be a "page").
+  const sectionTags = html.match(/<section data-role="slide"[^>]*>/g) ?? [];
+  assert.equal(sectionTags.length, 3);
+  for (const tag of sectionTags) assert.doesNotMatch(tag, /display\s*:/);
+  for (const tag of sectionTags) assert.doesNotMatch(tag, /position\s*:/);
+  assert.match(html, /\.slides \{ position: relative;/);
   // Default viewport: 960x540 fixed canvas.
   assert.match(html, /width:\s*960px;\s*height:\s*540px/);
   // First slide is the title layout (h1[data-role=title]).
