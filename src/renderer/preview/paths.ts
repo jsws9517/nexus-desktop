@@ -24,7 +24,7 @@ export function isLocalFilePath(v: unknown): v is string {
 /** Keys whose array values hold bare path strings (or {path} objects). */
 const LIST_KEYS = new Set(['files', 'outputs', 'artifacts']);
 /** Prefix match on the known path-bearing word stems. */
-const FIELD_RE = /^(image|video|audio|path|file|output|dest|destination|result|artifact)/;
+const FIELD_RE = /^(image|video|audio|screenshot|path|file|output|dest|destination|result|artifact)/;
 
 /**
  * Absolute paths embedded in a JSON tool result. Walks the whole object:

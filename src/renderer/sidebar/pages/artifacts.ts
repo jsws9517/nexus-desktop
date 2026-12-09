@@ -21,6 +21,7 @@
  */
 
 import {
+  ARTIFACT_TYPES,
   parseArtifactContent,
   type Artifact,
   type ArtifactListItem,
@@ -81,7 +82,7 @@ export interface ExportPayload {
 const TYPE_ICON: Record<string, string> = {
   sheet: '📊', chart: '📈', ppt: '🎞️', docx: '📄', pdf: '📄',
   markdown: '📝', html: '🌐', image: '🖼️', csv: '📋', dataframe: '🗃️',
-  file: '📎',
+  file: '📎', render: '🧪',
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -271,7 +272,7 @@ export function mountArtifactsPage(
   allTypes.value = '';
   allTypes.textContent = label('artifactFilterAllTypes', langOf(ctx, opts));
   typeSel.select.appendChild(allTypes);
-  for (const type of ['sheet', 'chart', 'ppt', 'docx', 'pdf', 'markdown', 'html', 'image', 'csv', 'dataframe', 'file']) {
+  for (const type of ARTIFACT_TYPES) {
     const option = document.createElement('option');
     option.value = type;
     option.textContent = `${TYPE_ICON[type] ?? '🧩'} ${type}`;

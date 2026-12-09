@@ -546,8 +546,10 @@ export function findVisualObservation(obs: ObservedRun[] | undefined): ObservedR
 }
 
 /** The gate-relevant slice of a model-facing render-inspection result.
- *  Understands both the flat `render_inspect` shape and the `render_compare`
- *  shape, where side `b` (the "after") is the verdict that matters. */
+ *  Understands both the `render_inspect` view and the `render_compare` view,
+ *  where side `b` (the "after") is the verdict that matters. Unwraps the
+ *  `render` Artifact envelope first, since the tool results now ride the
+ *  shared envelope protocol (the compact view is `artifact.body`). */
 export interface VisualSummary {
   ok: boolean;
   error?: string;
@@ -559,6 +561,15 @@ export interface VisualSummary {
   ahash?: string;
 }
 
+/** Strip a `render` Artifact envelope down to its model-facing body view. */
+function unwrapRenderBody(o: Record<string, unknown>): Record<string, unknown> {
+  if (o.__artifactVersion === 1 && o.artifact && typeof o.artifact === 'object') {
+    const body = (o.artifact as Record<string, unknown>).body;
+    if (body && typeof body === 'object') return body as Record<string, unknown>;
+  }
+  return o;
+}
+
 export function parseVisualSummary(output: string): VisualSummary | null {
   if (!output) return null;
   let o: unknown;
@@ -568,8 +579,10 @@ export function parseVisualSummary(output: string): VisualSummary | null {
     return null;
   }
   if (!o || typeof o !== 'object') return null;
-  const top = o as Record<string, unknown>;
-  const side = top.b && typeof top.b === 'object' ? (top.b as Record<string, unknown>) : top;
+  const view = unwrapRenderBody(o as Record<string, unknown>);
+  // A compare view carries side `b` (the "after"); everything else is flat.
+  const side =
+    view.b && typeof view.b === 'object' ? (view.b as Record<string, unknown>) : view;
   if (typeof side.ok !== 'boolean') return null;
   const summaryObj = side.summary as Record<string, unknown> | undefined;
   return {

@@ -7,6 +7,11 @@
  */
 
 import { parseArtifactContent, type Artifact } from '../../shared/artifact.js';
+import {
+  type RenderCompareView,
+  type RenderFindingSlim,
+  type RenderInspectView,
+} from '../../shared/render-artifact.js';
 import { t } from '../i18n.js';
 import { renderBlocks, attachMath } from '../markdown.js';
 import { buildSheetTable, csvFromSheet } from './table-view.js';
@@ -26,6 +31,8 @@ const TYPE_ICON: Record<string, string> = {
   image: '🖼️',
   csv: '📋',
   dataframe: '🗃️',
+  file: '📎',
+  render: '🧪',
 };
 
 function makeButton(text: string): HTMLButtonElement {
@@ -130,6 +137,170 @@ export function mountImageView(container: HTMLElement, artifact: Artifact): void
   container.appendChild(img);
 }
 
+/**
+ * Render-type artifact view (perception QA): verdict badge + capture
+ * thumbnail(s) + a collapsible findings list. Compare bodies show both
+ * sides' captures plus the new/resolved findings.
+ *
+ * Thumbnails hydrate through `readImagePreview` (image-MIME-bound, capped
+ * at 2 MB) and keep `data-preview-path`, so the chat's delegated
+ * img-click handler expands one into the full inline preview card (zoom /
+ * reveal / download) — no preview token is requested until that click.
+ */
+export function mountRenderView(container: HTMLElement, body: Record<string, unknown>): void {
+  const isCompare = body.similar !== undefined || body.a !== undefined || body.b !== undefined;
+  const root = document.createElement('div');
+  root.className = 'artifact-render';
+  container.appendChild(root);
+
+  const compare = isCompare ? (body as unknown as RenderCompareView) : null;
+  const views: Array<{ label: string | null; view: RenderInspectView | undefined }> = compare
+    ? [
+        { label: 'a', view: compare.a },
+        { label: 'b', view: compare.b },
+      ]
+    : [{ label: null, view: body as unknown as RenderInspectView }];
+
+  // Compare bodies lay the two captures out side by side in one row; a plain
+  // inspect keeps its single thumbnail in the column flow.
+  let capturesRow: HTMLElement | null = null;
+
+  // ── verdict line ────────────────────────────────────────────────────────
+  const verdict = document.createElement('div');
+  verdict.className = 'artifact-render-verdict';
+  if (compare) {
+    const failed = compare.ok === false;
+    verdict.classList.add(failed ? 'failed' : compare.similar ? 'clean' : 'differs');
+    if (failed) verdict.textContent = `❌ ${compare.error ?? t('artifactError')}`;
+    else if (compare.similar === null)
+      verdict.textContent = `ℹ️ ${t('artifactRenderCompareNoCapture')}`;
+    else if (compare.similar)
+      verdict.textContent = `✅ Δ${compare.hashDistance ?? '?'} · ${t('artifactRenderCompareMatch')}`;
+    else
+      verdict.textContent = `⚠️ Δ${compare.hashDistance ?? '?'} · ${t('artifactRenderCompareDiff')}`;
+    root.appendChild(verdict);
+    capturesRow = document.createElement('div');
+    capturesRow.className = 'artifact-render-captures';
+  }
+  for (const { label, view } of views) {
+    const v = view ?? { ok: false };
+    const line = document.createElement('div');
+    line.className = `artifact-render-verdict${label ? ` side-${label}` : ''}`;
+    if (!v.ok) {
+      line.classList.add('failed');
+      line.textContent = `❌ ${v.error ?? t('artifactError')}`;
+    } else if (v.blocking) {
+      line.classList.add('blocking');
+      const n = v.summary?.errors ?? '?';
+      const w = v.summary?.warnings ?? 0;
+      line.textContent = `❌ ${n} error(s) · ${w} warning(s) — ${t('artifactRenderBlocking')}`;
+    } else {
+      line.classList.add('clean');
+      const w = v.summary?.warnings ?? 0;
+      line.textContent = w > 0 ? `✅ ${t('artifactRenderClean')} · ${w} warning(s)` : `✅ ${t('artifactRenderClean')}`;
+    }
+    root.appendChild(line);
+
+    if (v.screenshotPath) mountCaptureThumb((capturesRow ?? root) as HTMLElement, v.screenshotPath, label);
+    if (capturesRow) root.appendChild(capturesRow);
+    mountFindingList(root, v.summary?.top ?? []);
+  }
+
+  if (compare) {
+    mountFindingList(root, compare.newFindingsInB ?? [], t('artifactRenderNewFindings'), 'new');
+    mountFindingList(root, compare.resolvedInB ?? [], t('artifactRenderResolved'), 'resolved');
+  }
+}
+
+/** One capture thumbnail: data-URL image + `data-preview-path` for click-to-expand. */
+function mountCaptureThumb(host: HTMLElement, path: string, sideLabel?: string | null): void {
+  const wrap = document.createElement('div');
+  wrap.className = 'artifact-render-capture';
+  if (sideLabel) {
+    const l = document.createElement('span');
+    l.className = 'artifact-render-capture-label';
+    l.textContent = sideLabel;
+    wrap.appendChild(l);
+  }
+  const img = document.createElement('img');
+  img.className = 'artifact-render-thumb';
+  img.dataset.previewPath = path; // chat's delegated img-click opens the full preview card
+  img.title = t('artifactRenderScreenshot');
+  img.alt = sideLabel ? `render capture ${sideLabel}` : t('artifactRenderScreenshot');
+  img.loading = 'lazy';
+  wrap.appendChild(img);
+  host.appendChild(wrap);
+
+  const note = (text: string): void => {
+    const n = document.createElement('span');
+    n.className = 'artifact-render-capture-note';
+    n.textContent = text;
+    wrap.appendChild(n);
+  };
+  const api = (window as unknown as {
+    nexusDesktop?: { readImagePreview?: (p: string) => Promise<string | undefined> };
+  }).nexusDesktop;
+  if (!api?.readImagePreview) {
+    img.remove();
+    note(t('artifactRenderScreenshotUnavailable'));
+    return;
+  }
+  void api.readImagePreview(path).then((url) => {
+    if (!url || !img.isConnected) {
+      img.remove();
+      note(t('artifactRenderScreenshotUnavailable'));
+      return;
+    }
+    img.src = url;
+  });
+}
+
+/**
+ * Collapsible findings list (one `<details>` per view). Error findings show
+ * red, warnings amber, info muted. Labeled diff sections render a quiet
+ * "— " when empty (a confirmed no-regression signal); unlabeled empty lists
+ * render nothing.
+ */
+function mountFindingList(
+  host: HTMLElement,
+  findings: RenderFindingSlim[],
+  label?: string,
+  tone?: 'new' | 'resolved',
+): void {
+  if (findings.length === 0) {
+    if (label) {
+      const empty = document.createElement('div');
+      empty.className = 'artifact-render-findings-empty';
+      empty.textContent = `${label}: —`;
+      host.appendChild(empty);
+    }
+    return;
+  }
+  const details = document.createElement('details');
+  details.className = `artifact-render-findings${tone ? ` tone-${tone}` : ''}`;
+  const summary = document.createElement('summary');
+  summary.textContent = label
+    ? `${label} · ${findings.length}`
+    : `${findings.length} ${t('artifactRenderFindings')}`;
+  details.appendChild(summary);
+  const ul = document.createElement('ul');
+  ul.className = 'artifact-render-findings-list';
+  for (const f of findings) {
+    const li = document.createElement('li');
+    li.className = `finding-${f.severity === 'error' ? 'error' : f.severity === 'warning' ? 'warning' : 'info'}`;
+    const badge = document.createElement('span');
+    badge.className = 'finding-severity';
+    badge.textContent = f.severity === 'error' ? '⛔' : f.severity === 'warning' ? '⚠️' : 'ℹ️';
+    const msg = document.createElement('span');
+    msg.className = 'finding-message';
+    msg.textContent = `${f.id} · ${f.message}`;
+    li.append(badge, msg);
+    ul.appendChild(li);
+  }
+  details.appendChild(ul);
+  host.appendChild(details);
+}
+
 /** Mount a preview card for artifact-bearing tool content. Null = not an artifact. */
 export function tryMountArtifact(content: string): HTMLElement | null {
   const artifact = parseArtifactContent(content);
@@ -200,6 +371,8 @@ function mountBody(container: HTMLElement, artifact: Artifact): ChartMenu | null
     mountPptxView(container, artifact.body as Record<string, unknown>);
   } else if (artifact.type === 'pdf') {
     mountPdfView(container, artifact.body as Record<string, unknown>);
+  } else if (artifact.type === 'render') {
+    mountRenderView(container, artifact.body as Record<string, unknown>);
   } else {
     const pre = document.createElement('pre');
     pre.className = 'artifact-json';

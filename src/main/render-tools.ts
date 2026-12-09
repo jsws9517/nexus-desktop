@@ -26,6 +26,13 @@ import {
   type RenderInspectResult,
   type RenderInspectSpec,
 } from './render-service.js';
+import {
+  type RenderCompareView,
+  type RenderInspectView,
+  renderCompareContent,
+  renderInspectContent,
+  targetLabelOf,
+} from '../shared/render-artifact.js';
 
 export type RenderToolResult = { content: string; isError: boolean };
 
@@ -47,7 +54,9 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
       'Visually QA a rendered HTML surface (page, slide deck, chart, docx preview): ' +
       'renders it in an isolated offscreen window, runs the deterministic design-lint ' +
       'rule pack (overflow / contrast / tiny font / failed media / out-of-bounds / empty pages), ' +
-      'captures a PNG screenshot, and returns error/warning counts with the top findings. ' +
+      'captures a PNG screenshot, and returns a structured render artifact whose body holds ' +
+      'ok/blocking/summary (error + warning counts with the top findings) / screenshotPath / ' +
+      'ahash / a repair hint. ' +
       'Use it to check layout (溢出/截断), readability (对比度/字号), and visual acceptance ' +
       '(视觉验收) of generated HTML/decks. source=file needs an .html path inside an allowed root; ' +
       'source=html takes the markup inline. capture defaults to true (screenshotPath in the result).',
@@ -155,9 +164,13 @@ function compareSide(v: unknown, side: 'a' | 'b'): Record<string, unknown> {
 }
 
 // ── model-facing result shaping ────────────────────────────────────────────
+// These build the compact view (counts + top findings + hash + hint) that
+// rides inside the `render` Artifact envelope's `body`. The full element
+// snapshot never crosses to the model — it stays on the main-process side
+// where the visual acceptance gate consumes it.
 
-function inspectForModel(r: RenderInspectResult): Record<string, unknown> {
-  const out: Record<string, unknown> = {
+function inspectForModel(r: RenderInspectResult): RenderInspectView {
+  const out: RenderInspectView = {
     ok: r.ok,
     durationMs: r.durationMs,
   };
@@ -166,59 +179,60 @@ function inspectForModel(r: RenderInspectResult): Record<string, unknown> {
     return out;
   }
   out.blocking = r.blocking ?? false;
-  out.summary = r.summary;
+  out.summary = r.summary as RenderInspectView['summary'];
   if (r.screenshotPath) out.screenshotPath = r.screenshotPath;
   if (r.ahash) out.ahash = r.ahash;
-  out.hint = r.blocking
-    ? 'Fix the error findings, then re-run render_inspect on the same target to verify (blocking must become false).'
-    : 'No error-severity findings. Warnings are advisory; re-run after layout edits if anything moved.';
   return out;
 }
 
-function compareForModel(r: RenderCompareResult): Record<string, unknown> {
-  const out: Record<string, unknown> = { ok: r.ok, durationMs: r.durationMs };
+function compareForModel(r: RenderCompareResult): RenderCompareView {
+  const out: RenderCompareView = { ok: r.ok, durationMs: r.durationMs };
   if (!r.ok) {
     out.error = r.error;
     out.a = r.a ? inspectForModel(r.a) : undefined;
     out.b = r.b ? inspectForModel(r.b) : undefined;
     return out;
   }
-  out.a = inspectForModel(r.a!);
-  out.b = inspectForModel(r.b!);
+  out.a = r.a ? inspectForModel(r.a) : undefined;
+  out.b = r.b ? inspectForModel(r.b) : undefined;
   out.similar = r.similar;
   out.hashDistance = r.hashDistance;
   const diff = r.diff as CompareDiff | undefined;
   if (diff) {
-    out.newFindingsInB = diff.onlyB;
-    out.resolvedInB = diff.onlyA;
+    out.newFindingsInB = diff.onlyB as RenderCompareView['newFindingsInB'];
+    out.resolvedInB = diff.onlyA as RenderCompareView['resolvedInB'];
   }
-  out.verdict =
-    r.similar === null
-      ? 'no capture similarity available (capture disabled?)'
-      : r.similar
-        ? 'renders look the same (aHash distance within threshold)'
-        : 'renders differ (aHash distance exceeds threshold) — review newFindingsInB / resolvedInB';
   return out;
 }
 
 // ── dispatch ───────────────────────────────────────────────────────────────
 
 export async function callRenderTool(name: string, args: unknown): Promise<RenderToolResult> {
-  const json = (v: unknown): string => JSON.stringify(v, null, 2);
   try {
     const a = (args ?? {}) as Record<string, unknown>;
     if (name === 'render_inspect') {
-      const r = await renderService.inspect(specFromArgs(a));
-      return { content: json(inspectForModel(r)), isError: !r.ok };
+      const spec = specFromArgs(a);
+      const r = await renderService.inspect(spec);
+      // Envelope, not bare JSON: chat mounts a render card and the My
+      // Artifacts index picks the row up through the shared protocol.
+      return {
+        content: renderInspectContent(inspectForModel(r), targetLabelOf(spec)),
+        isError: !r.ok,
+      };
     }
     if (name === 'render_compare') {
+      const specA = specFromArgs(compareSide(a.a, 'a'));
+      const specB = specFromArgs(compareSide(a.b, 'b'));
       const maxDist = typeof a.similarMaxDistance === 'number' ? a.similarMaxDistance : 8;
-      const r = await renderService.compare(
-        specFromArgs(compareSide(a.a, 'a')),
-        specFromArgs(compareSide(a.b, 'b')),
-        maxDist,
-      );
-      return { content: json(compareForModel(r)), isError: !r.ok };
+      const r = await renderService.compare(specA, specB, maxDist);
+      return {
+        content: renderCompareContent(
+          compareForModel(r),
+          targetLabelOf(specA),
+          targetLabelOf(specB),
+        ),
+        isError: !r.ok,
+      };
     }
     return { content: `Unknown tool: ${name}`, isError: true };
   } catch (e) {

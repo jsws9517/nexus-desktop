@@ -3659,6 +3659,55 @@ html[data-theme='matcha'] #input-area .btn.danger:hover {
   border: 1px solid var(--border); border-radius: 8px; object-fit: contain;
 }
 
+/* ---------- render (perception QA) artifact view ---------- */
+.artifact-render { display: flex; flex-direction: column; gap: 8px; }
+.artifact-render-verdict {
+  font-size: 13px; font-weight: 600; color: var(--text);
+  padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border);
+}
+.artifact-render-verdict.clean { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--border)); }
+.artifact-render-verdict.blocking, .artifact-render-verdict.failed, .artifact-render-verdict.differs {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+}
+.artifact-render-verdict.side-a, .artifact-render-verdict.side-b { font-weight: 500; }
+.artifact-render-captures { display: flex; gap: 10px; flex-wrap: wrap; }
+.artifact-render-capture {
+  position: relative; display: flex; flex-direction: column; gap: 4px;
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px;
+  background: var(--bg-input);
+}
+.artifact-render-capture-label {
+  position: absolute; top: 6px; left: 8px; z-index: 1;
+  font-size: 10px; font-weight: 700; letter-spacing: 0.04em;
+  background: var(--bg-panel); border: 1px solid var(--border);
+  border-radius: 4px; padding: 1px 5px; color: var(--text-dim);
+}
+.artifact-render-thumb {
+  display: block; max-width: 100%; max-height: 280px; object-fit: contain;
+  border-radius: 4px; cursor: zoom-in; background: #fff;
+}
+.artifact-render-capture-note { font-size: 11px; color: var(--text-dim); }
+.artifact-render-findings summary {
+  font-size: 12px; color: var(--text-dim); cursor: pointer; user-select: none;
+}
+.artifact-render-findings[open] summary { margin-bottom: 6px; }
+.artifact-render-findings.tone-new summary { color: var(--danger); }
+.artifact-render-findings.tone-resolved summary { color: var(--ok); }
+.artifact-render-findings-list {
+  list-style: none; margin: 0; padding: 0 0 0 4px;
+  display: flex; flex-direction: column; gap: 3px;
+}
+.artifact-render-findings-list li {
+  display: flex; align-items: baseline; gap: 6px;
+  font-size: 12px; color: var(--text);
+}
+.artifact-render-findings-list .finding-severity { flex: none; font-size: 11px; }
+.artifact-render-findings-list li.finding-error .finding-message { color: var(--danger); }
+.artifact-render-findings-list li.finding-warning .finding-message { color: var(--warn, #d4a017); }
+.artifact-render-findings-list li.finding-info .finding-message { color: var(--text-dim); }
+.artifact-render-findings-empty { font-size: 12px; color: var(--text-dim); }
+
 /* ---------- T2-4: My Artifacts sidebar page ---------- */
 .artifacts-page { padding: 10px; }
 .artifacts-root { display: flex; flex-direction: column; gap: 10px; }

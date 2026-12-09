@@ -865,6 +865,17 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   artifactEmptyData: { 'zh-CN': '（空数据）', en: '(empty data)' },
   artifactTruncated: { 'zh-CN': '已截断', en: 'truncated' },
   artifactImageUnavailable: { 'zh-CN': '图片内容不可用', en: 'Image data unavailable' },
+  // render-type artifact card (perception QA).
+  artifactRenderScreenshot: { 'zh-CN': '渲染截图（点击放大）', en: 'Render capture (click to expand)' },
+  artifactRenderScreenshotUnavailable: { 'zh-CN': '截图不可用', en: 'Capture unavailable' },
+  artifactRenderClean: { 'zh-CN': '视觉检查通过', en: 'Visual QA clean' },
+  artifactRenderBlocking: { 'zh-CN': '存在渲染错误', en: 'Render errors found' },
+  artifactRenderFindings: { 'zh-CN': '问题明细', en: 'Findings' },
+  artifactRenderCompareMatch: { 'zh-CN': '前后渲染一致', en: 'Renders match' },
+  artifactRenderCompareDiff: { 'zh-CN': '前后渲染存在差异', en: 'Renders differ' },
+  artifactRenderCompareNoCapture: { 'zh-CN': '无截图相似度（capture 未开启？）', en: 'No capture similarity (capture disabled?)' },
+  artifactRenderNewFindings: { 'zh-CN': '新增问题（after）', en: 'New findings (after)' },
+  artifactRenderResolved: { 'zh-CN': '已消除问题（before）', en: 'Resolved (was: before)' },
 
   // T2-4: My Artifacts center (cross-session structured index).
   sidebarArtifacts: { 'zh-CN': '产物', en: 'Artifacts' },

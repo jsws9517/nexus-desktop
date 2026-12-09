@@ -60,6 +60,14 @@ test('jsonPathFields: path-stem fields (image_path, video_path, output …)', ()
   assert.deepEqual(jsonPathFields(content), ['D:/v.mp4', 'D:/o.wav']);
 });
 
+test('jsonPathFields: screenshot stem (screenshotPath at the top level)', () => {
+  // Bare-JSON tools that report a capture path without wrapping it in the
+  // envelope (the envelope case is handled by the artifact mount path, not
+  // this extractor).
+  const content = JSON.stringify({ screenshotPath: 'C:/render/capture-abc123.png' });
+  assert.deepEqual(jsonPathFields(content), ['C:/render/capture-abc123.png']);
+});
+
 test('jsonPathFields: non-list strings that merely look like paths are ignored', () => {
   const content = JSON.stringify({ name: 'C:/x.png', provider: 'agnes-image' });
   assert.deepEqual(jsonPathFields(content), []);
