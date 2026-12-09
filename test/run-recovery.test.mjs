@@ -12,7 +12,7 @@
 import './sandbox-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -25,7 +25,7 @@ const { invalidateSpendModeCache } = await import(
 const { invalidateDesktopConfigCache } = await import(
   pathToFileURL(join(dist, 'agent', 'desktop-config.js')).href
 );
-const { writeRunState, readRunState, clearRunState } = await import(
+const { writeRunState, readRunState, clearRunState, runStateDir } = await import(
   pathToFileURL(join(dist, 'agent', 'run-state.js')).href
 );
 
@@ -87,7 +87,7 @@ function makeService(agent) {
   return { svc, events };
 }
 
-function writeRecord(overrides = {}) {
+function writeRecord(overrides = {}, { ageMs = 0 } = {}) {
   writeRunState({
     version: 1,
     sessionId: SID,
@@ -98,19 +98,28 @@ function writeRecord(overrides = {}) {
     updatedAt: Date.now(),
     ...overrides,
   });
+  if (ageMs > 0) {
+    // TTL is judged by the file's mtime, not the record timestamps: backdate
+    // it so a staleness assertion never races the write→read round-trip (a
+    // maxAgeMs of 1 failed whenever both landed in the same millisecond —
+    // which is exactly what the faster CI runners keep doing).
+    const p = join(runStateDir(), `${SID}.json`);
+    const t = new Date(Date.now() - ageMs);
+    utimesSync(p, t, t);
+  }
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test('run state: write → read → clear, and a stale record is dropped', () => {
   clearRunState(SID);
-  writeRecord();
+  writeRecord({}, { ageMs: 60_000 });
   const rec = readRunState(SID);
   assert.equal(rec?.origin, 'user');
   assert.equal(rec?.input, CODING_INPUT);
   assert.equal(typeof rec?.startedAt, 'number');
 
-  assert.equal(readRunState(SID, 1), null, 'past maxAge is stale');
+  assert.equal(readRunState(SID, 1_000), null, 'past maxAge is stale');
   assert.equal(readRunState(SID), null, 'the stale record was removed');
   clearRunState(SID);
 });
