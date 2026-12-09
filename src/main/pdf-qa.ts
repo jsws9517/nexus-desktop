@@ -180,15 +180,20 @@ async function loadPdfjs() {
  */
 export async function extractPdfRaw(pdfPath, opts = {}) {
   const pdfjs = await loadPdfjs();
+  if (pdfjs.setVerbosityLevel) pdfjs.setVerbosityLevel(0); // ERRORS only: keep the main log clean
   const maxPages = opts && opts.maxPages ? Number(opts.maxPages) : 80;
-  const data = readFileSync(pdfPath);
-  const doc = await pdfjs.getDocument({
+  // pdfjs in Node rejects a Buffer (shared-pool ArrayBuffer); pass a plain
+  // Uint8Array sized exactly to the bytes.
+  const data = new Uint8Array(readFileSync(pdfPath));
+  // .destroy() lives on the LOADING TASK, not the document proxy (pdfjs v4+).
+  const task = pdfjs.getDocument({
     data,
     cMapUrl: new URL('cmaps/', base).href,
     cMapPacked: true,
     standardFontDataUrl: new URL('standard_fonts/', base).href,
     isEvalSupported: false,
-  }).promise;
+  });
+  const doc = await task.promise;
   const out = [];
   const n = Math.min(doc.numPages, maxPages);
   for (let i = 1; i <= n; i += 1) {
@@ -205,7 +210,7 @@ export async function extractPdfRaw(pdfPath, opts = {}) {
     out.push({ index: i - 1, width: vp.width, height: vp.height, items });
     page.cleanup();
   }
-  await doc.destroy();
+  await task.destroy();
   return out;
 }
 

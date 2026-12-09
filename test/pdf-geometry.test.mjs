@@ -24,14 +24,16 @@ test('pdfjsFontScale: upright text, rotated text, and degenerate', () => {
 });
 
 test('normalizePdfjsItem flips the bottom-up baseline to a top-down origin', () => {
-  // Upright 16pt at bottom-up (x=60, baselineY=700); height box 16pt wide 160pt.
+  // Upright 16pt at bottom-up (x=60, baselineY=700). pdfjs reports width/height
+  // in PAGE (device) pt, not text space: a 16pt item is ~16pt tall, ~90pt wide.
+  // The font scale is NOT re-applied (that would inflate the box ~16×).
   const it = normalizePdfjsItem(842, {
-    str: 'hello', transform: [16, 0, 0, 16, 60, 700], width: 10, height: 1,
+    str: 'hello', transform: [16, 0, 0, 16, 60, 700], width: 90, height: 16,
   });
   assert.equal(it.x, 60);
   assert.equal(it.size, 16);
-  assert.equal(it.w, 160); // width(10) * scale(16)
-  assert.equal(it.h, 16); // height(1) * scale(16)
+  assert.equal(it.w, 90); // device pt, used directly
+  assert.equal(it.h, 16); // device pt, used directly
   assert.equal(it.y, 842 - 700 - 16); // top-left, top-down
 });
 

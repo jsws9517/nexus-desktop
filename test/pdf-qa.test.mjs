@@ -60,6 +60,10 @@ test('adapter template is a self-contained pdfjs driver', () => {
   assert.match(src, /async function loadPdfjs/);
   assert.doesNotMatch(src, /^const pdfjs = await import/m);
   assert.doesNotMatch(src, /^if \(!base\)/m);
+  // Node/Electron-main correctness (verified by the pdf-qa probe):
+  assert.match(src, /new Uint8Array\(readFileSync/); // Buffer → Uint8Array (pdfjs rejects Buffer)
+  assert.match(src, /task\.destroy\(\)/);            // .destroy() lives on the loading task
+  assert.doesNotMatch(src, /doc\.destroy\(\)/);      // never the (v4+) document proxy
 });
 
 test('installPdfQa copies the vendored subset and writes the entry', async () => {

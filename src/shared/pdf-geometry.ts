@@ -19,11 +19,11 @@ import type { PdfPageGeometry, PdfTextItem } from './design-lint.js';
 /** One pdfjs text item, stripped to the fields we need (native units). */
 export interface RawPdfjsItem {
   str: string;
-  /** 6-element CTM: [scX, skewY, skewX, scY, tx, ty]; tx/ty are user-space. */
+  /** 6-element CTM: [scX, skewY, skewX, scY, tx, ty]; tx/ty are page (device) pt. */
   transform: number[];
-  /** Width of the chunk in text-space units (scaled by the font scale). */
+  /** Width of the chunk in page (device) pt — already font-scaled. */
   width: number;
-  /** Font box height in text-space units (0 when pdfjs omits it). */
+  /** Font box height in page (device) pt (≈ the font size). */
   height: number;
   hasEOL?: boolean;
 }
@@ -55,8 +55,13 @@ export function normalizePdfjsItem(pageHeight: number, item: RawPdfjsItem): PdfT
   const scale = pdfjsFontScale(item);
   const x = item.transform[4] ?? 0;
   const baselineY = item.transform[5] ?? 0;
-  const h = ((item.height && item.height > 0 ? item.height : 1) * scale);
-  const w = ((item.width && item.width > 0 ? item.width : 0) * scale);
+  // pdfjs reports `width`/`height` already in page (device) pt, NOT text space:
+  // a 12pt item reports width≈advance-in-pt, height≈font-size-in-pt. The font
+  // scale (the transform's diagonal) must therefore NOT be re-applied — doing
+  // so inflates the box ~12× and makes in-box text look out-of-page. (Verified
+  // against real pdfjs text-layer output; see the pdf-qa probe.)
+  const h = item.height && item.height > 0 ? item.height : scale;
+  const w = item.width && item.width > 0 ? item.width : 0;
   // Flip the bottom-up baseline to a top-down top-left origin.
   const y = pageHeight - baselineY - h;
   return { x, y, w, h, size: scale, text: item.str ?? '' };
