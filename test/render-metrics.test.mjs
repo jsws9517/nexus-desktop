@@ -1,0 +1,158 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const dist = join(__dirname, '..', 'dist');
+
+const {
+  buildCollectorScript,
+  collectorTemplateForTest,
+  aHashFromRgba,
+  aHashDistance,
+  aHashSimilar,
+  AHASH_SIMILAR_MAX,
+  contentFingerprint,
+  renderCacheKey,
+  contrastRatio,
+  relativeLuminance,
+  parseRgba,
+} = await import(pathToFileURL(join(dist, 'shared', 'render-metrics.js')));
+
+// ── Collector script ───────────────────────────────────────────────────────
+
+test('buildCollectorScript emits one self-contained IIFE expression', () => {
+  const script = buildCollectorScript();
+  assert.ok(script.startsWith('\n(function __NEXUS_COLLECT__(opts) {'));
+  assert.match(script, /\)\(\{"pageSelector":"body","maxElementsPerPage":300\}\);$/);
+  // The options are JSON-inlined, so a custom selector/viewport rides along.
+  const custom = buildCollectorScript({ pageSelector: '.docx__page', maxElementsPerPage: 50, viewport: { width: 595, height: 842 } });
+  assert.match(custom, /"pageSelector":"\.docx__page"/);
+  assert.match(custom, /"viewport":\{"width":595,"height":842\}/);
+  assert.match(custom, /"maxElementsPerPage":50/);
+});
+
+test('buildCollectorScript output is syntactically valid JS', () => {
+  // `new Function` parses the body without executing it, so host identifiers
+  // (document/window) never run — this is a pure syntax gate on the emitted
+  // string. A broken template (unescaped backtick, stray host helper) dies
+  // here instead of in the offscreen window at runtime.
+  const script = buildCollectorScript({ viewport: { width: 100, height: 100 } });
+  assert.doesNotThrow(() => new Function(script));
+});
+
+test('collector template carries the metrics contract fields', () => {
+  const t = collectorTemplateForTest();
+  for (const field of ['scrollW', 'clientW', 'clippedX', 'fontSize', 'effectiveBg', 'failedMedia', 'fontsReady', 'kind', 'textLength']) {
+    assert.ok(t.includes(field), `missing ${field}`);
+  }
+});
+
+// ── aHash ───────────────────────────────────────────────────────────────────
+
+function solidImage(color, size = 8) {
+  return new Uint8Array(size * size * 4).map((_, i) => (i % 4 < 3 ? color : 255));
+}
+
+test('aHashFromRgba: a solid frame is mean-invariant (all cells equal → all bits 1)', () => {
+  assert.equal(aHashFromRgba(solidImage(0), 8, 8), 'ffffffffffffffff');
+  assert.equal(aHashFromRgba(solidImage(255), 8, 8), 'ffffffffffffffff');
+});
+
+test('aHashFromRgba: left/right split sits 32 bits from a solid frame', () => {
+  const lr = new Uint8Array(8 * 8 * 4);
+  for (let y = 0; y < 8; y += 1) {
+    for (let x = 0; x < 8; x += 1) {
+      const v = x < 4 ? 0 : 255;
+      for (let c = 0; c < 3; c += 1) lr[(y * 8 + x) * 4 + c] = v;
+      lr[(y * 8 + x) * 4 + 3] = 255;
+    }
+  }
+  const h = aHashFromRgba(lr, 8, 8);
+  assert.equal(aHashDistance(h, 'ffffffffffffffff'), 32);
+  assert.equal(aHashDistance('ffffffffffffffff', '0000000000000000'), 64);
+});
+
+test('aHashFromRgba is scale-invariant (1× vs 2× capture of the same frame)', () => {
+  // 8×8 checkerboard at 1×: each aHash cell is 1×1 px.
+  const one = new Uint8Array(8 * 8 * 4);
+  for (let y = 0; y < 8; y += 1) {
+    for (let x = 0; x < 8; x += 1) {
+      const v = (x + y) % 2 === 0 ? 255 : 0;
+      for (let c = 0; c < 3; c += 1) one[(y * 8 + x) * 4 + c] = v;
+      one[(y * 8 + x) * 4 + 3] = 255;
+    }
+  }
+  // Same frame at 2× (16×16, 2×2 px blocks).
+  const two = new Uint8Array(16 * 16 * 4);
+  for (let y = 0; y < 16; y += 1) {
+    for (let x = 0; x < 16; x += 1) {
+      const v = (Math.floor(x / 2) + Math.floor(y / 2)) % 2 === 0 ? 255 : 0;
+      for (let c = 0; c < 3; c += 1) two[(y * 16 + x) * 4 + c] = v;
+      two[(y * 16 + x) * 4 + 3] = 255;
+    }
+  }
+  assert.equal(aHashFromRgba(one, 8, 8), aHashFromRgba(two, 16, 16));
+});
+
+test('aHashFromRgba rejects mismatched buffers', () => {
+  assert.throws(() => aHashFromRgba(new Uint8Array(16), 8, 8));
+  assert.throws(() => aHashFromRgba(new Uint8Array(256), 8, 0));
+});
+
+test('aHashSimilar uses the documented default threshold', () => {
+  assert.equal(AHASH_SIMILAR_MAX, 8);
+  // 'fffffffffffffffc' differs from all-ones in 2 cells → similar.
+  assert.ok(aHashSimilar('ffffffffffffffff', 'fffffffffffffffc'));
+  assert.ok(!aHashSimilar('ffffffffffffffff', '0000000000000000'));
+});
+
+// ── fingerprints + cache keys ───────────────────────────────────────────────
+
+test('contentFingerprint is deterministic and distinct', () => {
+  const a = contentFingerprint('hello render cache');
+  assert.equal(a, contentFingerprint('hello render cache'));
+  assert.notEqual(a, contentFingerprint('hello render cache!'));
+  assert.match(a, /^[0-9a-f]{16}$/);
+});
+
+test('renderCacheKey changes with viewport / pack / content', () => {
+  const base = { content: 'x'.repeat(10), viewport: { width: 1280, height: 720 }, rulesPack: 'page' };
+  const k0 = renderCacheKey(base);
+  assert.equal(k0, renderCacheKey({ ...base }));
+  assert.notEqual(k0, renderCacheKey({ ...base, viewport: { width: 800, height: 600 } }));
+  assert.notEqual(k0, renderCacheKey({ ...base, rulesPack: 'slide' }));
+  assert.notEqual(k0, renderCacheKey({ ...base, content: 'y'.repeat(10) }));
+  // mtime/size participation: an unchanged file keeps the key stable only
+  // when the fingerprint inputs are identical.
+  assert.notEqual(
+    renderCacheKey({ ...base, mtime: 100, size: 5 }),
+    renderCacheKey({ ...base, mtime: 200, size: 5 }),
+  );
+});
+
+// ── color math ──────────────────────────────────────────────────────────────
+
+test('parseRgba handles collector quadruples and css strings', () => {
+  assert.deepEqual(parseRgba('12,34,56,0.5'), [12, 34, 56, 0.5]);
+  assert.deepEqual(parseRgba('rgba(0, 0, 0, 0)'), [0, 0, 0, 0]);
+  assert.equal(parseRgba(''), null);
+  assert.equal(parseRgba('garbage'), null);
+});
+
+test('contrastRatio: black/white = 21, white/white = 1', () => {
+  assert.equal(contrastRatio([0, 0, 0, 1], [255, 255, 255, 1]), 21);
+  assert.equal(contrastRatio([255, 255, 255, 1], [255, 255, 255, 1]), 1);
+});
+
+test('contrastRatio: #777 on white ≈ 4.48 (the classic 4.5 border case)', () => {
+  const r = contrastRatio([119, 119, 119, 1], [255, 255, 255, 1]);
+  assert.ok(r > 4.4 && r < 4.6, `expected ~4.48, got ${r}`);
+});
+
+test('relativeLuminance bounds', () => {
+  assert.equal(relativeLuminance([0, 0, 0]), 0);
+  assert.equal(relativeLuminance([255, 255, 255]), 1);
+  assert.ok(relativeLuminance([128, 128, 128]) > 0.2 && relativeLuminance([128, 128, 128]) < 0.25);
+});
