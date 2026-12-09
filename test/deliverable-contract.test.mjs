@@ -307,3 +307,144 @@ describe('media artifact path extraction', () => {
     assert.equal(v.checked, 1);
   });
 });
+
+describe('visual acceptance', () => {
+  const SHOT = 'C:/Users/pgw/.nexus/render/captures/shot-1.png';
+  const visContract = (path) => ({
+    items: path ? [{ kind: 'visual', path }] : [{ kind: 'visual' }],
+    source: 'parsed_from_user',
+    raw: '',
+  });
+  const inspectOut = (o) =>
+    JSON.stringify({
+      ok: true,
+      blocking: o.blocking,
+      summary: { errors: o.errors ?? 0, warnings: 0, infos: 0, top: [] },
+      screenshotPath: SHOT,
+    });
+  const obs = (output, cmd = 'render_inspect') => [
+    { cmd, exitCode: 0, output, at: 0 },
+  ];
+
+  it('parses a visual-QA request into a visual item with the target path', () => {
+    const c = parseContract('把 slides.html 美化一下，做视觉验收');
+    const v = c.items.find((i) => i.kind === 'visual');
+    assert.ok(v);
+    assert.equal(v.path, 'slides.html');
+  });
+
+  it('does not create a visual item for a question', () => {
+    const c = parseContract('能不能视觉验收这个页面？');
+    assert.equal(c.items.some((i) => i.kind === 'visual'), false);
+  });
+
+  it('skips (never fails) when no render inspection was observed', () => {
+    const v = verifyContract(visContract(), { exists: () => true, observations: [] });
+    assert.equal(v.passed, true);
+    assert.ok(v.skipped.some((s) => s.item.kind === 'visual'));
+  });
+
+  it('fails when the observed inspection still has error findings', () => {
+    const out = inspectOut({ blocking: true, errors: 3 });
+    const v = verifyContract(visContract(), { exists: () => true, observations: obs(out) });
+    assert.equal(v.passed, false);
+    assert.match(v.failed[0].why, /error-severity/);
+  });
+
+  it('fails when the inspection itself failed', () => {
+    const out = JSON.stringify({ ok: false, error: 'page load failed' });
+    const v = verifyContract(visContract(), { exists: () => true, observations: obs(out) });
+    assert.equal(v.passed, false);
+    assert.match(v.failed[0].why, /render inspection failed/);
+  });
+
+  it('fails when the capture was not written to disk', () => {
+    const out = JSON.stringify({ ok: true, blocking: false, summary: { errors: 0, top: [] } });
+    const v = verifyContract(visContract(), { exists: () => true, observations: obs(out) });
+    assert.equal(v.passed, false);
+    assert.match(v.failed[0].why, /screenshot/i);
+  });
+
+  it('passes when the inspection is clean and the capture exists', () => {
+    const out = inspectOut({ blocking: false });
+    const v = verifyContract(visContract('slides.html'), {
+      exists: (p) => p === SHOT || p === 'slides.html',
+      observations: obs(out),
+    });
+    assert.equal(v.passed, true);
+    assert.equal(v.failed.length, 0);
+  });
+
+  it('verifies a compare result against side b (the "after")', () => {
+    const out = JSON.stringify({
+      ok: true,
+      similar: false,
+      hashDistance: 12,
+      a: { ok: true, blocking: true },
+      b: { ok: true, blocking: false, summary: { errors: 0, top: [] }, screenshotPath: SHOT },
+    });
+    const v = verifyContract(visContract(), {
+      exists: (p) => p === SHOT,
+      observations: obs(out, 'render_compare'),
+    });
+    assert.equal(v.passed, true);
+    assert.equal(v.failed.length, 0);
+  });
+
+  it('rejects an unreadable render result', () => {
+    const v = verifyContract(visContract(), { exists: () => true, observations: obs('not json') });
+    assert.equal(v.passed, false);
+    assert.match(v.failed[0].why, /not a readable/);
+  });
+});
+
+describe('claimed_visual_without_render', () => {
+  const mk = (overrides) => ({
+    userRequest: '把 slides.html 美化',
+    diffKnown: true,
+    transcript: [],
+    diff: { files: [] },
+    ...overrides,
+  });
+
+  it('flags a visual completion claim with no render inspection', () => {
+    const f = antiCheatChecks(
+      mk({
+        transcript: [{ role: 'assistant', text: '已完成美化，布局无溢出', toolCalls: 2 }],
+      }),
+    );
+    assert.ok(f.some((x) => x.id === 'claimed_visual_without_render'));
+  });
+
+  it('flags a "no overflow" claim made without rendering', () => {
+    const f = antiCheatChecks(
+      mk({
+        transcript: [{ role: 'assistant', text: '已修复，没有溢出', toolCalls: 3 }],
+      }),
+    );
+    assert.ok(f.some((x) => x.id === 'claimed_visual_without_render'));
+  });
+
+  it('stays quiet when a render inspection actually ran', () => {
+    const f = antiCheatChecks(
+      mk({
+        diff: { files: [{ path: 'slides.html', added: 5, removed: 2 }] },
+        transcript: [
+          { role: 'tool', tool: 'render_inspect', text: '{"ok":true,"blocking":false}' },
+          { role: 'assistant', text: '已完成美化，布局无溢出', toolCalls: 1 },
+        ],
+      }),
+    );
+    assert.equal(f.some((x) => x.id === 'claimed_visual_without_render'), false);
+  });
+
+  it('does not fire for a plain completion claim', () => {
+    const f = antiCheatChecks(
+      mk({
+        diff: { files: [{ path: 'slides.html', added: 5, removed: 2 }] },
+        transcript: [{ role: 'assistant', text: '已完成实现', toolCalls: 2 }],
+      }),
+    );
+    assert.equal(f.some((x) => x.id === 'claimed_visual_without_render'), false);
+  });
+});

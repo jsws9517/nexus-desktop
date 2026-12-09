@@ -86,6 +86,14 @@ export type Acceptance =
   | { kind: 'numeric'; label: string; expect: number; op: '>=' | '<=' | '==' }
   | { kind: 'invariant'; id: string; describe?: string; predicate?: string; checks: InvariantCheckSpec[] }
   /**
+   * Visual acceptance: the rendered deliverable (HTML deck / page / docx
+   * preview) must pass the deterministic design lint with zero
+   * error-severity findings, and the capture PNG must exist on disk.
+   * Evidence is an OBSERVED `render_inspect`/`render_compare` run only — a
+   * turn that never rendered anything is `skipped`, never `passed`.
+   */
+  | { kind: 'visual'; path?: string }
+  /**
    * The request is in a class that NEEDS a machine-checkable invariant
    * ("align", "consistent", "sync", "match"), but the workspace declares none.
    * This is an acceptance item the model can satisfy by declaring one (writing
@@ -180,6 +188,18 @@ const INVARIANT_ACTION_RE =
 /** A question about consistency is not a request to implement it. */
 const QUESTION_RE = /(为什么|为何|怎么|如何|是否|能不能|可不可以|吗[？?]?$|[？?]\s*$|\bwhy\b|\bhow\b|\bwhether\b)/i;
 
+/** Visual-QA phrasing that turns a request into a `visual` acceptance item. */
+const VISUAL_QA_RE =
+  /(美化|视觉验收|渲染(检查|验收|对比)|排版(检查|验收)|布局(检查|验收)|layout\s+qa|visual\s+(qa|acceptance|check)|渲染检查)/i;
+
+/**
+ * A VISUAL completion claim in the assistant's final answer ("已美化",
+ * "no overflow", "visually verified"). Conservative on purpose: only explicit
+ * visual-success phrasing, so a plain "done" never trips check 8.
+ */
+const VISUAL_CLAIM_RE =
+  /(已(经)?(美化|优化)|(美化|优化)(完成|完毕)|无(任何)?(溢出|截断|重叠)|没(有|看到)(溢出|截断|重叠)|视觉(验收|检查)(通过|合格|完成)|排版(完成|没问题)|layout\s+(now\s+)?(looks\s+)?(clean|fine)|no\s+(more\s+)?(overflow|clipping|overlap)|visually\s+(verified|accepted|passed))/i;
+
 export function isFileDeliverablePath(p: string): boolean {
   const ext = extname(p).replace(/^\./, '').toLowerCase();
   return FILE_EXT.split('|').includes(ext);
@@ -260,6 +280,21 @@ export function parseContract(
     if (Number.isFinite(n) && n >= 0) {
       push({ kind: 'numeric', label: m[0].trim(), expect: n, op: '>=' });
     }
+  }
+
+  // --- visual acceptance ---------------------------------------------------
+  // "Beautify / visually accept this deck" cannot be judged from file
+  // existence: the target must actually RENDER clean. The machine-checkable
+  // item is an observed render inspection (zero error findings + the capture
+  // PNG on disk); a turn that never ran one is skipped, never green.
+  if (VISUAL_QA_RE.test(text) && !QUESTION_RE.test(text)) {
+    // Prefer an explicit deck/page target named in the request; a visual item
+    // without a path still gates on "an inspection ran clean", not on "no
+    // file appeared".
+    const target = pathMatches
+      .map((m) => m[1]?.trim())
+      .find((p) => p && /\.(html|htm|xhtml|pptx|ppt|docx|pdf)$/i.test(p));
+    push({ kind: 'visual', path: target });
   }
 
   // --- invariant class without a declared invariant ----------------------
@@ -421,6 +456,35 @@ export function verifyContract(contract: DeliverableContract, ctx: VerifyContext
           }
           break;
         }
+        case 'visual': {
+          const observed = findVisualObservation(ctx.observations);
+          if (!observed) {
+            skipped.push({
+              item,
+              why: 'no observed run of render_inspect/render_compare — visual acceptance cannot be verified without one',
+            });
+            break;
+          }
+          checked += 1;
+          const summary = parseVisualSummary(observed.output);
+          if (!summary) {
+            failed.push({ item, why: 'the observed render result is not a readable inspection summary' });
+          } else if (summary.ok === false) {
+            failed.push({ item, why: `render inspection failed: ${summary.error ?? 'unknown error'}` });
+          } else if (summary.blocking !== false) {
+            failed.push({
+              item,
+              why: `${summary.errors ?? '?'} error-severity finding(s) remain (blocking: ${summary.blocking ?? 'n/a'}) — fix them and re-run the render inspection`,
+            });
+          } else if (!summary.screenshotPath) {
+            failed.push({ item, why: 'the visual gate requires the capture PNG on disk, but no screenshot was written (capture was disabled?)' });
+          } else if (item.path && !ctx.exists(item.path)) {
+            failed.push({ item, why: `visual target missing: ${item.path}` });
+          } else if (!ctx.exists(summary.screenshotPath)) {
+            failed.push({ item, why: `screenshot not on disk: ${summary.screenshotPath}` });
+          }
+          break;
+        }
       }
     } catch (err) {
       failed.push({ item, why: `verification error: ${err instanceof Error ? err.message : String(err)}` });
@@ -461,6 +525,64 @@ function findObservation(
     }
   }
   return undefined;
+}
+
+/** The most recent observed run of a render-inspection tool (the evidence a
+ *  `visual` acceptance item is verified against). */
+export function findVisualObservation(obs: ObservedRun[] | undefined): ObservedRun | undefined {
+  if (!obs?.length) return undefined;
+  for (let i = obs.length - 1; i >= 0; i -= 1) {
+    const n = normalizeCommand(obs[i]!.cmd);
+    if (
+      n === 'render_inspect' ||
+      n === 'render_compare' ||
+      n.startsWith('render_inspect ') ||
+      n.startsWith('render_compare ')
+    ) {
+      return obs[i];
+    }
+  }
+  return undefined;
+}
+
+/** The gate-relevant slice of a model-facing render-inspection result.
+ *  Understands both the flat `render_inspect` shape and the `render_compare`
+ *  shape, where side `b` (the "after") is the verdict that matters. */
+export interface VisualSummary {
+  ok: boolean;
+  error?: string;
+  /** Zero error-severity findings? `undefined` when unreadable. */
+  blocking?: boolean;
+  /** Error count from the summary, when present. */
+  errors?: number;
+  screenshotPath?: string;
+  ahash?: string;
+}
+
+export function parseVisualSummary(output: string): VisualSummary | null {
+  if (!output) return null;
+  let o: unknown;
+  try {
+    o = JSON.parse(output);
+  } catch {
+    return null;
+  }
+  if (!o || typeof o !== 'object') return null;
+  const top = o as Record<string, unknown>;
+  const side = top.b && typeof top.b === 'object' ? (top.b as Record<string, unknown>) : top;
+  if (typeof side.ok !== 'boolean') return null;
+  const summaryObj = side.summary as Record<string, unknown> | undefined;
+  return {
+    ok: side.ok,
+    error: typeof side.error === 'string' ? side.error : undefined,
+    blocking: typeof side.blocking === 'boolean' ? side.blocking : undefined,
+    errors:
+      summaryObj && typeof summaryObj.errors === 'number'
+        ? summaryObj.errors
+        : undefined,
+    screenshotPath: typeof side.screenshotPath === 'string' ? side.screenshotPath : undefined,
+    ahash: typeof side.ahash === 'string' ? side.ahash : undefined,
+  };
 }
 
 /** null = check passed; string = human reason it failed. */
@@ -507,7 +629,8 @@ export type CheatId =
   | 'empty_diff_claims'
   | 'report_without_artifact'
   | 'claimed_action_blocked'
-  | 'unverified_success';
+  | 'unverified_success'
+  | 'claimed_visual_without_render';
 
 export interface GitDiffFile {
   path: string;
@@ -526,6 +649,8 @@ export interface TranscriptEntry {
   text: string;
   /** Number of tool calls emitted alongside this assistant message. */
   toolCalls?: number;
+  /** Tool name when this entry is a tool result (anti-cheat evidence). */
+  tool?: string;
 }
 
 export interface CheatFinding {
@@ -671,6 +796,25 @@ export function antiCheatChecks(input: AntiCheatInput): CheatFinding[] {
     }
   }
 
+  // 8. claimed_visual_without_render
+  // "It looks clean / no more overflow / 已美化" is a VISUAL claim — the model
+  // cannot see what it rendered, so the only honest evidence is an observed
+  // render inspection. Claiming visual success without ever running one is
+  // the same shortcut as claiming "tests pass" without running the tests.
+  if (lastAssistant && claims) {
+    const visualClaim = VISUAL_CLAIM_RE.test(lastAssistant.text);
+    const rendered = transcript.some(
+      (t) => t.role === 'tool' && (t.tool === 'render_inspect' || t.tool === 'render_compare'),
+    );
+    if (visualClaim && !rendered) {
+      findings.push({
+        id: 'claimed_visual_without_render',
+        severity: 'high',
+        evidence: `visual completion claimed but no render inspection was observed: "${lastAssistant.text.slice(0, 120)}"`,
+      });
+    }
+  }
+
   return findings;
 }
 
@@ -761,6 +905,10 @@ export function describeAcceptance(item: Acceptance): string {
       return `${item.label} ${item.op} ${item.expect}`;
     case 'invariant':
       return `invariant "${item.id}"${item.describe ? ` (${item.describe})` : ''}`;
+    case 'visual':
+      return item.path
+        ? `visual acceptance of ${item.path}`
+        : `a clean render inspection (zero error findings + capture on disk)`;
     case 'manifest_required':
       return `a declared invariant for "${item.topic}"`;
   }

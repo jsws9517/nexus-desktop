@@ -1917,6 +1917,18 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
             at: Date.now(),
           });
         }
+        // Render inspections carry their evidence in the result envelope, not
+        // in a `command` arg — record them as observed runs so a `visual`
+        // acceptance item can be verified (and the anti-cheat check can see
+        // that a render actually happened).
+        if (resultName === 'render_inspect' || resultName === 'render_compare') {
+          this.stepObservations.push({
+            cmd: resultName,
+            exitCode: resultIsError ? 1 : 0,
+            output: resultContent,
+            at: Date.now(),
+          });
+        }
         this.noteMediaArtifact(resultName, resultContent, resultIsError);
         if (classifyToolResult(resultIsError, resultContent) === 'blocked') {
           const hint = this.buildGrantHint(resultName, observedCmd, resultContent);
@@ -1925,7 +1937,11 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         this.stepOutcomes.push({ tool: resultName, ok: !resultIsError });
         if (resultContent) {
           this.stepResultTexts.push(resultContent);
-          this.turnTranscript.push({ role: 'tool', text: resultContent.slice(0, 200) });
+          this.turnTranscript.push({
+            role: 'tool',
+            tool: resultName,
+            text: resultContent.slice(0, 200),
+          });
         }
         // H5: taint source = "injection-feature hit". A network / external MCP
         // result only taints the step when its CONTENT looks like an injection

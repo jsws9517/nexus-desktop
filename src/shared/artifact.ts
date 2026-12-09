@@ -29,6 +29,13 @@ export const ARTIFACT_TYPES = [
    * index can list documents/images that were never wrapped by a skill.
    */
   'file',
+  /**
+   * A rendered-HTML deliverable whose acceptance is VISUAL, not textual: it
+   * ships the source (html/deck) plus the measured verdict (findings summary,
+   * blocking flag) and the capture PNG, so "it looks right" is machine-
+   * checkable instead of taken on faith.
+   */
+  'render',
 ] as const;
 export type ArtifactType = (typeof ARTIFACT_TYPES)[number];
 
