@@ -37,11 +37,11 @@ import {
   aHashDistance,
   aHashFromRgba,
   buildCollectorScript,
-  contentFingerprint,
   renderCacheKey,
   type RenderMetricsSnapshot,
   type ViewportSpec,
 } from '../shared/render-metrics.js';
+import { PersistentLru } from './render-cache.js';
 import {
   hasBlockingFindings,
   lintRenderMetrics,
@@ -151,6 +151,7 @@ function viewportFor(spec: RenderInspectSpec): ViewportSpec {
 
 const CAPTURE_DIR = (): string => join(homedir(), '.nexus', 'render', 'captures');
 const INLINE_DIR = (): string => join(homedir(), '.nexus', 'render', 'inline');
+const CACHE_DIR = (): string => join(homedir(), '.nexus', 'render', 'cache');
 
 interface ResolvedTarget {
   loadPath: string;
@@ -170,19 +171,32 @@ class RenderServiceImpl {
   private queue: Promise<unknown> = Promise.resolve();
 
   // ── LRU render cache ────────────────────────────────────────────────────
-  // In-memory, bounded; cleared on app restart (no disk persistence).
-  // Key: content hash + mtime/size + viewport + pack + capture + fonts.
-  // Hit → skip offscreen render entirely (findings/ahash/screenshotPath reused).
+  // File-backed LRU (~/.nexus/render/cache/<key>.json): the in-memory layer is
+  // rehydrated from disk on first use, so identical content + viewport + pack
+  // + capture + fonts skip the offscreen render across app restarts, not just
+  // across calls. A hit reuses findings/ahash/screenshotPath verbatim.
   private static readonly CACHE_MAX = 32;
-  private cache = new Map<string, Omit<RenderInspectResult, 'durationMs'>>();
-  private cacheOrder: string[] = [];
+  private cache: PersistentLru<Omit<RenderInspectResult, 'durationMs'>> | null = null;
+
+  private getCache(): PersistentLru<Omit<RenderInspectResult, 'durationMs'>> {
+    if (!this.cache) {
+      this.cache = new PersistentLru<Omit<RenderInspectResult, 'durationMs'>>({
+        dir: CACHE_DIR(),
+        max: RenderServiceImpl.CACHE_MAX,
+        onInvalid: (reason) => logger.warn(`[render-service] ${reason}`),
+      });
+    }
+    return this.cache;
+  }
 
   private computeCacheKey(spec: RenderInspectSpec, target: ResolvedTarget): string {
     const vp = viewportFor(spec);
     const pack = pickRulesPack(spec.kind, spec.pack);
     if (spec.target.source === 'file' && target.fileStat) {
+      // The realpath (not just mtime+size) is the content identity: two
+      // different files with identical mtime/size must never collide.
       return renderCacheKey({
-        content: '',
+        content: target.loadPath,
         mtime: target.fileStat.mtimeMs,
         size: target.fileStat.size,
         viewport: vp,
@@ -201,40 +215,22 @@ class RenderServiceImpl {
     });
   }
 
-  private cacheGet(key: string): Omit<RenderInspectResult, 'durationMs'> | null {
-    const entry = this.cache.get(key) ?? null;
-    if (entry) {
-      // Move to front (most recently used).
-      const idx = this.cacheOrder.indexOf(key);
-      if (idx > 0) {
-        this.cacheOrder.splice(idx, 1);
-        this.cacheOrder.unshift(key);
-      }
-    }
-    return entry;
+  private async cacheGet(key: string): Promise<Omit<RenderInspectResult, 'durationMs'> | null> {
+    return this.getCache().get(key);
   }
 
   private cacheSet(key: string, value: Omit<RenderInspectResult, 'durationMs'>): void {
-    if (this.cache.has(key)) {
-      const idx = this.cacheOrder.indexOf(key);
-      if (idx > 0) this.cacheOrder.splice(idx, 1);
-    } else if (this.cacheOrder.length >= RenderServiceImpl.CACHE_MAX) {
-      const evicted = this.cacheOrder.pop()!;
-      this.cache.delete(evicted);
-    }
-    this.cache.set(key, value);
-    this.cacheOrder.unshift(key);
+    this.getCache().set(key, value);
   }
 
-  /** Clear the in-memory render cache (exposed for tests and app-quit cleanup). */
+  /** Clear the render cache: in-memory entries AND the on-disk entry files. */
   clearRenderCache(): void {
-    this.cache.clear();
-    this.cacheOrder = [];
+    this.getCache().clear();
   }
 
-  /** Number of entries currently in the render cache. */
+  /** Number of in-memory entries (disk rehydrates lazily on first miss). */
   renderCacheSize(): number {
-    return this.cache.size;
+    return this.getCache().size();
   }
 
   /** FIFO: one inspect at a time; each waits for the previous to finish. */
@@ -287,7 +283,7 @@ class RenderServiceImpl {
       // The screenshot path from the original render is still valid (captures
       // live in ~/.nexus/render/captures/, not in the temp inline dir).
       const key = this.computeCacheKey(spec, resolved);
-      const cached = this.cacheGet(key);
+      const cached = await this.cacheGet(key);
       if (cached && cached.ok) {
         return { ...cached, durationMs: Date.now() - t0 };
       }
@@ -580,9 +576,11 @@ class RenderServiceImpl {
     this.win = null;
   }
 
-  /** App-quit hook (idempotent; registered at module scope below). */
+  /** App-quit hook (idempotent; registered at module scope below). The disk
+   *  cache intentionally survives restarts — its whole point is skipping the
+   *  offscreen render across sessions; only in-flight writes are flushed. */
   shutdown(): void {
-    this.clearRenderCache();
+    if (this.cache) this.cache.flush().catch(() => {});
     this.destroyWindow();
   }
 }
