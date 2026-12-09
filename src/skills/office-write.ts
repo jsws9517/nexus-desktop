@@ -224,7 +224,8 @@ export const OFFICE_WRITE_TOOL_DEFS: ToolDef[] = [
       'Write a structured .docx in ONE deterministic call — title, headings, paragraphs, tables, and ordered `blocks` ' +
       '(interleaved heading/paragraph/table in document order). PREFER this over spawn_office for a single .docx ' +
       'report: it is fast, has no temp code, and no exec/verify loop. Requires the office-write native package ' +
-      '(Settings → Native Packages). Returns a docx artifact with the written file path for preview.',
+      '(Settings → Native Packages). Returns a docx artifact with the written file path for preview, plus a qaHint: ' +
+      'render_inspect measures the .docx directly (paged .docx__page preview, docx rule pack) for visual acceptance.',
     inputSchema: DOCX_WRITE_SCHEMA,
     server: 'office-write',
   },
@@ -288,7 +289,15 @@ export async function callOfficeWriteTool(
           await mod.writeDocx(a.content, output);
           const size = statSync(output).size;
           if (size === 0) throw new Error('docx.write produced a 0-byte file');
-          return officeArtifact('docx', 'Document written', 'docx.write', { path: output, content: a.content, size }, output);
+          return officeArtifact('docx', 'Document written', 'docx.write', {
+            path: output,
+            content: a.content,
+            size,
+            qaHint:
+              'Visual QA: render_inspect({ source:"file", path:<this .docx>, kind:"docx" }) — the document is ' +
+              'measured page-by-page through its paged preview (docx rule pack: per-page overflow, margin ' +
+              'encroachment, empty pages). Fix blocking findings, keep the .docx as the deliverable.',
+          }, output);
         } catch (e) {
           lastErr = e;
           const msg = e instanceof Error ? e.message : String(e);

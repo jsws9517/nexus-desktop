@@ -71,7 +71,7 @@ export interface RenderInspectSpec {
   /** Measurement viewport (CSS px). Defaults per kind when omitted. */
   width?: number;
   height?: number;
-  /** Per-page element selector (docx-preview pages). Default `body`. */
+  /** Per-page element selector (docx previews default to `.docx__page`). Default `body`. */
   pageSelector?: string;
   /** Element cap per page (payload bound). Default 300. */
   maxElements?: number;
@@ -151,9 +151,13 @@ const KIND_VIEWPORTS: Record<string, ViewportSpec> = {
   pdf: { width: 794, height: 1123 },
 };
 
-function viewportFor(spec: RenderInspectSpec): ViewportSpec {
+/**
+ * The measurement viewport for a spec: explicit width/height win, then the
+ * target's own geometry (a .docx's sectPr page box), then the kind default.
+ */
+function viewportFor(spec: RenderInspectSpec, hint?: ViewportSpec): ViewportSpec {
   if (spec.width && spec.height) return { width: spec.width, height: spec.height };
-  return KIND_VIEWPORTS[spec.kind ?? 'page'] ?? KIND_VIEWPORTS['page'];
+  return hint ?? KIND_VIEWPORTS[spec.kind ?? 'page'] ?? KIND_VIEWPORTS['page'];
 }
 
 const CAPTURE_DIR = (): string => join(homedir(), '.nexus', 'render', 'captures');
@@ -162,11 +166,19 @@ const CACHE_DIR = (): string => join(homedir(), '.nexus', 'render', 'cache');
 
 interface ResolvedTarget {
   loadPath: string;
-  /** Temp copy to unlink afterwards (inline html only). */
+  /** Temp copy to unlink afterwards (inline html + docx preview only). */
   tempPath: string | null;
   result: RenderInspectResult;
   /** For file inputs: the stat result (mtimeMs + size) used as the cache key. */
   fileStat?: { mtimeMs: number; size: number };
+  /** Cache identity when loadPath is a generated copy (the .docx itself). */
+  cacheIdentity?: string;
+  /** True when the target was converted to a .docx__page paged preview. */
+  docxPreview?: boolean;
+  /** Page-per selector the paged preview is measured with (unless the caller set one). */
+  pageSelector?: string;
+  /** The page geometry the preview was built at (window size hint). */
+  viewport?: ViewportSpec;
 }
 
 // ── Service ─────────────────────────────────────────────────────────────────
@@ -197,13 +209,15 @@ class RenderServiceImpl {
   }
 
   private computeCacheKey(spec: RenderInspectSpec, target: ResolvedTarget): string {
-    const vp = viewportFor(spec);
+    const vp = viewportFor(spec, target.viewport);
     const pack = pickRulesPack(spec.kind, spec.pack);
     if (spec.target.source === 'file' && target.fileStat) {
       // The realpath (not just mtime+size) is the content identity: two
-      // different files with identical mtime/size must never collide.
+      // different files with identical mtime/size must never collide. For
+      // generated previews (docx .docx__page copies) the identity is the
+      // ORIGINAL file, not the temp copy (whose name changes every run).
       return renderCacheKey({
-        content: target.loadPath,
+        content: target.cacheIdentity ?? target.loadPath,
         mtime: target.fileStat.mtimeMs,
         size: target.fileStat.size,
         viewport: vp,
@@ -286,18 +300,25 @@ class RenderServiceImpl {
   private async inspectInner(spec: RenderInspectSpec): Promise<RenderInspectResult> {
     const t0 = Date.now();
     const fail = (error: string): RenderInspectResult => ({ ok: false, error, durationMs: Date.now() - t0 });
+    // Temp copies (inline html, docx preview) are owned here so they are
+    // removed on every exit: cache hit, successful render, timeout, or crash.
+    let resolved: ResolvedTarget | null = null;
     try {
-      const resolved = await this.resolveTarget(spec);
+      resolved = await this.resolveTarget(spec);
+      // A .docx preview governs its own pack + page geometry; let it default
+      // the kind so the docx pack and sectPr viewport apply unless explicit.
+      const run: RenderInspectSpec =
+        resolved.docxPreview && !spec.kind ? { ...spec, kind: 'docx' } : spec;
       // LRU cache hit: same content + params already rendered — skip offscreen.
       // The screenshot path from the original render is still valid (captures
       // live in ~/.nexus/render/captures/, not in the temp inline dir).
-      const key = this.computeCacheKey(spec, resolved);
+      const key = this.computeCacheKey(run, resolved);
       const cached = await this.cacheGet(key);
       if (cached && cached.ok) {
         return { ...cached, durationMs: Date.now() - t0 };
       }
-      const win = await this.ensureWindow(viewportFor(spec));
-      await this.runInspection(win, resolved, spec, t0);
+      const win = await this.ensureWindow(viewportFor(run, resolved.viewport));
+      await this.runInspection(win, resolved, run, t0);
       const out = resolved.result;
       if (out.ok) {
         this.cacheSet(key, {
@@ -316,6 +337,11 @@ class RenderServiceImpl {
       this.destroyWindow();
       return fail(e instanceof Error ? e.message : String(e));
     } finally {
+      if (resolved?.tempPath) {
+        await import('node:fs/promises')
+          .then((fs) => fs.unlink(resolved!.tempPath!))
+          .catch(() => {});
+      }
       this.armIdleDestroy();
     }
   }
@@ -338,9 +364,48 @@ class RenderServiceImpl {
         throw new Error(`path outside the allowed roots: ${target.path}`);
       }
       const ext = real.toLowerCase().slice(real.lastIndexOf('.'));
+      if (ext === '.docx') {
+        // Docx QA path: parse the real .docx (the preview pane's OOXML
+        // walker), build the paged .docx__page preview, and measure THAT —
+        // so the verdict is about the deliverable, not a re-interpretation.
+        const fs = await import('node:fs/promises');
+        const buf = await fs.readFile(real);
+        const { parseDocx } = await import('./preview-docs.js');
+        const { docxPreviewHtml, DOCX_PAGE_SELECTOR } = await import('../shared/docx-html.js');
+        const { DOCX_DEFAULT_PAGE } = await import('../shared/preview-docs.js');
+        const doc = await parseDocx(buf, real);
+        const page = doc.page ?? DOCX_DEFAULT_PAGE;
+        const preview = docxPreviewHtml(doc.blocks, { title: doc.title, page });
+        const dir = INLINE_DIR();
+        await fs.mkdir(dir, { recursive: true });
+        const tempPath = join(dir, `docx-${Date.now()}-${randomUUID().slice(0, 8)}.html`);
+        await fs.writeFile(tempPath, preview.html, 'utf-8');
+        return {
+          loadPath: tempPath,
+          tempPath,
+          result,
+          fileStat: { mtimeMs: st.mtimeMs, size: st.size },
+          cacheIdentity: real,
+          docxPreview: true,
+          pageSelector: DOCX_PAGE_SELECTOR,
+          viewport: { width: page.width, height: page.height },
+        };
+      }
+      if (ext === '.pdf') {
+        // Honest, actionable: PDF visual QA needs pdfjs text geometry, which
+        // this build does not bundle. Point the model at what it CAN do.
+        throw new Error(
+          'PDF visual QA is not bundled in this build (it needs pdfjs text geometry). ' +
+          'Text QA: use office.read on the file. For deterministic LAYOUT QA, produce the ' +
+          'inspectable side instead — docx.write (.docx) or slides.write (HTML deck) — and ' +
+          'run render_inspect on that.',
+        );
+      }
       if (!['.html', '.htm', '.xhtml'].includes(ext)) {
         throw new Error(
-          `only .html/.htm files can be rendered directly (got "${ext}"); pass html content with source=html, or use the docx/pdf geometry path for office files`,
+          `only .html/.htm/.xhtml and .docx files can be rendered directly (got "${ext}"); ` +
+          `pass html content with source=html. For .pdf use office.read (text); visual QA of ` +
+          `office deliverables goes through the .docx / HTML-deck side.`,
         );
       }
       return {
@@ -440,7 +505,7 @@ class RenderServiceImpl {
     const pack: RulesPack = pickRulesPack(spec.kind, spec.pack);
     const report = lintRenderMetrics(snapshot, {
       pack,
-      contentBox: pack === 'slide' ? viewportFor(spec) : undefined,
+      contentBox: pack === 'slide' ? viewportFor(spec, resolved.viewport) : undefined,
     });
     const out: RenderInspectResult = resolved.result;
     out.ok = true;
@@ -450,10 +515,8 @@ class RenderServiceImpl {
     out.blocking = hasBlockingFindings(report);
     out.screenshotPath = captureResult?.path;
     out.ahash = captureResult?.ahash;
-    // Unlink the inline temp copy; the capture dir stays (user-visible PNGs).
-    if (resolved.tempPath) {
-      await import('node:fs/promises').then((fs) => fs.unlink(resolved.tempPath!)).catch(() => {});
-    }
+    // The temp copy is unlinked by inspectInner's finally (all exit paths);
+    // the capture dir stays (user-visible PNGs).
   }
 
   private async loadAndCollect(
@@ -536,9 +599,11 @@ class RenderServiceImpl {
 
     const snapshot = (await wc.executeJavaScript(
       buildCollectorScript({
-        pageSelector: spec.pageSelector,
+        // Paged docx previews measure per .docx__page div; callers can still
+        // override with an explicit pageSelector.
+        pageSelector: spec.pageSelector ?? resolved.pageSelector,
         maxElementsPerPage: spec.maxElements,
-        viewport: viewportFor(spec),
+        viewport: viewportFor(spec, resolved.viewport),
         focusSelector: spec.focusSelector,
       }),
       true,

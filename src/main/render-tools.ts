@@ -51,34 +51,45 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
   {
     name: 'render_inspect',
     description:
-      'Visually QA a rendered HTML surface (page, slide deck, chart, docx preview): ' +
-      'renders it in an isolated offscreen window, runs the deterministic design-lint ' +
+      'Visually QA a rendered surface: HTML pages, slide decks, charts, .docx documents, and docx previews. ' +
+      'Renders it in an isolated offscreen window, runs the deterministic design-lint ' +
       'rule pack (overflow / contrast / tiny font / failed media / out-of-bounds / empty pages), ' +
       'captures a PNG screenshot, and returns a structured render artifact whose body holds ' +
       'ok/blocking/summary (error + warning counts with the top findings) / screenshotPath / ' +
       'ahash / fonts (injected @font-face families) / a repair hint. ' +
       'Use it to check layout (溢出/截断), readability (对比度/字号), and visual acceptance ' +
-      '(视觉验收) of generated HTML/decks. source=file needs an .html path inside an allowed root; ' +
+      '(视觉验收) of generated HTML/decks. source=file accepts .html/.htm/.xhtml AND .docx ' +
+      '(inside an allowed root): a .docx is measured through its paged .docx__page preview ' +
+      '(sectPr page box + margins, explicit page breaks honored, docx rule pack by default). ' +
       'source=html takes the markup inline. capture defaults to true (screenshotPath in the result). ' +
       'fonts: pass absolute paths to woff2/ttf/otf files to inject as @font-face rules, ensuring ' +
       'deterministic text layout regardless of installed system fonts. ' +
       'focus: drill into one element subtree (a single slide of a deck) instead of the whole ' +
       'document — the interactive half of perception: re-lint one slide after fixing it, ' +
-      'without re-capturing every page.',
+      'without re-capturing every page. ' +
+      '.pdf files are not visually QA-able in this build (needs pdfjs geometry): use ' +
+      'office.read for their text, or QA the inspectable side (docx.write / slides.write) instead.',
     inputSchema: {
       type: 'object',
       properties: {
         source: {
           type: 'string',
           enum: ['file', 'html'],
-          description: "'file' renders a local .html/.htm path; 'html' renders an inline markup string.",
+          description: "'file' renders a local .html/.htm or .docx path; 'html' renders an inline markup string.",
         },
-        path: { type: 'string', description: 'Absolute .html file path (required when source=file).' },
+        path: {
+          type: 'string',
+          description:
+            'Absolute .html/.htm/.xhtml or .docx file path (required when source=file). ' +
+            '.docx is measured through its paged preview (docx pack, sectPr page box).',
+        },
         html: { type: 'string', description: 'Inline HTML markup (required when source=html).' },
         kind: {
           type: 'string',
           enum: PACK_ENUM,
-          description: 'Content kind that picks the default rule pack and viewport (slide/pptx → 960×540, docx → A4).',
+          description:
+            'Content kind that picks the default rule pack and viewport (slide/pptx → 960×540; ' +
+            'docx → the .docx sectPr page box, A4 for inline HTML).',
         },
         pack: { type: 'string', enum: PACK_ENUM, description: 'Explicit rule pack override, wins over kind.' },
         width: { type: 'number', description: 'Measurement viewport width in CSS px (defaults per kind).' },

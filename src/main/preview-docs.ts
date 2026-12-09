@@ -24,12 +24,14 @@ import { classify, exceedsPreviewCap, formatBytes, MAX_PREVIEW_BYTES, type Previ
 import {
   type DocxBlock,
   type DocxDoc,
+  type DocxPageBox,
   type ParsedDocument,
   type PptxDoc,
   type PptxShape,
   type PptxSlide,
   type XlsxDoc,
   type XlsxSheet,
+  DOCX_DEFAULT_PAGE,
   isDocKind,
   MAX_PPTX_IMAGE_BYTES,
   MAX_PPTX_IMAGE_BUDGET_BYTES,
@@ -59,17 +61,46 @@ function unescapeXml(s: string): string {
   });
 }
 
+/**
+ * Segments of one paragraph between explicit page breaks
+ * (`<w:br w:type="page"/>`): text runs joined with '\t' (tab) / '\n'
+ * (line break), flushed per segment. A paragraph with two page breaks
+ * yields three segments; only the later ones start a new page.
+ */
+function paragraphPageSegments(p: string): string[] {
+  const segs: string[] = [];
+  let cur = '';
+  for (const m of p.matchAll(
+    /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br\s*\/>|<w:cr\s*\/>|<w:br[^>]*\sw:type="page"[^>]*\/>/g,
+  )) {
+    if (/<w:br[^>]*\sw:type="page"/.test(m[0])) {
+      segs.push(cur);
+      cur = '';
+    } else if (m[0].includes(':tab')) cur += '\t';
+    else if (m[0].includes(':br') || m[0].includes(':cr')) cur += '\n';
+    else cur += unescapeXml(m[1] ?? '');
+  }
+  segs.push(cur);
+  return segs;
+}
+
 /** Concatenate the visible text of one `<w:p>` paragraph: `w:t` runs plus
  *  `w:tab` (→ '\t') and `w:br`/`w:cr` (→ '\n'). Tag-name checks run before
  *  the `w:t` branch — `<w:tab/>` starts with the same `<w:t` prefix. */
 function paragraphText(p: string): string {
-  let out = '';
-  for (const m of p.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br\s*\/>|<w:cr\s*\/>/g)) {
-    if (m[0].includes(':tab')) out += '\t';
-    else if (m[0].includes(':br') || m[0].includes(':cr')) out += '\n';
-    else out += unescapeXml(m[1] ?? '');
-  }
-  return out;
+  return paragraphPageSegments(p)
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n') // a page break is not three blank lines
+    .trim();
+}
+
+/** True when the paragraph's pPr sets `w:pageBreakBefore` (no `w:val`
+ *  attribute, or a truthy one — `w:val="0"`/`"false"` opts out). */
+function pageBreakBefore(p: string): boolean {
+  const m = /<w:pageBreakBefore(?:\s[^>]*)?\/>/.exec(p);
+  if (!m) return false;
+  const val = /w:val="([^"]*)"/.exec(m[0])?.[1];
+  return val === undefined || (val !== '0' && val !== 'false');
 }
 
 /**
@@ -152,14 +183,23 @@ function extractTable(subtree: string): string[][] {
   return rows;
 }
 
-/** Emit heading/paragraph blocks for the plain-paragraph segments of the body. */
+/** Emit heading/paragraph blocks for the plain-paragraph segments of the body.
+ *  Explicit in-paragraph page breaks split the paragraph into consecutive
+ *  blocks (later ones carry `startPage`); `w:pageBreakBefore` marks the block
+ *  itself. */
 function emitParagraphs(seg: string, blocks: DocxBlock[]): void {
   for (const m of seg.matchAll(/<w:p(?:\s[^>]*)?>([\s\S]*?)<\/w:p>/g)) {
     const inner = m[1] ?? '';
+    const pageBreakFirst = pageBreakBefore(inner);
     const lvl = headingLevel(inner);
-    const text = paragraphText(inner).trim();
-    if (lvl && text) blocks.push({ type: 'heading', level: lvl, text });
-    else if (text) blocks.push({ type: 'paragraph', text });
+    const parts = paragraphPageSegments(inner);
+    for (let i = 0; i < parts.length; i++) {
+      const text = parts[i].trim();
+      if (!text) continue;
+      const startPage = pageBreakFirst && i === 0 ? true : i > 0;
+      if (i === 0 && lvl) blocks.push({ type: 'heading', level: lvl, text, ...(startPage ? { startPage } : {}) });
+      else blocks.push({ type: 'paragraph', text, ...(startPage ? { startPage } : {}) });
+    }
   }
 }
 
@@ -178,6 +218,39 @@ function parseDocxBody(xml: string): DocxBlock[] {
   return blocks;
 }
 
+/**
+ * Page geometry from the LAST body-level `w:sectPr`: `w:pgSz`/`w:pgMar` in
+ * twips → CSS px at 96 dpi (twips ÷ 15). A paged preview has ONE page box,
+ * so mixed per-section sizes are not modeled — the final section wins (the
+ * common case: uniform Letter/A4 throughout). Letter + 1" margins are the
+ * Word defaults when section properties are absent.
+ */
+function sectPrPage(xml: string): DocxPageBox {
+  const page = { ...DOCX_DEFAULT_PAGE };
+  // Last sectPr = the document's closing section properties; earlier ones
+  // close sections mid-document and are not modeled by the flat block list.
+  const sect = [...xml.matchAll(/<w:sectPr[\s>][\s\S]*?<\/w:sectPr>|<w:sectPr\b[^>]*\/>/g)].pop();
+  const s = sect?.[0];
+  if (!s) return page;
+  const num = (re: RegExp): number | null => {
+    const v = re.exec(s)?.[1];
+    return v && Number.isFinite(Number(v)) ? Number(v) : null;
+  };
+  const w = num(/<w:pgSz\b[^>]*\bw="(-?\d+)"/);
+  const h = num(/<w:pgSz\b[^>]*\bh="(-?\d+)"/);
+  if (w && w > 0) page.width = Math.round(w / 15);
+  if (h && h > 0) page.height = Math.round(h / 15);
+  const mt = num(/<w:pgMar\b[^>]*\btop="(\d+)"/);
+  const mr = num(/<w:pgMar\b[^>]*\bright="(\d+)"/);
+  const mb = num(/<w:pgMar\b[^>]*\bbottom="(\d+)"/);
+  const ml = num(/<w:pgMar\b[^>]*\bleft="(\d+)"/);
+  if (mt != null) page.marginTop = Math.round(mt / 15);
+  if (mr != null) page.marginRight = Math.round(mr / 15);
+  if (mb != null) page.marginBottom = Math.round(mb / 15);
+  if (ml != null) page.marginLeft = Math.round(ml / 15);
+  return page;
+}
+
 /** Parse a .docx (OOXML zip) into the normalized block model. */
 export async function parseDocx(buf: Buffer, name: string): Promise<DocxDoc> {
   const zip = await JSZip.loadAsync(buf);
@@ -186,7 +259,7 @@ export async function parseDocx(buf: Buffer, name: string): Promise<DocxDoc> {
   const xml = await doc.async('string');
   const blocks = parseDocxBody(xml);
   const title = blocks.find((b) => b.type === 'heading')?.text;
-  return { kind: 'docx', name, title: title || undefined, blocks };
+  return { kind: 'docx', name, title: title || undefined, blocks, page: sectPrPage(xml) };
 }
 
 // ── xlsx ────────────────────────────────────────────────────────────────────

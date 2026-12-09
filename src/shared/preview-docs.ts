@@ -22,7 +22,33 @@ export interface DocxBlock {
   text?: string;
   /** Table cells, row-major. Nested tables are flattened into their cell text. */
   rows?: string[][];
+  /**
+   * The block starts a new document page (`w:pageBreakBefore` or an
+   * explicit `w:br w:type="page"` immediately before it). Paged renderers
+   * (the .docx__page QA preview) honor it; plain viewers may ignore it.
+   */
+  startPage?: boolean;
 }
+
+/** Page geometry in CSS px at 96 dpi (OOXML twips ÷ 15). */
+export interface DocxPageBox {
+  width: number;
+  height: number;
+  marginTop: number;
+  marginRight: number;
+  marginBottom: number;
+  marginLeft: number;
+}
+
+/** Word's Letter default (12240×15840 twips, 1" margins = 96 px). */
+export const DOCX_DEFAULT_PAGE: DocxPageBox = {
+  width: 816,
+  height: 1056,
+  marginTop: 96,
+  marginRight: 96,
+  marginBottom: 96,
+  marginLeft: 96,
+};
 
 export interface DocxDoc {
   kind: 'docx';
@@ -30,6 +56,11 @@ export interface DocxDoc {
   /** First heading, when present (used as the doc-canvas title). */
   title?: string;
   blocks: DocxBlock[];
+  /**
+   * Page size + margins from the last `w:sectPr` (Letter defaults when
+   * absent). Drives the .docx__page paged preview and its QA viewport.
+   */
+  page?: DocxPageBox;
 }
 
 // ── xlsx ────────────────────────────────────────────────────────────────────

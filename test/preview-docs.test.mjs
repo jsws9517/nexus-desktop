@@ -523,3 +523,37 @@ test('text viewer: .txt / .log skip the gutter (plain data files read edge-to-ed
     el.remove();
   }
 });
+async function docxWithSectPrFixture() {
+  const zip = new JSZip();
+  zip.file('word/document.xml', `
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body>
+        <w:p><w:r><w:t>Page one</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Page two</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Two cont</w:t><w:br w:type="page"/><w:t>Page three</w:t></w:r></w:p>
+        <w:sectPr>
+          <w:pgSz w:w="11906" w:h="16838"/>
+          <w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800"/>
+        </w:sectPr>
+      </w:body>
+    </w:document>`);
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+
+test('parseDocx: sectPr page geometry (twips) + explicit page breaks become startPage blocks', async () => {
+  const doc = await parseDocx(await docxWithSectPrFixture(), 'paged.docx');
+  assert.equal(doc.kind, 'docx');
+  // A4 = 11906x16838 twips => 794x1123 px at 96dpi (/15). 1" margins = 1440 twips = 96px, 1.25" = 120px.
+  assert.deepEqual(doc.page, { width: 794, height: 1123, marginTop: 96, marginRight: 120, marginBottom: 96, marginLeft: 120 });
+  // "Page one" (no break), "Page two" (pageBreakBefore), then "Two cont" / "Page three" split by an inline page break.
+  const blocks = doc.blocks;
+  assert.deepEqual(blocks[0], { type: 'paragraph', text: 'Page one' });
+  assert.deepEqual(blocks[1], { type: 'paragraph', text: 'Page two', startPage: true });
+  assert.deepEqual(blocks[2], { type: 'paragraph', text: 'Two cont' });
+  assert.deepEqual(blocks[3], { type: 'paragraph', text: 'Page three', startPage: true });
+});
+
+test('parseDocx: defaults to Letter page box when sectPr is absent', async () => {
+  const doc = await parseDocx(await docxFixture(), 'test.docx');
+  assert.deepEqual(doc.page, { width: 816, height: 1056, marginTop: 96, marginRight: 96, marginBottom: 96, marginLeft: 96 });
+});

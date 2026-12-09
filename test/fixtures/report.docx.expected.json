@@ -46,5 +46,13 @@
         ]
       ]
     }
-  ]
+  ],
+  "page": {
+    "width": 816,
+    "height": 1056,
+    "marginTop": 96,
+    "marginRight": 96,
+    "marginBottom": 96,
+    "marginLeft": 96
+  }
 }
