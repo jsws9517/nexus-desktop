@@ -132,6 +132,28 @@ test('renderCacheKey changes with viewport / pack / content', () => {
   );
 });
 
+test('renderCacheKey changes with capture flag and fonts', () => {
+  const base = { content: 'abc', viewport: { width: 960, height: 540 }, rulesPack: 'slide' };
+  const k0 = renderCacheKey(base);
+  // capture=false must differ from the default (capture=true).
+  assert.notEqual(k0, renderCacheKey({ ...base, capture: false }));
+  // Explicit capture=true equals the default (omitted).
+  assert.equal(k0, renderCacheKey({ ...base, capture: true }), 'explicit true ≡ default');
+  // Different font sets must produce different keys.
+  const fonts = ['C:/fonts/Inter-Regular.woff2'];
+  assert.notEqual(k0, renderCacheKey({ ...base, fonts }));
+  assert.equal(
+    renderCacheKey({ ...base, fonts }),
+    renderCacheKey({ ...base, fonts: ['C:/fonts/Inter-Regular.woff2'] }),
+    'same fonts → same key',
+  );
+  assert.notEqual(
+    renderCacheKey({ ...base, fonts: ['C:/fonts/A.woff2'] }),
+    renderCacheKey({ ...base, fonts: ['C:/fonts/B.woff2'] }),
+    'different fonts → different keys',
+  );
+});
+
 // ── color math ──────────────────────────────────────────────────────────────
 
 test('parseRgba handles collector quadruples and css strings', () => {

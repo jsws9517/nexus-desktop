@@ -523,20 +523,30 @@ export interface RenderCacheKeySpec {
   size?: number;
   viewport: ViewportSpec;
   rulesPack: string;
+  /** Whether a PNG capture was written (affects what's stored, not the render itself —
+   *  but `capture: false` skips the write, so the key must reflect it to avoid
+   *  returning a stale path from a `capture: true` entry). */
+  capture?: boolean;
+  /** Font file paths injected as @font-face rules; different fonts → different layout. */
+  fonts?: string[];
 }
 
 /**
- * Render-cache key: content fingerprint + viewport + rules pack. A hit means
- * the exact same bytes rendered at the exact same viewport under the same
- * rules — safe to skip re-rendering entirely.
+ * Render-cache key: content fingerprint + viewport + rules pack + capture flag
+ * + font set. A hit means the exact same bytes rendered at the exact same
+ * viewport under the same rules with the same fonts — safe to skip
+ * re-rendering entirely.
  */
 export function renderCacheKey(spec: RenderCacheKeySpec): string {
+  const fontsKey = spec.fonts ? spec.fonts.join(',') : '';
   const base = [
     spec.content,
     spec.mtime !== undefined ? `m${Math.round(spec.mtime)}` : '',
     spec.size !== undefined ? `s${spec.size}` : '',
     `v${spec.viewport.width}x${spec.viewport.height}`,
     `p${spec.rulesPack}`,
+    `c${spec.capture ?? true}`,
+    `f${fontsKey}`,
   ].join('|');
   return contentFingerprint(base);
 }

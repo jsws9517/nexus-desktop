@@ -37,6 +37,8 @@ import {
   aHashDistance,
   aHashFromRgba,
   buildCollectorScript,
+  contentFingerprint,
+  renderCacheKey,
   type RenderMetricsSnapshot,
   type ViewportSpec,
 } from '../shared/render-metrics.js';
@@ -77,6 +79,13 @@ export interface RenderInspectSpec {
   capture?: boolean;
   /** Settle time after load, for chart libraries that paint on rAF. Default 400ms. */
   settleMs?: number;
+  /**
+   * Absolute paths to font files (woff2, ttf, otf, eot). Injected as
+   * `@font-face` rules (family = filename sans extension) before the
+   * `document.fonts.ready` wait, so the measurement is deterministic across
+   * machines regardless of installed system fonts.
+   */
+  fonts?: string[];
 }
 
 export interface RenderInspectResult {
@@ -148,6 +157,8 @@ interface ResolvedTarget {
   /** Temp copy to unlink afterwards (inline html only). */
   tempPath: string | null;
   result: RenderInspectResult;
+  /** For file inputs: the stat result (mtimeMs + size) used as the cache key. */
+  fileStat?: { mtimeMs: number; size: number };
 }
 
 // ── Service ─────────────────────────────────────────────────────────────────
@@ -157,6 +168,74 @@ class RenderServiceImpl {
   private sessionHardened = false;
   private idleTimer: NodeJS.Timeout | null = null;
   private queue: Promise<unknown> = Promise.resolve();
+
+  // ── LRU render cache ────────────────────────────────────────────────────
+  // In-memory, bounded; cleared on app restart (no disk persistence).
+  // Key: content hash + mtime/size + viewport + pack + capture + fonts.
+  // Hit → skip offscreen render entirely (findings/ahash/screenshotPath reused).
+  private static readonly CACHE_MAX = 32;
+  private cache = new Map<string, Omit<RenderInspectResult, 'durationMs'>>();
+  private cacheOrder: string[] = [];
+
+  private computeCacheKey(spec: RenderInspectSpec, target: ResolvedTarget): string {
+    const vp = viewportFor(spec);
+    const pack = pickRulesPack(spec.kind, spec.pack);
+    if (spec.target.source === 'file' && target.fileStat) {
+      return renderCacheKey({
+        content: '',
+        mtime: target.fileStat.mtimeMs,
+        size: target.fileStat.size,
+        viewport: vp,
+        rulesPack: pack,
+        capture: spec.capture !== false,
+        fonts: spec.fonts,
+      });
+    }
+    const html = spec.target.source === 'html' ? spec.target.html : '';
+    return renderCacheKey({
+      content: html,
+      viewport: vp,
+      rulesPack: pack,
+      capture: spec.capture !== false,
+      fonts: spec.fonts,
+    });
+  }
+
+  private cacheGet(key: string): Omit<RenderInspectResult, 'durationMs'> | null {
+    const entry = this.cache.get(key) ?? null;
+    if (entry) {
+      // Move to front (most recently used).
+      const idx = this.cacheOrder.indexOf(key);
+      if (idx > 0) {
+        this.cacheOrder.splice(idx, 1);
+        this.cacheOrder.unshift(key);
+      }
+    }
+    return entry;
+  }
+
+  private cacheSet(key: string, value: Omit<RenderInspectResult, 'durationMs'>): void {
+    if (this.cache.has(key)) {
+      const idx = this.cacheOrder.indexOf(key);
+      if (idx > 0) this.cacheOrder.splice(idx, 1);
+    } else if (this.cacheOrder.length >= RenderServiceImpl.CACHE_MAX) {
+      const evicted = this.cacheOrder.pop()!;
+      this.cache.delete(evicted);
+    }
+    this.cache.set(key, value);
+    this.cacheOrder.unshift(key);
+  }
+
+  /** Clear the in-memory render cache (exposed for tests and app-quit cleanup). */
+  clearRenderCache(): void {
+    this.cache.clear();
+    this.cacheOrder = [];
+  }
+
+  /** Number of entries currently in the render cache. */
+  renderCacheSize(): number {
+    return this.cache.size;
+  }
 
   /** FIFO: one inspect at a time; each waits for the previous to finish. */
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
@@ -204,9 +283,28 @@ class RenderServiceImpl {
     const fail = (error: string): RenderInspectResult => ({ ok: false, error, durationMs: Date.now() - t0 });
     try {
       const resolved = await this.resolveTarget(spec);
+      // LRU cache hit: same content + params already rendered — skip offscreen.
+      // The screenshot path from the original render is still valid (captures
+      // live in ~/.nexus/render/captures/, not in the temp inline dir).
+      const key = this.computeCacheKey(spec, resolved);
+      const cached = this.cacheGet(key);
+      if (cached && cached.ok) {
+        return { ...cached, durationMs: Date.now() - t0 };
+      }
       const win = await this.ensureWindow(viewportFor(spec));
       await this.runInspection(win, resolved, spec, t0);
       const out = resolved.result;
+      if (out.ok) {
+        this.cacheSet(key, {
+          ok: out.ok,
+          report: out.report,
+          summary: out.summary,
+          blocking: out.blocking,
+          screenshotPath: out.screenshotPath,
+          ahash: out.ahash,
+          snapshot: out.snapshot,
+        });
+      }
       return { ...out, durationMs: Date.now() - t0 };
     } catch (e) {
       // A wedged or crashed window must not leak into the next render.
@@ -240,7 +338,12 @@ class RenderServiceImpl {
           `only .html/.htm files can be rendered directly (got "${ext}"); pass html content with source=html, or use the docx/pdf geometry path for office files`,
         );
       }
-      return { loadPath: real, tempPath: null, result };
+      return {
+        loadPath: real,
+        tempPath: null,
+        result,
+        fileStat: { mtimeMs: st.mtimeMs, size: st.size },
+      };
     }
     // Inline html: render a temp copy so relative assets (when any) resolve
     // against a stable directory, and the window loads a real file:// URL.
@@ -369,14 +472,60 @@ class RenderServiceImpl {
         true,
       )
       .catch(() => {});
-    await withTimeout(
+
+    // Inject @font-face rules for explicitly requested font files so the
+    // measurement is independent of which system fonts are installed.
+    // family name = filename sans extension (Inter-Regular.woff2 → "Inter-Regular").
+    if (spec.fonts && spec.fonts.length > 0) {
+      const rules = spec.fonts
+        .map((p) => {
+          const base = p.split(/[\\/]/).pop()?.replace(/\.(woff2?|ttf|otf|eot)$/i, '') || 'font';
+          // Convert to a file:// URL; Windows drive paths need no special
+          // escaping in Chromium's file URL handling (file:///C:/path/file.woff2).
+          const url = p.replace(/\\/g, '/').startsWith('/')
+            ? `file://${p.replace(/\\/g, '/')}`
+            : `file:///${p.replace(/\\/g, '/')}`;
+          return `@font-face{font-family:'${base}';src:url('${url}');font-display:swap;}`;
+        })
+        .join('\n');
+      await wc
+        .executeJavaScript(
+          `(function (css) {
+            var s = document.createElement('style');
+            s.id = '__render_fonts__';
+            s.textContent = css;
+            (document.head || document.documentElement).appendChild(s);
+            return true;
+          })(${JSON.stringify(rules)})`,
+          true,
+        )
+        .catch(() => {});
+    }
+
+    // Wait for all @font-face rules to finish (CDN fonts are blocked by the
+    // session hardening, so this only resolves when local/base64 fonts load).
+    // Check status === 'loaded' to distinguish "all done" from "some failed."
+    const fontStatusRaw = await withTimeout(
       wc.executeJavaScript(
-        `document.fonts ? document.fonts.ready.then(function(){return 'ok'}) : Promise.resolve('no-api')`,
+        `(function () {
+          if (!document.fonts) return Promise.resolve({ status: 'no-api' });
+          return document.fonts.ready.then(function () {
+            return { status: document.fonts.status || 'ready' };
+          });
+        })()`,
         true,
       ),
       4_000,
       'font wait timed out (4s)',
-    ).catch(() => {});
+    ).catch((e: unknown) => ({ status: String(e).includes('timed out') ? 'timeout' : 'error' }));
+    const fontStatusStr: string =
+      typeof fontStatusRaw === 'object' && fontStatusRaw !== null && 'status' in fontStatusRaw
+        ? String((fontStatusRaw as Record<string, unknown>).status)
+        : String(fontStatusRaw);
+    if (fontStatusStr === 'timeout' || fontStatusStr === 'error') {
+      logger.warn(`[render-service] font wait issue: ${fontStatusStr} — layout may use fallback fonts`);
+    }
+
     const settleMs = spec.settleMs ?? 400;
     if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
 
@@ -433,6 +582,7 @@ class RenderServiceImpl {
 
   /** App-quit hook (idempotent; registered at module scope below). */
   shutdown(): void {
+    this.clearRenderCache();
     this.destroyWindow();
   }
 }

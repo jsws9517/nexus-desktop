@@ -46,6 +46,8 @@ export interface RenderInspectView {
   ahash?: string;
   durationMs?: number;
   hint?: string;
+  /** Font family names that were injected for this render (deterministic layout). */
+  fonts?: string[];
 }
 
 /** Model-facing shape of a compare (side `b` is the "after" verdict). */

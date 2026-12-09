@@ -56,10 +56,12 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
       'rule pack (overflow / contrast / tiny font / failed media / out-of-bounds / empty pages), ' +
       'captures a PNG screenshot, and returns a structured render artifact whose body holds ' +
       'ok/blocking/summary (error + warning counts with the top findings) / screenshotPath / ' +
-      'ahash / a repair hint. ' +
+      'ahash / fonts (injected @font-face families) / a repair hint. ' +
       'Use it to check layout (溢出/截断), readability (对比度/字号), and visual acceptance ' +
       '(视觉验收) of generated HTML/decks. source=file needs an .html path inside an allowed root; ' +
-      'source=html takes the markup inline. capture defaults to true (screenshotPath in the result).',
+      'source=html takes the markup inline. capture defaults to true (screenshotPath in the result). ' +
+      'fonts: pass absolute paths to woff2/ttf/otf files to inject as @font-face rules, ensuring ' +
+      'deterministic text layout regardless of installed system fonts.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -82,6 +84,11 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
         maxElements: { type: 'number', description: 'Element cap per page (default 300).' },
         capture: { type: 'boolean', description: 'Write the PNG capture to disk and compute its aHash (default true).' },
         settleMs: { type: 'number', description: 'Extra settle time for chart rAFs after load (default 400).' },
+        fonts: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Absolute paths to font files (woff2/ttf/otf). Injected as @font-face rules so measurement is deterministic regardless of installed system fonts.',
+        },
       },
       required: ['source'],
     },
@@ -144,6 +151,9 @@ function specFromArgs(a: Record<string, unknown>): RenderInspectSpec {
     maxElements: typeof a.maxElements === 'number' ? a.maxElements : undefined,
     capture: typeof a.capture === 'boolean' ? a.capture : undefined,
     settleMs: typeof a.settleMs === 'number' ? a.settleMs : undefined,
+    fonts: Array.isArray(a.fonts)
+      ? a.fonts.filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : undefined,
   };
   if (base.target.source === 'file' && !base.target.path) {
     throw new Error('source=file requires a non-empty path');
@@ -169,7 +179,7 @@ function compareSide(v: unknown, side: 'a' | 'b'): Record<string, unknown> {
 // snapshot never crosses to the model — it stays on the main-process side
 // where the visual acceptance gate consumes it.
 
-function inspectForModel(r: RenderInspectResult): RenderInspectView {
+function inspectForModel(r: RenderInspectResult, spec?: RenderInspectSpec): RenderInspectView {
   const out: RenderInspectView = {
     ok: r.ok,
     durationMs: r.durationMs,
@@ -182,19 +192,28 @@ function inspectForModel(r: RenderInspectResult): RenderInspectView {
   out.summary = r.summary as RenderInspectView['summary'];
   if (r.screenshotPath) out.screenshotPath = r.screenshotPath;
   if (r.ahash) out.ahash = r.ahash;
+  if (spec?.fonts?.length) {
+    out.fonts = spec.fonts.map((p) =>
+      p.split(/[\\/]/).pop()?.replace(/\.(woff2?|ttf|otf|eot)$/i, '') ?? p,
+    );
+  }
   return out;
 }
 
-function compareForModel(r: RenderCompareResult): RenderCompareView {
+function compareForModel(
+  r: RenderCompareResult,
+  specA?: RenderInspectSpec,
+  specB?: RenderInspectSpec,
+): RenderCompareView {
   const out: RenderCompareView = { ok: r.ok, durationMs: r.durationMs };
   if (!r.ok) {
     out.error = r.error;
-    out.a = r.a ? inspectForModel(r.a) : undefined;
-    out.b = r.b ? inspectForModel(r.b) : undefined;
+    out.a = r.a ? inspectForModel(r.a, specA) : undefined;
+    out.b = r.b ? inspectForModel(r.b, specB) : undefined;
     return out;
   }
-  out.a = r.a ? inspectForModel(r.a) : undefined;
-  out.b = r.b ? inspectForModel(r.b) : undefined;
+  out.a = r.a ? inspectForModel(r.a, specA) : undefined;
+  out.b = r.b ? inspectForModel(r.b, specB) : undefined;
   out.similar = r.similar;
   out.hashDistance = r.hashDistance;
   const diff = r.diff as CompareDiff | undefined;
@@ -216,7 +235,7 @@ export async function callRenderTool(name: string, args: unknown): Promise<Rende
       // Envelope, not bare JSON: chat mounts a render card and the My
       // Artifacts index picks the row up through the shared protocol.
       return {
-        content: renderInspectContent(inspectForModel(r), targetLabelOf(spec)),
+        content: renderInspectContent(inspectForModel(r, spec), targetLabelOf(spec)),
         isError: !r.ok,
       };
     }
@@ -227,7 +246,7 @@ export async function callRenderTool(name: string, args: unknown): Promise<Rende
       const r = await renderService.compare(specA, specB, maxDist);
       return {
         content: renderCompareContent(
-          compareForModel(r),
+          compareForModel(r, specA, specB),
           targetLabelOf(specA),
           targetLabelOf(specB),
         ),
