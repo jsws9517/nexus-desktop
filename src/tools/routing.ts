@@ -201,6 +201,7 @@ const DESKTOP_ROUTING: Record<string, ToolRouting> = {
   // T7 office write family
   'docx.write': { group: 'data', keywords: ['写word', '生成word', '写文档', '导出文档', 'word文档', 'docx', '写报告', '生成报告', 'office.write'] },
   'pptx.write': { group: 'data', keywords: ['写ppt', '生成ppt', '写演示文稿', '导出ppt', 'powerpoint', 'pptx', '幻灯片', '生成幻灯片', 'office.write'] },
+  'slides.write': { group: 'data', keywords: ['写幻灯片', '生成幻灯片html', 'html幻灯片', '演示文稿html', 'slide', 'deck', 'presentation', 'slides', 'html ppt', 'office.write'] },
   'pdf.write': { group: 'data', keywords: ['写pdf', '生成pdf', '导出pdf', 'pdf文档', 'pdf写入', 'office.write'] },
 
   // T7 office read family (doc-extract extractor; closes the "no docx reader"

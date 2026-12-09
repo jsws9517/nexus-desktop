@@ -235,3 +235,104 @@ test('T7: office-write tools return needs_package when package is not installed'
     assert.equal(parsed.install, 'office-write');
   }
 });
+
+// ── T8 slides.write (HTML deck, render-inspectable, pptx dual-track) ─────
+
+const { callSlidesTool, SLIDES_TOOLS, buildSlidesHtml } = await import(
+  pathToFileURL(join(dist, 'skills', 'slides.js'))
+);
+
+test('T8: slides.write is registered as a skill tool', () => {
+  assert.ok(SLIDES_TOOLS.has('slides.write'));
+});
+
+test('T8: buildSlidesHtml emits a self-contained, render-inspectable deck', () => {
+  const html = buildSlidesHtml({
+    path: 'unused.html',
+    title: 'Q3 Report',
+    slides: [
+      { title: 'Q3 Report', bullets: ['Growth'] },
+      {
+        title: 'Sales',
+        bullets: ['Jan <b>120</b>', 'Feb &amp; more'],
+        layout: 'content',
+        notes: 'speaker says this',
+      },
+      { layout: 'blank' },
+    ],
+  });
+  // Deterministic structure render_inspect(kind='slide') expects.
+  assert.equal((html.match(/<section data-role="slide"/g) ?? []).length, 3);
+  assert.match(html, /data-role="slides"/);
+  // Default viewport: 960x540 fixed canvas.
+  assert.match(html, /width:\s*960px;\s*height:\s*540px/);
+  // First slide is the title layout (h1[data-role=title]).
+  assert.match(html, /<h1 data-role="title"[^>]*>Q3 Report<\/h1>/);
+  // HTML escaping: bullet markup must not inject DOM.
+  assert.match(html, /Jan &lt;b&gt;120&lt;\/b&gt;/);
+  assert.match(html, /Feb &amp;amp; more/);
+  // Speaker notes ride in a data attribute only.
+  assert.match(html, /data-notes="speaker says this"/);
+  // No external resources — fully self-contained.
+  assert.doesNotMatch(html, /<link|<script src|url\(\s*["']?https?:/i);
+  // Theme defaults are materialized, never empty.
+  assert.match(html, /background:#2563eb|color:#2563eb/);
+});
+
+test('T8: custom viewport and partial theme never emit empty CSS values', () => {
+  const html = buildSlidesHtml({
+    path: 'unused.html',
+    slides: [{ title: 'S', layout: 'content' }],
+    theme: { primary: '#ff0000' }, // background/fontFamily intentionally omitted
+    width: 800,
+    height: 450,
+  });
+  assert.match(html, /width:\s*800px;\s*height:\s*450px/);
+  assert.match(html, /color:#ff0000/);
+  // Omitted theme fields fall back to defaults — no `background:;`-style
+  // empty declarations (colon + optional spaces straight into a terminator).
+  assert.doesNotMatch(html, /:\s*;|:\s*$/, 'no empty CSS values');
+});
+
+test('T8: slides.write writes a deck to an authorized path', async () => {
+  const outPath = join(workDir, 't8-deck.html');
+  const res = await callSlidesTool(
+    'slides.write',
+    {
+      path: outPath,
+      title: 'T8 Deck',
+      slides: [
+        { title: 'T8 Deck' },
+        { title: 'Data', bullets: ['a', 'b'], layout: 'two-column' },
+      ],
+    },
+    ctx,
+  );
+  assert.ok(!res.isError, res.content);
+  const art = parseArtifactContent(res.content);
+  assert.equal(art?.type, 'ppt');
+  assert.equal(art?.body.slideCount, 2);
+  assert.equal(art?.body.path, outPath);
+  assert.deepEqual(art?.refs, [{ kind: 'file', path: outPath }]);
+  const { existsSync: ex, readFileSync: rf, rmSync: rm } = await import('node:fs');
+  assert.ok(ex(outPath), 'deck file must exist on disk');
+  const html = rf(outPath, 'utf-8');
+  assert.match(html, /<title>T8 Deck<\/title>/);
+  // The QA hint tells the model how to close the loop deterministically.
+  assert.match(String(art?.body.qaHint), /render_inspect/);
+  assert.match(String(art?.body.qaHint), /slide/);
+  rm(outPath, { force: true });
+});
+
+test('T8: slides.write rejects an empty slide list', async () => {
+  const res = await callSlidesTool('slides.write', { path: join(workDir, 'x.html'), slides: [] }, ctx);
+  assert.ok(res.isError, 'must fail without slides');
+  const art = parseArtifactContent(res.content);
+  assert.equal(art?.status, 'error');
+  assert.match(String(art?.error ?? art?.body.error), /at least one slide/i);
+});
+
+test('T8: slides.write unknown tool name errors', async () => {
+  const res = await callSlidesTool('slides.read', {}, ctx);
+  assert.ok(res.isError);
+});
