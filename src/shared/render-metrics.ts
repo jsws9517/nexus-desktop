@@ -111,6 +111,13 @@ export interface CollectorOptions {
   maxElementsPerPage?: number;
   /** The viewport the host sized the offscreen window to (echoed verbatim). */
   viewport?: ViewportSpec;
+  /**
+   * Interactive drill-down: a selector that restricts the measurement to a
+   * single element subtree (one slide of a deck, one section of a page).
+   * Every match becomes one "page" of the snapshot, replacing `pageSelector`
+   * when present. A no-match focus falls back to `pageSelector`/`body`.
+   */
+  focusSelector?: string;
 }
 
 // ── Collector script (stringified, executed in the offscreen page) ────────
@@ -125,6 +132,7 @@ const COLLECTOR_BODY = `
 (function __NEXUS_COLLECT__(opts) {
   opts = opts || {};
   const pageSelector = opts.pageSelector || 'body';
+  const focusSelector = opts.focusSelector || '';
   const maxPer = opts.maxElementsPerPage || 300;
   const now = Date.now();
 
@@ -210,9 +218,15 @@ const COLLECTOR_BODY = `
   const allSelector = 'h1,h2,h3,h4,h5,h6,p,li,span,a,label,td,th,dt,dd,blockquote,pre,code,figcaption,summary,button,img,video,audio,canvas,svg,section,article,header,footer,div,table,form,ul,ol,nav,main,figure';
   let failedMedia = 0;
 
-  const pageEls = pageSelector && pageSelector !== 'body'
-    ? Array.from(document.querySelectorAll(pageSelector))
-    : [body];
+  // Focus wins: a no-match focusSelector yields an empty list, which the
+  // existing guard below degrades to [body] — the host still measures
+  // something deterministic, and the cache key carries the focus string so a
+  // stale full-deck snapshot never masquerades as the focus one.
+  const pageEls = focusSelector
+    ? Array.from(document.querySelectorAll(focusSelector))
+    : (pageSelector && pageSelector !== 'body'
+      ? Array.from(document.querySelectorAll(pageSelector))
+      : [body]);
   const pages = [];
 
   (pageEls.length ? pageEls : [body]).forEach((pageEl, index) => {
@@ -344,6 +358,7 @@ export function buildCollectorScript(opts: CollectorOptions = {}): string {
     pageSelector: opts.pageSelector || 'body',
     maxElementsPerPage: opts.maxElementsPerPage ?? 300,
     viewport: opts.viewport,
+    focusSelector: opts.focusSelector,
   };
   return COLLECTOR_BODY + ')(' + JSON.stringify(o) + ');';
 }
@@ -529,6 +544,9 @@ export interface RenderCacheKeySpec {
   capture?: boolean;
   /** Font file paths injected as @font-face rules; different fonts → different layout. */
   fonts?: string[];
+  /** Focus selector restricting measurement to an element subtree; different
+   *  focus → different snapshot, so it must differ the key. */
+  focus?: string;
 }
 
 /**
@@ -547,6 +565,7 @@ export function renderCacheKey(spec: RenderCacheKeySpec): string {
     `p${spec.rulesPack}`,
     `c${spec.capture ?? true}`,
     `f${fontsKey}`,
+    `z${spec.focus ?? ''}`,
   ].join('|');
   return contentFingerprint(base);
 }

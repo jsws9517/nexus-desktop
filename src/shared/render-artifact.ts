@@ -48,6 +48,8 @@ export interface RenderInspectView {
   hint?: string;
   /** Font family names that were injected for this render (deterministic layout). */
   fonts?: string[];
+  /** Focus selector that restricted this measurement to an element subtree. */
+  focus?: string;
 }
 
 /** Model-facing shape of a compare (side `b` is the "after" verdict). */

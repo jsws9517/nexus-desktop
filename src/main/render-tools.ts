@@ -61,7 +61,10 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
       '(视觉验收) of generated HTML/decks. source=file needs an .html path inside an allowed root; ' +
       'source=html takes the markup inline. capture defaults to true (screenshotPath in the result). ' +
       'fonts: pass absolute paths to woff2/ttf/otf files to inject as @font-face rules, ensuring ' +
-      'deterministic text layout regardless of installed system fonts.',
+      'deterministic text layout regardless of installed system fonts. ' +
+      'focus: drill into one element subtree (a single slide of a deck) instead of the whole ' +
+      'document — the interactive half of perception: re-lint one slide after fixing it, ' +
+      'without re-capturing every page.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -88,6 +91,10 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
           type: 'array',
           items: { type: 'string' },
           description: 'Absolute paths to font files (woff2/ttf/otf). Injected as @font-face rules so measurement is deterministic regardless of installed system fonts.',
+        },
+        focus: {
+          type: 'string',
+          description: 'Interactive drill-down: a CSS selector restricting the measurement to one element subtree (e.g. "section[data-index=3]" for the third slide of a deck). Replaces pageSelector; a no-match focus falls back to the full document. Use it to inspect a single slide of a large deck without re-capturing all pages.',
         },
       },
       required: ['source'],
@@ -122,6 +129,7 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
             kind: { type: 'string', enum: PACK_ENUM },
             width: { type: 'number' },
             height: { type: 'number' },
+            focus: { type: 'string', description: 'Drill into one element subtree on this side.' },
           },
           required: ['source'],
         },
@@ -154,6 +162,7 @@ function specFromArgs(a: Record<string, unknown>): RenderInspectSpec {
     fonts: Array.isArray(a.fonts)
       ? a.fonts.filter((v): v is string => typeof v === 'string' && v.length > 0)
       : undefined,
+    focusSelector: typeof a.focus === 'string' && a.focus ? a.focus : undefined,
   };
   if (base.target.source === 'file' && !base.target.path) {
     throw new Error('source=file requires a non-empty path');
@@ -197,6 +206,7 @@ function inspectForModel(r: RenderInspectResult, spec?: RenderInspectSpec): Rend
       p.split(/[\\/]/).pop()?.replace(/\.(woff2?|ttf|otf|eot)$/i, '') ?? p,
     );
   }
+  if (spec?.focusSelector) out.focus = spec.focusSelector;
   return out;
 }
 

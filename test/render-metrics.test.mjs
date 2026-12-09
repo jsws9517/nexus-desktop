@@ -42,6 +42,19 @@ test('buildCollectorScript output is syntactically valid JS', () => {
   assert.doesNotThrow(() => new Function(script));
 });
 
+test('buildCollectorScript inlines a focus selector for the drill-down run', () => {
+  const script = buildCollectorScript({ focusSelector: 'section[data-index="3"]' });
+  // JSON.stringify escapes the inner quotes, so the emitted text is
+  // "section[data-index=\"3\"]" — match the backslashes literally.
+  assert.match(script, /"focusSelector":"section\[data-index=\\"3\\"\]/);
+  // No focus → the option is omitted from the inlined JSON (JSON.stringify
+  // drops undefined), so a plain run's options tail is unchanged. (The word
+  // "focusSelector" still appears in the IIFE body itself — assert the tail.)
+  assert.match(buildCollectorScript(), /\)\(\{"pageSelector":"body","maxElementsPerPage":300\}\);$/);
+  // The emitted code still parses with a focus inlined.
+  assert.doesNotThrow(() => new Function(script));
+});
+
 test('collector template carries the metrics contract fields', () => {
   const t = collectorTemplateForTest();
   for (const field of ['scrollW', 'clientW', 'clippedX', 'fontSize', 'effectiveBg', 'failedMedia', 'fontsReady', 'kind', 'textLength']) {
@@ -152,6 +165,19 @@ test('renderCacheKey changes with capture flag and fonts', () => {
     renderCacheKey({ ...base, fonts: ['C:/fonts/B.woff2'] }),
     'different fonts → different keys',
   );
+});
+
+test('renderCacheKey changes with the focus selector (drill-down isolation)', () => {
+  const base = { content: 'abc', viewport: { width: 960, height: 540 }, rulesPack: 'slide' };
+  const k0 = renderCacheKey(base);
+  // A focus run must never hit the full-document cache entry, and vice versa.
+  assert.notEqual(k0, renderCacheKey({ ...base, focus: 'section[data-index="3"]' }));
+  assert.notEqual(
+    renderCacheKey({ ...base, focus: 'section[data-index="3"]' }),
+    renderCacheKey({ ...base, focus: 'section[data-index="4"]' }),
+  );
+  // Explicit empty focus ≡ omitted.
+  assert.equal(k0, renderCacheKey({ ...base, focus: '' }));
 });
 
 // ── color math ──────────────────────────────────────────────────────────────

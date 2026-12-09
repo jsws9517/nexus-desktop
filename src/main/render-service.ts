@@ -86,6 +86,13 @@ export interface RenderInspectSpec {
    * machines regardless of installed system fonts.
    */
   fonts?: string[];
+  /**
+   * Interactive drill-down: a CSS selector restricting the measurement to a
+   * single element subtree (one slide of a deck, one card on a page). When
+   * set it replaces `pageSelector`; a no-match focus falls back to
+   * `pageSelector`/`body`. Part of the cache key.
+   */
+  focusSelector?: string;
 }
 
 export interface RenderInspectResult {
@@ -203,6 +210,7 @@ class RenderServiceImpl {
         rulesPack: pack,
         capture: spec.capture !== false,
         fonts: spec.fonts,
+        focus: spec.focusSelector,
       });
     }
     const html = spec.target.source === 'html' ? spec.target.html : '';
@@ -212,6 +220,7 @@ class RenderServiceImpl {
       rulesPack: pack,
       capture: spec.capture !== false,
       fonts: spec.fonts,
+      focus: spec.focusSelector,
     });
   }
 
@@ -530,6 +539,7 @@ class RenderServiceImpl {
         pageSelector: spec.pageSelector,
         maxElementsPerPage: spec.maxElements,
         viewport: viewportFor(spec),
+        focusSelector: spec.focusSelector,
       }),
       true,
     )) as RenderMetricsSnapshot;
