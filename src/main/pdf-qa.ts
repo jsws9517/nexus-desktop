@@ -1,10 +1,11 @@
 /**
  * PDF visual QA — the `pdf-qa` native package.
  *
- * A plugin-style mount at `~/.nexus/native/extractors/pdf-qa/`, a sibling of
- * `office-write`. It is desktop-owned (no nexus-coder CATALOG bump, no CLI),
- * so it can be installed from the GUI ("Settings → Native Packages") by users
- * who never touch the coder CLI.
+ * A plugin-style mount at `~/.nexus/native/desktop/` — a desktop-only
+ * namespace, distinct from the CLI/agent `native/extractors/` dir, so the
+ * extractor scan never sees it. It is desktop-owned (no nexus-coder CATALOG
+ * bump, no CLI), so it can be installed from the GUI ("Settings → Native
+ * Packages") by users who never touch the coder CLI.
  *
  * The package is a THIN pdfjs driver: its `index.mjs` runs pdfjs and returns
  * native per-page text items (transform matrix + text-space size + string).
@@ -28,12 +29,16 @@ import { logger } from '../shared/logger.js';
 
 // ── package layout ─────────────────────────────────────────────────────────
 
-function nativeExtractorsDir(): string {
+function nativeDesktopDir(): string {
   const home = process.env.HOME || process.env.USERPROFILE || homedir();
-  return join(home, '.nexus', 'native', 'extractors');
+  return join(home, '.nexus', 'native', 'desktop');
 }
 
-export const PDFQA_PKG_DIR = join(nativeExtractorsDir(), 'pdf-qa');
+// The pdf-qa package lives at ~/.nexus/native/desktop/ — this directory IS the
+// package (index.mjs + vendor/pdfjs/ directly inside it). It is a desktop-only
+// namespace, deliberately NOT under native/extractors/ so the CLI/agent
+// extractor scan never discovers it.
+export const PDFQA_PKG_DIR = nativeDesktopDir();
 export const PDFQA_ENTRY = join(PDFQA_PKG_DIR, 'index.mjs');
 
 const PDFJS_VERSION = '6.5.438';
@@ -149,10 +154,10 @@ import { fileURLToPath } from 'node:url';
 
 const here = new URL('.', import.meta.url);
 // vendor/pdfjs/ (offline) wins over node_modules/pdfjs-dist/ (npm install).
-// This is a cheap fs probe; it must NOT load pdfjs — the module body has to
-// stay side-effect-free because the agent worker imports every index.mjs under
-// ~/.nexus/native/extractors/ at startup (the extractor scan) and must not
-// pull pdfjs into itself or record a spurious "failed package" entry.
+// This is a cheap fs probe; it must NOT load pdfjs. The module body stays
+// side-effect-free so the desktop's lazy loadPdfQa() (run only on the .pdf
+// inspect path) never pulls pdfjs in at import time — keeping app startup ~0
+// and avoiding pdfjs for all non-PDF work.
 const base = [
   new URL('vendor/pdfjs/', here),
   new URL('node_modules/pdfjs-dist/', here),

@@ -3,7 +3,7 @@
  * contract that `lintPdfGeometry` (src/shared/design-lint.ts) consumes.
  *
  * The pdfjs call itself lives in the native `pdf-qa` package
- * (`~/.nexus/native/extractors/pdf-qa/index.mjs`), which drives pdfjs and
+ * (`~/.nexus/native/desktop/index.mjs`), which drives pdfjs and
  * returns *native* per-page text items (transform matrix + text-space
  * width/height + the string). This module owns the matrix → user-space math
  * and empty-item filtering, so the geometry pipeline is deterministic and

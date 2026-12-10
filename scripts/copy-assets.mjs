@@ -61,7 +61,7 @@ if (existsSync(katexFonts)) {
 }
 // pdfjs trimmed subset, vendored for the pdf-qa native package's OFFLINE install.
 // The desktop's installer (src/main/pdf-qa.ts) copies this into
-// ~/.nexus/native/extractors/pdf-qa/vendor/pdfjs/ when the user clicks install,
+// ~/.nexus/native/desktop/vendor/pdfjs/ when the user clicks install,
 // so PDF visual QA works without npm. Only the min core + worker + CJK cmaps +
 // standard-font baseline ship; the viewer/web, image_decoders, maps, and the
 // unmin builds are deliberately left out.

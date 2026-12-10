@@ -55,8 +55,9 @@ test('adapter template is a self-contained pdfjs driver', () => {
   // native items only — the geometry math is NOT in the adapter
   assert.doesNotMatch(src, /pdfjsPagesToGeometry/);
   // pdfjs is loaded lazily: the module body must stay side-effect-free so the
-  // agent worker's extractor scan (which imports every index.mjs under
-  // extractors/) never pulls pdfjs in or records a spurious "failed" entry.
+  // desktop's lazy loadPdfQa() never pulls pdfjs in at import time (keeps app
+  // startup ~0). The package lives at ~/.nexus/native/desktop/ (NOT the RAG
+  // native/extractors/ dir), so the worker extractor scan can't see it.
   assert.match(src, /async function loadPdfjs/);
   assert.doesNotMatch(src, /^const pdfjs = await import/m);
   assert.doesNotMatch(src, /^if \(!base\)/m);
