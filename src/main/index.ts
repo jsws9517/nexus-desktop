@@ -24,6 +24,7 @@ import {
 } from './automation-runner.js';
 import { createDesktopState } from './desktop-state.js';
 import { pdfQaStatus, installPdfQa } from './pdf-qa.js';
+import { listNativePackages, installNativePackage } from './native-packages.js';
 import { cleanupStaleToolResultSpills } from './cache-cleanup.js';
 import type { AgentEvent } from '../agent-service.js';
 import { logger } from '../shared/logger.js';
@@ -964,6 +965,8 @@ if (gotLock) {
       setRenderPdfQa: desktopState.setRenderPdfQa,
       pdfQaStatus,
       installPdfQa,
+      listNativePackages,
+      installNativePackage,
       getPinnedIds: desktopState.getPinnedIds,
       setPinnedIds: desktopState.setPinnedIds,
       getMinimizeToTray: desktopState.getMinimizeToTray,

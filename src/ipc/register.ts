@@ -21,6 +21,7 @@ import type { ResourceMonitor, ResourceState } from '../main/resource-monitor.js
 import { Updater } from '../main/updater.js';
 import { CoreUpdateManager } from '../core-overlay/manager.js';
 import { getRepoGitStatus, type RepoStatusResult } from '../main/git-internal.js';
+import type { NativePackageInfo, NativePackageInstallResult } from '../main/native-packages.js';
 import {
   getRepoDiff,
   findRepoRoot,
@@ -187,6 +188,19 @@ export interface IpcContext extends DesktopStateAccess {
   pdfQaStatus: () => { installed: boolean; source?: 'vendored' | 'npm' };
   /** Install the pdf-qa native package (offline-first, no restart). */
   installPdfQa: () => Promise<{ ok: boolean; source: 'vendored' | 'npm'; error?: string }>;
+  /**
+   * Every desktop-deployable native extension package with its live status.
+   * Superset of `pdfQaStatus` — the renderer's Native Packages section renders
+   * one card per entry from this, so the desktop is a full CLI-free deploy
+   * surface (doc-extract / office-write via core, pdf-qa desktop-owned).
+   */
+  listNativePackages: () => NativePackageInfo[];
+  /**
+   * Install a deployable native package by name (idempotent). CATALOG packages
+   * (`doc-extract` / `office-write`) route through the core `NativeManager`;
+   * `pdf-qa` uses the desktop offline installer.
+   */
+  installNativePackage: (name: string) => Promise<NativePackageInstallResult>;
 }
 
 /**
@@ -643,6 +657,22 @@ export function registerIpc(ctx: IpcContext): void {
   // Native packages (pdf-qa): status + desktop-owned install (offline-first).
   ipcMain.handle(CHANNELS.pdfQaStatus, () => ctx.pdfQaStatus());
   ipcMain.handle(CHANNELS.installPdfQa, () => ctx.installPdfQa());
+
+  // Generic native-packages surface: list every deployable extension capability
+  // with live status, and install any of them. The Settings "Native Packages"
+  // section renders one card per entry — making the desktop a complete,
+  // CLI-free deploy surface for the core's extension packages (doc-extract /
+  // office-write) plus the desktop-owned pdf-qa.
+  ipcMain.handle(CHANNELS.listNativePackages, (): NativePackageInfo[] => ctx.listNativePackages());
+  ipcMain.handle(
+    CHANNELS.installNativePackage,
+    (_e, name: unknown): Promise<NativePackageInstallResult> => {
+      if (typeof name !== 'string' || name.length === 0) {
+        return Promise.resolve({ ok: false, error: 'package name must be a non-empty string' });
+      }
+      return ctx.installNativePackage(name);
+    },
+  );
 
   // E3: pinned sessions + minimize-to-tray, persisted to desktop.json.
   ipcMain.handle(CHANNELS.getPinned, (): string[] => ctx.getPinnedIds());

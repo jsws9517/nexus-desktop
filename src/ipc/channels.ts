@@ -161,6 +161,12 @@ export const CHANNELS = {
   // + the pdf-qa feature switch (persisted in desktop.json).
   pdfQaStatus: 'nexus:pdfQaStatus',
   installPdfQa: 'nexus:installPdfQa',
+  // Generic native-packages surface: list every deployable extension capability
+  // (core CATALOG pkgs + desktop-owned pdf-qa) with live status, and install
+  // any of them in-app — the complete CLI-free deploy path for a desktop-only
+  // user.
+  listNativePackages: 'nexus:listNativePackages',
+  installNativePackage: 'nexus:installNativePackage',
 
   // renderer → main: main-local (no worker round-trip) channels.
   openSession: 'nexus:openSession',

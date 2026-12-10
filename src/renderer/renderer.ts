@@ -584,6 +584,14 @@ declare global {
       setRenderPdfQa(enabled: boolean): Promise<{ ok: boolean }>;
       pdfQaStatus(): Promise<{ installed: boolean; source?: 'vendored' | 'npm'; version?: string }>;
       installPdfQa(): Promise<{ ok: boolean; source: 'vendored' | 'npm'; error?: string }>;
+      listNativePackages(): Promise<Array<{
+        name: string;
+        kind: 'extractor' | 'plugin' | 'desktop';
+        installable: boolean;
+        installed: boolean;
+        source?: string;
+      }>>;
+      installNativePackage(name: string): Promise<{ ok: boolean; message?: string; error?: string }>;
       getPinned(): Promise<string[]>;
       setPinned(ids: string[]): Promise<{ ok: boolean }>;
       getMinimizeToTray(): Promise<boolean>;
@@ -7402,25 +7410,77 @@ async function buildNativePackagesSection(container?: HTMLElement): Promise<void
   hint.textContent = t('nativePackagesHint');
   target.appendChild(hint);
 
-  // pdf-qa card.
+  // The main process owns the package catalogue + live status; the renderer maps
+  // each machine `name` to localised label/description and each `kind` to a short
+  // capability tag, so the cards render in the active UI language without the
+  // main process leaking any strings. Unknown names still get a bare card.
+  const COPY: Record<string, { labelKey: string; descKey: string; kindKey: string }> = {
+    'pdf-qa': { labelKey: 'pdfQaLabel', descKey: 'pdfQaHint', kindKey: 'nativePkgKindDesktop' },
+    'doc-extract': { labelKey: 'docExtractLabel', descKey: 'docExtractDesc', kindKey: 'nativePkgKindExtractor' },
+    'office-write': { labelKey: 'officeWriteLabel', descKey: 'officeWriteDesc', kindKey: 'nativePkgKindPlugin' },
+  };
+
+  let packages: Array<{
+    name: string;
+    kind: 'extractor' | 'plugin' | 'desktop';
+    installable: boolean;
+    installed: boolean;
+    source?: string;
+  }>;
+  try {
+    packages = await window.nexusDesktop.listNativePackages();
+  } catch (err) {
+    const errBox = document.createElement('div');
+    errBox.className = 'pkg-msg err';
+    errBox.textContent = t('nativePkgListFailed') + errText(err);
+    target.appendChild(errBox);
+    return;
+  }
+
+  for (const pkg of packages) {
+    buildNativePackageCard(target, pkg, COPY[pkg.name]);
+  }
+}
+
+function buildNativePackageCard(
+  target: HTMLElement,
+  pkg: {
+    name: string;
+    kind: 'extractor' | 'plugin' | 'desktop';
+    installable: boolean;
+    installed: boolean;
+    source?: string;
+  },
+  copy?: { labelKey: string; descKey: string; kindKey: string },
+): void {
+  const c = copy ?? {
+    labelKey: '',
+    descKey: '',
+    kindKey: pkg.kind === 'desktop' ? 'nativePkgKindDesktop' : pkg.kind === 'plugin' ? 'nativePkgKindPlugin' : 'nativePkgKindExtractor',
+  };
+
   const card = document.createElement('div');
   card.className = 'pkg-card';
   target.appendChild(card);
 
   const head = document.createElement('div');
   head.className = 'pkg-head';
+  const kindTag = document.createElement('span');
+  kindTag.className = 'pkg-kind';
+  kindTag.textContent = t(c.kindKey);
   const pkgTitle = document.createElement('span');
   pkgTitle.className = 'pkg-title';
-  pkgTitle.textContent = t('pdfQaLabel');
+  pkgTitle.textContent = c.labelKey ? t(c.labelKey) : pkg.name;
   const badge = document.createElement('span');
   badge.className = 'pkg-badge pkg-badge-off';
+  head.appendChild(kindTag);
   head.appendChild(pkgTitle);
   head.appendChild(badge);
   card.appendChild(head);
 
   const desc = document.createElement('div');
   desc.className = 'pkg-desc';
-  desc.textContent = t('pdfQaHint');
+  desc.textContent = c.descKey ? t(c.descKey) : '';
   card.appendChild(desc);
 
   const actions = document.createElement('div');
@@ -7433,13 +7493,15 @@ async function buildNativePackagesSection(container?: HTMLElement): Promise<void
 
   let toggleHost: HTMLElement | null = null;
 
-  const setBadge = (installed: boolean, source?: 'vendored' | 'npm'): void => {
+  const setBadge = (installed: boolean, source?: string): void => {
     badge.className = installed ? 'pkg-badge pkg-badge-on' : 'pkg-badge pkg-badge-off';
     badge.textContent = !installed
-      ? t('pdfQaNotInstalled')
+      ? t('nativePkgNotInstalled')
       : source === 'npm'
-        ? t('pdfQaInstalledNpm')
-        : t('pdfQaInstalledVendored');
+        ? t('nativePkgSourceNpm')
+        : source === 'vendored'
+          ? t('nativePkgSourceVendored')
+          : t('nativePkgSourceExtractors');
   };
 
   const buildActions = (installed: boolean): void => {
@@ -7449,25 +7511,37 @@ async function buildNativePackagesSection(container?: HTMLElement): Promise<void
       toggleHost = null;
     }
     if (!installed) {
+      if (!pkg.installable) {
+        const na = document.createElement('span');
+        na.className = 'pkg-msg';
+        na.textContent = t('nativePkgNotInstalled');
+        actions.appendChild(na);
+        return;
+      }
       const installBtn = document.createElement('button');
       installBtn.className = 'btn primary small';
-      installBtn.textContent = t('pdfQaInstall');
+      installBtn.textContent = t('nativePkgInstall');
       installBtn.addEventListener('click', () => void runInstall(installBtn));
       actions.appendChild(installBtn);
     } else {
-      toggleHost = document.createElement('div');
-      toggleHost.className = 'pkg-toggle';
-      buildToggle(
-        t('pdfQaEnabledLabel'),
-        t('pdfQaEnabledHint'),
-        window.nexusDesktop.getRenderPdfQa(),
-        (v) => window.nexusDesktop.setRenderPdfQa(v),
-        toggleHost,
-      );
-      card.insertBefore(toggleHost, actions);
+      // pdf-qa additionally exposes its render-feature toggle; the other
+      // capabilities have no on/off switch — their toolset is available as
+      // soon as the package is installed.
+      if (pkg.name === 'pdf-qa') {
+        toggleHost = document.createElement('div');
+        toggleHost.className = 'pkg-toggle';
+        buildToggle(
+          t('pdfQaEnabledLabel'),
+          t('pdfQaEnabledHint'),
+          window.nexusDesktop.getRenderPdfQa(),
+          (v) => window.nexusDesktop.setRenderPdfQa(v),
+          toggleHost,
+        );
+        card.insertBefore(toggleHost, actions);
+      }
       const refreshBtn = document.createElement('button');
       refreshBtn.className = 'btn ghost small';
-      refreshBtn.textContent = t('pdfQaReinstall');
+      refreshBtn.textContent = t('nativePkgReinstall');
       refreshBtn.addEventListener('click', () => void runInstall(refreshBtn));
       actions.appendChild(refreshBtn);
     }
@@ -7476,32 +7550,30 @@ async function buildNativePackagesSection(container?: HTMLElement): Promise<void
   const runInstall = async (btn: HTMLButtonElement): Promise<void> => {
     const prev = btn.textContent;
     btn.disabled = true;
-    btn.textContent = t('pdfQaInstallBusy');
+    btn.textContent = t('nativePkgInstallBusy');
     msg.className = 'pkg-msg';
     msg.textContent = '';
     try {
-      const res = await window.nexusDesktop.installPdfQa();
+      const res = await window.nexusDesktop.installNativePackage(pkg.name);
       if (res.ok) {
-        msg.textContent = t('pdfQaInstalled');
-        const st = await window.nexusDesktop.pdfQaStatus();
-        setBadge(st.installed, st.source);
-        buildActions(st.installed);
+        msg.textContent = t('nativePkgInstallOk');
+        setBadge(true, pkg.source);
+        buildActions(true);
       } else {
         msg.className = 'pkg-msg err';
-        msg.textContent = t('pdfQaInstallFailed') + (res.error ?? '');
+        msg.textContent = t('nativePkgInstallFailed') + (res.error ?? '');
       }
     } catch (err) {
       msg.className = 'pkg-msg err';
-      msg.textContent = t('pdfQaInstallFailed') + errText(err);
+      msg.textContent = t('nativePkgInstallFailed') + errText(err);
     } finally {
       btn.disabled = false;
       btn.textContent = prev;
     }
   };
 
-  const st = await window.nexusDesktop.pdfQaStatus();
-  setBadge(st.installed, st.source);
-  buildActions(st.installed);
+  setBadge(pkg.installed, pkg.source);
+  buildActions(pkg.installed);
 }
 
 /**

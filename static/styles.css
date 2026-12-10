@@ -2200,10 +2200,18 @@ label.field-label[for="model-select"]     { width: 58px; }
   gap: 8px;
 }
 .pkg-head { display: flex; align-items: center; gap: 8px; }
+.pkg-kind {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-dim);
+}
 .pkg-title { font-size: 14px; font-weight: 600; }
 .pkg-badge {
   font-size: 11px;
   padding: 2px 8px;
+  margin-left: auto;
   border-radius: 10px;
   border: 1px solid var(--border);
   color: var(--text-dim);
