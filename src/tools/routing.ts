@@ -152,7 +152,6 @@ const DESKTOP_ROUTING: Record<string, ToolRouting> = {
   },
   list_directory_with_sizes: { group: 'fs', readOnly: true, keywords: ['list', '目录', '文件夹', '大小', 'size', '占用'] },
   list_allowed_directories: { group: 'fs', readOnly: true, keywords: ['allowed', '授权', '允许', '目录边界', 'sandbox'] },
-  sequentialthinking: { group: 'meta', readOnly: true, keywords: ['think', '思考', '推理', 'reason', '分析步骤'] },
 
   // agents / project knowledge
   agents_index: { group: 'agents', readOnly: true, keywords: ['rule', '规则', 'constitution', '项目规范', '项目知道什么', 'agents', '约定'] },

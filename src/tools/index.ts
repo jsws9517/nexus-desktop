@@ -1,7 +1,7 @@
 /**
  * Unified in-process tool registry.
  *
- * Every worker-side (non-MCP) tool family — filesystem, sequential-thinking,
+ * Every worker-side (non-MCP) tool family — filesystem,
  * sqlite — registers here with a common contract (ToolDef / ToolResult /
  * ToolContext). Consumers (agent-service proxy, and later P2 sub-agents)
  * iterate `TOOL_REGISTRIES` instead of hand-maintaining parallel sets.
@@ -11,7 +11,6 @@ import type { ToolDef, ToolResult, ToolContext, ToolRegistry } from './types.js'
 import { registryNames, registryDefs, findDuplicateToolNames } from './types.js';
 import type { ToolNameConflict } from './types.js';
 import { FILESYSTEM_TOOLS, FILESYSTEM_TOOL_DEFS, callFsTool } from './filesystem.js';
-import { SEQUENTIAL_THINK_TOOLS, SEQUENTIAL_THINK_TOOL_DEFS, callSequentialThinkTool } from './sequential-think.js';
 import { SQLITE_TOOLS, SQLITE_TOOL_DEFS, callSqliteTool, closeSqliteDbs } from './sqlite.js';
 import { AGENTS_TOOLS, AGENTS_TOOL_DEFS, callAgentsTool } from './agents.js';
 import { ACP_ROUTER_TOOLS, ACP_ROUTER_TOOL_DEFS, callAcpRouterTool } from './acp-router.js';
@@ -25,7 +24,6 @@ export type { ToolDef, ToolResult, ToolContext, ToolRegistry, SkillHost } from '
 export { registryNames, registryDefs, findDuplicateToolNames } from './types.js';
 export type { ToolNameConflict } from './types.js';
 export { FILESYSTEM_TOOLS, FILESYSTEM_TOOL_DEFS, callFsTool } from './filesystem.js';
-export { SEQUENTIAL_THINK_TOOLS, SEQUENTIAL_THINK_TOOL_DEFS, callSequentialThinkTool } from './sequential-think.js';
 export { SQLITE_TOOLS, SQLITE_TOOL_DEFS, callSqliteTool, closeSqliteDbs } from './sqlite.js';
 export { AGENTS_TOOLS, AGENTS_TOOL_DEFS, callAgentsTool } from './agents.js';
 export {
@@ -54,7 +52,6 @@ export { TOOL_ROUTING, applyRouting } from './routing.js';
  */
 export const TOOL_REGISTRIES: ToolRegistry[] = [
   { id: 'filesystem', defs: FILESYSTEM_TOOL_DEFS, call: callFsTool },
-  { id: 'sequential-thinking', defs: SEQUENTIAL_THINK_TOOL_DEFS, call: callSequentialThinkTool },
   { id: 'sqlite', defs: SQLITE_TOOL_DEFS, call: callSqliteTool },
   { id: 'agents', defs: AGENTS_TOOL_DEFS, call: callAgentsTool },
   { id: 'acp-router', defs: ACP_ROUTER_TOOL_DEFS, call: callAcpRouterTool },

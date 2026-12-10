@@ -20,7 +20,7 @@
  *      { startSession → chat(scenario prompt) → event capture }.
  *   4. Scenarios exercise, by design, the full tool-coordination surface:
  *        - builtin core tools   (file_write / file_read / exec_command)
- *        - builtin in-process MCP tools (get_current_time, sequentialthinking)
+ *        - builtin in-process tools (get_current_time, fetch, git_*)
  *        - builtin office skills        (sheet.read / sheet.analyze)
  *        - external MCP tools via the hub (loadtest_echo / loadtest_add)
  *   5. Emits machine reports (JSON + JUnit XML under test/reports/) and gates
@@ -119,11 +119,11 @@ const SCENARIO_DEFS = {
     ].join('\n'),
   },
   'mixed-chain': {
-    desc: '4-tool mixed chain: builtin thinking + builtin fs + external MCP + time',
-    required: ['sequentialthinking', 'file_write', 'loadtest_echo', 'get_current_time'],
+    desc: '4-tool mixed chain: core exec + builtin fs + external MCP + time',
+    required: ['exec_command', 'file_write', 'loadtest_echo', 'get_current_time'],
     prompt: [
       '请严格按顺序使用工具完成一条混合链：',
-      '1. 用 sequentialthinking 工具写一个两步计划（先建文件，再回显）；',
+      '1. 用 exec_command 工具执行 node -e "console.log(\'plan: file_write then echo\')";',
       '2. 用 file_write 工具在当前目录创建 loadtest-d.md，内容为：mixed chain ok',
       '3. 用 MCP 工具 loadtest_echo 回显字符串：chain-ok',
       '4. 用 get_current_time 工具记录当前时间',

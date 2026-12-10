@@ -1,8 +1,8 @@
 /**
  * Unified contract for all in-process (non-MCP) tools served by the worker.
  *
- * Before this module, each tool family (filesystem / sequential-thinking /
- * sqlite) declared its own `*Result` / `*Context` / `McpToolDef` trio with
+ * Before this module, each tool family (filesystem / sqlite) declared its
+ * own `*Result` / `*Context` / `McpToolDef` trio with
  * slightly different shapes. Standardizing them here gives P2 (sub-agent
  * tool composition) a single registry to consume.
  */
@@ -30,7 +30,7 @@ export type ToolGroup =
   | 'automation'
   | 'meta';
 
-/** MCP-style behavioural hints. Only `sequentialthinking` declared these so far. */
+/** MCP-style behavioural hints (declared by attachment-rag). */
 export interface ToolAnnotations {
   readOnlyHint?: boolean;
   destructiveHint?: boolean;
@@ -110,7 +110,7 @@ export interface SkillHost {
 
 /** A self-contained tool family: its defs, its callable entry, and name set. */
 export interface ToolRegistry {
-  /** e.g. 'filesystem' | 'sequential-thinking' | 'sqlite' */
+  /** e.g. 'filesystem' | 'sqlite' */
   id: string;
   defs: ToolDef[];
   call: (name: string, args: unknown, ctx?: ToolContext) => Promise<ToolResult> | ToolResult;

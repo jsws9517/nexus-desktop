@@ -1344,7 +1344,7 @@ export class AgentService {
                 '   - Preferred universal method: write a one-line script `require("fs").truncateSync("path", 0)` and run it\n' +
                 '3. Tool-call budget discipline: each response has a limited output-token budget. Issue at most 2 tool calls per response and NEVER batch 3+ parallel calls in one response — large parallel batches (e.g. several read_media_file / read_text_file calls at once) overflow that budget and get their JSON arguments cut off mid-stream, which breaks the whole turn. Do one or two per response and continue in the next response.\n' +
                 '\nDesktop-specific tools (not in core):\n' +
-                '  - sequentialthinking: Structured reasoning tool for complex problems (thought branches, revisions, hypotheses)\n' +
+                '  - (sequentialthinking was an in-process tool until 2026-12; it now mounts as the `sequential-thinking` MCP server when configured)\n' +
                 '  - query: Read-only SQL queries on SQLite databases\n' +
                 '  - execute: Write SQL (INSERT/UPDATE/DELETE) with approval gate\n' +
                 '  - list-tables / describe-table / create-table / drop-table: SQLite schema management\n' +

@@ -19,13 +19,17 @@ import { RENDER_TOOLS, RENDER_TOOL_DEFS, callRenderTool } from './render-tools.j
 // MCP server names fully superseded by in-process implementations. The hub
 // must never spawn these (no external process, no npx), and the settings UI
 // should report them as connected with their in-process tool counts.
+//
+// `sequential-thinking` was here until 2026-12: its in-process twin was
+// stripped because reasoning-capable models already think natively (depth) and
+// the tool's per-call context re-send caused long "thinking that never lands"
+// token burns. It now mounts as an ordinary MCP server again — see the
+// `sequential-thinking` entry in mcpServers (npx), managed like any other.
 const INTERNAL_BUILTIN_SERVERS = new Set([
   'memory',
   'memory-internal',
   'filesystem',
   'filesystem-internal',
-  'sequential-thinking',
-  'sequential-thinking-internal',
   'sqlite',
   'git',
   'git-internal',
@@ -37,7 +41,6 @@ const INTERNAL_BUILTIN_SERVERS = new Set([
 const BUILTIN_TOOL_COUNTS: Record<string, number> = {
   memory: MEMORY_TOOL_DEFS.length,
   filesystem: 3, // read_media_file / list_directory_with_sizes / list_allowed_directories
-  'sequential-thinking': 1, // sequentialthinking
   sqlite: 10, // query .. transaction
   git: GIT_TOOL_DEFS.length, // the 36 git_* tools
   fetch: FETCH_TOOL_DEFS.length, // fetch

@@ -153,25 +153,14 @@ await expect(denied.isError === true, 'fs-internal out-of-root denied', (denied.
 
 await fsMod.rm(fsTmp, { recursive: true, force: true });
 
-// --- Built-in sequential-thinking (src/sequential-think.ts) ---
-const { SEQUENTIAL_THINK_TOOLS, SEQUENTIAL_THINK_TOOL_DEFS, callSequentialThinkTool } =
-  await import(pathToFileURL(join(__dirname, '..', 'dist', 'tools', 'index.js')));
-await expect(
-  SEQUENTIAL_THINK_TOOL_DEFS.length === 1 && SEQUENTIAL_THINK_TOOLS.has('sequentialthinking'),
-  'seq-thinking tool set',
-);
-const st1 = await callSequentialThinkTool('sequentialthinking', { thought: 'step one', thoughtNumber: 1, totalThoughts: 3, nextThoughtNeeded: true });
-const st1j = JSON.parse(st1.content);
-await expect(
-  st1.isError !== true && st1j.thoughtNumber === 1 && st1j.thoughtHistoryLength === 1,
-  'seq-thinking first thought',
-  st1.content?.slice(0, 60),
-);
-const stBad = await callSequentialThinkTool('sequentialthinking', { thought: '', thoughtNumber: 1, totalThoughts: 3, nextThoughtNeeded: true });
-await expect(stBad.isError === true, 'seq-thinking bad thought rejected');
-const stBranch = await callSequentialThinkTool('sequentialthinking', { thought: 'branch', thoughtNumber: 2, totalThoughts: 4, nextThoughtNeeded: true, branchFromThought: 1, branchId: 'A', isRevision: true, revisesThought: 1 });
-const stBj = JSON.parse(stBranch.content);
-await expect(stBj.branches.includes('A') && stBj.thoughtHistoryLength === 2, 'seq-thinking branch registered', stBranch.content?.slice(0, 60));
+// --- sequentialthinking is NOT an in-process tool anymore (2026-12) ---
+// It was stripped from the worker registry and now mounts as the ordinary
+// `sequential-thinking` MCP server (see src/main/mcp-hub.ts). Guard against a
+// silent re-merge of the in-process twin.
+{
+  const { INTERNAL_TOOLS } = await import(pathToFileURL(join(__dirname, '..', 'dist', 'tools', 'index.js')));
+  await expect(!INTERNAL_TOOLS.has('sequentialthinking'), 'seq-thinking is not an in-process tool');
+}
 
 // --- Built-in sqlite (src/sqlite-tools.ts) ---
 const { SQLITE_TOOLS, SQLITE_TOOL_DEFS, callSqliteTool, closeSqliteDbs } =

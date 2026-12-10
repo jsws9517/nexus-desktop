@@ -91,7 +91,7 @@ replaces the terminal UI layer.
 - **MCP hub**: all MCP server connections/spawning are owned by a single
   main-process `mcp-hub`; every worker proxies tool calls through it (one OS
   process per server — no per-tab shadow processes). Built-in tools
-  (filesystem / sqlite / sequential-thinking) run in-process via a unified
+  (filesystem / sqlite) run in-process via a unified
   registry (`src/tools/`).
 - **In-process built-ins** (`mcp-hub.ts`): `memory`, `git`, `fetch`, `time`
   servers are replaced by single-process implementations; their names are
@@ -154,7 +154,7 @@ src/
   agent/          AgentService + shared bridge types
     service.ts    core conversation loop, /plan /go /revise DAG, fan-out heuristic
     sub-agent/    [DELETED — see commit c911e71] was never wired; dead orchestrator path
-  tools/          built-in tool registries (filesystem / sqlite / sequential-thinking)
+  tools/          built-in tool registries (filesystem / sqlite)
   skills/         artifact-producing skills (sheet / chart)
   renderer/       renderer UI, i18n, markdown streaming, artifact renderers
     artifacts/    artifact-view / chart-view / table-view / vega
