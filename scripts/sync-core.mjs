@@ -12,6 +12,14 @@
  *   node scripts/sync-core.mjs --build         build the core first, then copy
  *   node scripts/sync-core.mjs --force         copy even when the source dist is unchanged
  *   node scripts/sync-core.mjs --watch         copy + watch for changes & resync
+ *   node scripts/sync-core.mjs --prune         remove stale overlay version dirs
+ *                                              (keeps activeCore + previousCore + 2 newest backups)
+ *
+ * One-command daily loop: this script also patches the INSTALLED app's active
+ * core overlay (<AppData>/nexus-desktop/overlay/core/<activeCore>) with the
+ * synced package, keeping a full snapshot as .patch-backup-<YYYYMMDD-HHMMSS>.
+ * The version number itself only moves at release time (set-core-version in
+ * CI); dev work keeps the pinned version and evolves its content in place.
  *
  * Fast path: the source `dist/` is fingerprinted (relative path + size + mtime
  * of every file, hashed). The hash is stored in `.nexus-sync-stamp.json` under
@@ -213,6 +221,130 @@ function buildCore() {
   return true;
 }
 
+// ── Installed-app overlay patch ───────────────────────────────────────────
+//
+// The installed app boots its core worker from the ACTIVE overlay copy
+// (<AppData>/nexus-desktop/overlay/core/<activeCore>), not from this checkout.
+// After syncing node_modules, refresh that copy in place so the installed app
+// picks up the new core logic without a new installer.
+
+function overlayRootDir() {
+  if (process.env.NEXUS_OVERLAY_ROOT) return process.env.NEXUS_OVERLAY_ROOT;
+  if (process.platform === 'win32' && process.env.APPDATA) {
+    return join(process.env.APPDATA, 'nexus-desktop', 'overlay');
+  }
+  if (process.env.HOME) return join(process.env.HOME, '.config', 'nexus-desktop', 'overlay');
+  return null;
+}
+
+function syncedCoreVersion() {
+  try {
+    return JSON.parse(readFileSync(join(dstRoot, 'package.json'), 'utf8')).version;
+  } catch {
+    return null;
+  }
+}
+
+function patchActiveOverlay() {
+  const root = overlayRootDir();
+  const stateFile = root ? join(root, 'state.json') : null;
+  if (!stateFile || !existsSync(stateFile)) {
+    console.log('[sync-core] no installed-app overlay found (dev-only machine) — nothing to patch.');
+    return;
+  }
+  let state;
+  try {
+    state = JSON.parse(readFileSync(stateFile, 'utf8'));
+  } catch (err) {
+    console.warn(`[sync-core] overlay state unreadable (${err.message}) — leaving the overlay untouched.`);
+    return;
+  }
+  const active = typeof state.activeCore === 'string' ? state.activeCore : null;
+  if (!active) {
+    console.log('[sync-core] overlay present but no active core — nothing to patch.');
+    return;
+  }
+  const version = syncedCoreVersion();
+  if (version && active !== version) {
+    console.warn(`[sync-core] overlay active core is ${active} but the synced core is ${version} — leaving the overlay untouched (re-sync after the pin moves).`);
+    return;
+  }
+  const target = join(root, 'core', active);
+  if (!existsSync(join(target, 'package.json'))) {
+    console.warn(`[sync-core] active overlay dir missing (${target}) — nothing to patch.`);
+    return;
+  }
+
+  // Full snapshot before the swap so the previous state is always restorable.
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const backup = join(root, 'core', `.patch-backup-${stamp}`);
+  cpSync(target, backup, { recursive: true });
+  // Keep only the two newest snapshots; older ones have served their purpose.
+  const siblings = readdirSync(join(root, 'core'))
+    .filter((n) => n.startsWith('.patch-backup-'))
+    .sort()
+    .slice(0, -2);
+  for (const old of siblings) rmSync(join(root, 'core', old), { recursive: true, force: true });
+
+  rmSync(target, { recursive: true, force: true });
+  // Copy the whole synced package (package.json + dist + src + scripts) but
+  // never the sync stamp, which belongs to this checkout only.
+  cpSync(dstRoot, target, {
+    recursive: true,
+    filter: (src) => !src.endsWith('.nexus-sync-stamp.json'),
+  });
+  console.log(`[sync-core] patched active overlay core ${active} under ${root} (backup: .patch-backup-${stamp}). The INSTALLED app picks this up on its next start.`);
+}
+
+/**
+ * Remove stale installed-app overlay data: version dirs other than the active
+ * and the rollback target, plus all but the two newest .patch-backup-* snaps.
+ * Only the <overlayRoot>/core tree is touched; missing state is a no-op.
+ */
+function pruneOverlay() {
+  const root = overlayRootDir();
+  const stateFile = root ? join(root, 'state.json') : null;
+  if (!stateFile || !existsSync(stateFile)) {
+    console.log('[sync-core] no installed-app overlay found — nothing to prune.');
+    return;
+  }
+  let state;
+  try {
+    state = JSON.parse(readFileSync(stateFile, 'utf8'));
+  } catch (err) {
+    console.warn(`[sync-core] overlay state unreadable (${err.message}) — nothing pruned.`);
+    return;
+  }
+  const keep = new Set([state.activeCore, state.previousCore].filter((v) => typeof v === 'string'));
+  const coreDir = join(root, 'core');
+  if (!existsSync(coreDir)) return;
+
+  const removed = [];
+  for (const name of readdirSync(coreDir)) {
+    if (name.startsWith('.patch-backup-')) continue;
+    if (keep.has(name)) continue;
+    rmSync(join(coreDir, name), { recursive: true, force: true });
+    removed.push(name);
+  }
+
+  const backups = readdirSync(coreDir)
+    .filter((n) => n.startsWith('.patch-backup-'))
+    .sort()
+    .slice(0, -2);
+  for (const old of backups) {
+    rmSync(join(coreDir, old), { recursive: true, force: true });
+    removed.push(old);
+  }
+
+  console.log(
+    removed.length
+      ? `[sync-core] pruned ${removed.length} stale overlay ent${removed.length === 1 ? 'ry' : 'ries'} (kept ${[...keep].join(', ') || 'no active core'}${backups.length ? '; pruned old backups' : ''})`
+      : '[sync-core] overlay already clean.',
+  );
+}
+
 function startWatch({ force = false } = {}) {
   if (!existsSync(srcDist)) {
     console.error(`[sync-core] ${srcDist} missing. Run \`npm run build\` in ${srcRoot} first (or start with --build).`);
@@ -286,6 +418,7 @@ const args = process.argv.slice(2);
 const wantBuild = args.includes('--build');
 const wantWatch = args.includes('--watch');
 const wantForce = args.includes('--force');
+const wantPrune = args.includes('--prune');
 
 if (wantBuild) {
   try {
@@ -303,4 +436,21 @@ if (wantWatch) {
   startWatch({ force: wantForce });
 } else {
   syncOnce({ force: wantForce });
+  // One-command daily loop: also refresh the installed app's active overlay
+  // (no-op on machines without an install). A locked overlay dir (installed
+  // app still running) is reported, not fatal — retry after closing it.
+  try {
+    patchActiveOverlay();
+  } catch (err) {
+    console.warn(`[sync-core] overlay patch failed: ${err.message}. Close the installed app and re-run; the backup under the overlay root keeps the previous state restorable.`);
+    process.exitCode = 1;
+  }
+  if (wantPrune) {
+    try {
+      pruneOverlay();
+    } catch (err) {
+      console.warn(`[sync-core] overlay prune failed: ${err.message}`);
+      process.exitCode = 1;
+    }
+  }
 }
