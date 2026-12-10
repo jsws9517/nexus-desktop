@@ -3439,6 +3439,37 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
   }
 
   /**
+   * Scope this worker's JobManager to the session it is bound to.
+   *
+   * The core's `JobManager.reconcile()` is written for the single-session
+   * CLI/daemon: it adopts EVERY `running` row from the shared sessions.db
+   * (`tracker.listJobs({ status: ['running'] })`). The desktop runs one worker
+   * per tab against that same DB, so without scoping each tab's manager adopts
+   * every other tab's jobs — it ticks them, can settle/rewrite their rows, and
+   * its JobWatcher fires the terminal wake turn + progress text inside the
+   * WRONG tab (e.g. a job launched in `E:\设备资源` waking the `D:\广东移动...`
+   * tab, which then reports an unrelated failure).
+   *
+   * The tracker query already supports `sessionId`; the core call site is what
+   * omits it. Inject it here, before the core's first reconcile runs. A worker
+   * with no bound session adopts nothing — it cannot safely own a foreign row.
+   */
+  private scopeJobManagerToSession(mgr: JobManager): void {
+    const tracker = (
+      mgr as unknown as {
+        tracker?: { listJobs?: (opts?: Record<string, unknown>) => unknown[] };
+      }
+    ).tracker;
+    if (!tracker || typeof tracker.listJobs !== 'function') return;
+    const original = tracker.listJobs.bind(tracker);
+    tracker.listJobs = (opts?: Record<string, unknown>): unknown[] => {
+      const sid = this.agent?.getCurrentSessionId?.() ?? '';
+      if (!sid) return [];
+      return original({ ...(opts ?? {}), sessionId: sid });
+    };
+  }
+
+  /**
    * Attach the desktop JobWatcher to the lazily-created JobManager (one per
    * worker process; fires on first bg_job use or exec auto-route). Mirrors
    * the CLI's chat.ts attach with two host differences:
@@ -3454,6 +3485,10 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
   private attachJobWatcher(mgr: JobManager): void {
     if (this.jobWatcher || !this.agent) return;
     const agent = this.agent;
+    // Multi-tab isolation: scope the manager to THIS worker's session before
+    // the core's first reconcile() (Agent.getBgJobManager calls it right after
+    // onBgJobManagerReady) can adopt other tabs' running jobs.
+    this.scopeJobManagerToSession(mgr);
     const cfg = agent.config.getWakeConfig();
     // Desktop host default: ON. An explicit value still wins in both
     // directions, in the same env > config overlay order getWakeConfig uses;
@@ -3469,8 +3504,25 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
       kinds: new Set(cfg.kinds as WakeKind[]),
       stallAlertMs: cfg.stallAlertMs,
     };
+    // Defence in depth: only forward events for jobs this worker owns. The
+    // tracker scoping above already keeps foreign jobs out of the registry,
+    // but a job explicitly tagged with another session must never render its
+    // progress/terminal line, or fire a wake turn, in this tab. Events with no
+    // session tag (legacy / test doubles) still pass.
+    const ownsJob = (ev: { job?: { sessionId?: string } }): boolean => {
+      const jobSid = ev.job?.sessionId;
+      const sid = this.agent?.getCurrentSessionId?.() ?? '';
+      return !(jobSid && sid && jobSid !== sid);
+    };
+    const scopedManager = {
+      on: (event: string, listener: (ev: { job?: { sessionId?: string } }) => void) => {
+        mgr.on(event, (ev: { job?: { sessionId?: string } }) => {
+          if (ownsJob(ev)) listener(ev);
+        });
+      },
+    } as unknown as JobManager;
     this.jobWatcher = new JobWatcher({
-      manager: mgr,
+      manager: scopedManager,
       emitOutOfBand: (text: string) => {
         if (!text) return;
         this.onEvent?.({ type: 'text', text: text.endsWith('\n') ? text : text + '\n' });
