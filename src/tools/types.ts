@@ -125,3 +125,36 @@ export function registryNames(registries: ToolRegistry[]): Set<string> {
 export function registryDefs(registries: ToolRegistry[]): ToolDef[] {
   return registries.flatMap((r) => r.defs);
 }
+
+/** A tool name declared by more than one registry — a silent-shadow "打架". */
+export interface ToolNameConflict {
+  /** The colliding tool name. */
+  name: string;
+  /** Registry ids that declare this name (≥ 2), in registry order. */
+  ownedBy: string[];
+}
+
+/**
+ * Detect tool names declared by more than one registry.
+ *
+ * Each `ToolRegistry` must own a DISJOINT name set. When two registries declare
+ * the same name, `callBuiltinTool` routes to the FIRST registry that has it and
+ * the other is silently shadowed — a "tool-name 打架". This is pure (no I/O,
+ * no logging) so callers can log / assert / test on it. A healthy build returns
+ * `[]`; a non-empty result is a regression that should fail a test, not ship.
+ */
+export function findDuplicateToolNames(registries: ToolRegistry[]): ToolNameConflict[] {
+  const owners = new Map<string, string[]>();
+  for (const r of registries) {
+    for (const d of r.defs) {
+      const list = owners.get(d.name);
+      if (list) list.push(r.id);
+      else owners.set(d.name, [r.id]);
+    }
+  }
+  const conflicts: ToolNameConflict[] = [];
+  for (const [name, ownedBy] of owners) {
+    if (ownedBy.length > 1) conflicts.push({ name, ownedBy });
+  }
+  return conflicts.sort((a, b) => a.name.localeCompare(b.name));
+}

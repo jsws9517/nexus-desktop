@@ -8,7 +8,8 @@
  */
 
 import type { ToolDef, ToolResult, ToolContext, ToolRegistry } from './types.js';
-import { registryNames, registryDefs } from './types.js';
+import { registryNames, registryDefs, findDuplicateToolNames } from './types.js';
+import type { ToolNameConflict } from './types.js';
 import { FILESYSTEM_TOOLS, FILESYSTEM_TOOL_DEFS, callFsTool } from './filesystem.js';
 import { SEQUENTIAL_THINK_TOOLS, SEQUENTIAL_THINK_TOOL_DEFS, callSequentialThinkTool } from './sequential-think.js';
 import { SQLITE_TOOLS, SQLITE_TOOL_DEFS, callSqliteTool, closeSqliteDbs } from './sqlite.js';
@@ -21,7 +22,8 @@ import { applyRouting } from './routing.js';
 import { SKILL_REGISTRIES } from '../skills/index.js';
 
 export type { ToolDef, ToolResult, ToolContext, ToolRegistry, SkillHost } from './types.js';
-export { registryNames, registryDefs } from './types.js';
+export { registryNames, registryDefs, findDuplicateToolNames } from './types.js';
+export type { ToolNameConflict } from './types.js';
 export { FILESYSTEM_TOOLS, FILESYSTEM_TOOL_DEFS, callFsTool } from './filesystem.js';
 export { SEQUENTIAL_THINK_TOOLS, SEQUENTIAL_THINK_TOOL_DEFS, callSequentialThinkTool } from './sequential-think.js';
 export { SQLITE_TOOLS, SQLITE_TOOL_DEFS, callSqliteTool, closeSqliteDbs } from './sqlite.js';
@@ -61,6 +63,25 @@ export const TOOL_REGISTRIES: ToolRegistry[] = [
   createSkillsDisclosureRegistry(),
   createRefreshToolsRegistry(),
 ];
+
+/**
+ * Tool names declared by more than one worker registry — a "打架" that would
+ * silently shadow (dispatch routes to the first owner, the rest are dead).
+ * Empty on a healthy build. We surface it at module load so a collision is
+ * LOUD (a warning naming the exact owners) instead of a silent shadow, and
+ * export it so a test can assert it stays empty (the real guardrail: a new
+ * conflicting tool makes that test fail in CI, not ship).
+ */
+export const TOOL_NAME_CONFLICTS: ToolNameConflict[] = findDuplicateToolNames(TOOL_REGISTRIES);
+if (TOOL_NAME_CONFLICTS.length > 0) {
+  // Deliberately a warning, not a throw: this module also loads in tests where
+  // a partially-constructed registry is legitimate. The hard guarantee lives in
+  // the unit test that asserts TOOL_NAME_CONFLICTS is empty on the real build.
+  console.warn(
+    `[tools] duplicate tool names (silent-shadow risk): ` +
+      TOOL_NAME_CONFLICTS.map((c) => `"${c.name}" owned by ${c.ownedBy.join(' + ')}`).join('; '),
+  );
+}
 
 /** Flat name set across all registries — used to shadow same-named MCP tools. */
 export const INTERNAL_TOOLS: Set<string> = registryNames(TOOL_REGISTRIES);
