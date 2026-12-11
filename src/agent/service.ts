@@ -1284,6 +1284,14 @@ export class AgentService {
     // auto-route), so this hook fires on demand — nothing is eager.
     this.agent.onBgJobManagerReady = (mgr) => this.attachJobWatcher(mgr);
 
+    // H-2: the desktop JobWatcher above owns external notification dispatch
+    // (handleJobNotification -> dispatchJobNotification, with per-outcome
+    // job_notification events for the renderer). Tell the core's built-in
+    // getBgJobManager listener to SKIP its own dispatchJobNotification so the
+    // same terminal job is not pushed to IM/mail twice. The CLI keeps the
+    // built-in dispatcher (its JobWatcher has no onJobNotification hook).
+    (this.agent as { bgNotifyOwnedByHost?: boolean }).bgNotifyOwnedByHost = true;
+
     // Raise the session's bound projectDir to the TOP of the system prompt
     // (message 0) before every LLM call. The core's own [Project Directory]
     // block (agent.js chat()) is appended to the END of the message list via
