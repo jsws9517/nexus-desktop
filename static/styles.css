@@ -3859,6 +3859,97 @@ textarea:focus-visible,
   height: 10px;
 }
 
+/* Fan-out progress dock: fixed bottom-right, active tab only, folds to a pill */
+.fanout-dock {
+  position: fixed;
+  right: 20px;
+  bottom: 96px;
+  z-index: 50;
+  width: 348px;
+  max-height: min(60vh, 480px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  color: var(--text);
+  font-size: 13px;
+  overflow: hidden;
+}
+.fanout-dock:empty { display: none; }
+.fanout-dock.is-pill {
+  width: auto;
+  max-height: none;
+  flex-direction: row;
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+}
+.fanout-dock-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.fanout-dock-title { flex: 1; font-weight: 600; }
+.fanout-dock-icon { flex-shrink: 0; }
+.fanout-dock-btn {
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 6px;
+}
+.fanout-dock-btn:hover { background: var(--bg-input); color: var(--text); }
+.fanout-dock-error {
+  margin: 8px 12px 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+  font-size: 12px;
+}
+.fanout-dock-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.fanout-dock-foot {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.fanout-dock-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.fanout-dock-pill:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.fanout-dock-count { font-weight: 600; }
+.fanout-dock-caret { color: var(--text-dim); }
+.fanout-dock.tone-done .fanout-dock-count,
+.fanout-dock.tone-done .fanout-dock-title { color: var(--ok); }
+.fanout-dock.tone-failed .fanout-dock-count,
+.fanout-dock.tone-failed .fanout-dock-title { color: var(--danger); }
+.fanout-dock.tone-interrupted .fanout-dock-count,
+.fanout-dock.tone-interrupted .fanout-dock-title { color: var(--warn); }
+
 /* Toast notification */
 .toast {
   position: fixed;

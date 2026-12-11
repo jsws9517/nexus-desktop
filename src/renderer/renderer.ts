@@ -1260,6 +1260,11 @@ interface SubAgentRun {
    *  destroy the dependency chain the graph encodes. */
   taskOrder?: string[];
   tasks: Map<string, { description?: string; status: string; output?: string; error?: string; durationMs?: number; updatedAt?: number }>;
+  /** Fan-out dock state (kind === 'fanout' only). `ended` once fanout_end or
+   *  fanout_error lands; `collapsed` folds the dock into its pill. */
+  ended?: boolean;
+  endError?: string;
+  collapsed?: boolean;
 }
 const subAgentRuns = new Map<string, SubAgentRun>();
 
@@ -1278,7 +1283,8 @@ const standaloneRunKey = (sessionId: string): string => `standalone:${sessionId}
 // is genuinely in flight, so the intermediate session_end events that each
 // sub-task's agent.chat() emits must NOT clear busy until fanout_end lands.
 const fanoutBatches = new Set<string>();
-let fanoutCardEl: HTMLElement | null = null;
+/** The fixed bottom-right fan-out dock (body-level, never inside #messages). */
+let fanoutDockEl: HTMLElement | null = null;
 
 // ---------- background job running hold ----------
 /** Non-terminal core bg_ jobs indexed by owning session (job id → session id,
@@ -1504,6 +1510,7 @@ function handleFanoutTaskProgress(sessionId: string, taskId: string, status: str
     // keys off this so a genuinely progressing task never gets auto-closed.
     task.updatedAt = Date.now();
   }
+  if (sessionId === currentSessionId) renderFanoutDock();
 }
 
 /**
@@ -1604,7 +1611,7 @@ function sweepStuckSubAgentRuns(stuckTtlMs: number = RUN_STUCK_TTL_MS): number {
         if (run.kind === 'fanout') {
           fanoutBatches.delete(run.sessionId);
           tabTurnLive.delete(run.sessionId);
-          if (fanoutCardEl && run.sessionId === currentSessionId) {
+          if (run.sessionId === currentSessionId) {
             handleFanoutEnd(run.sessionId, [...run.tasks].map(([taskId, t]) => ({
               taskId,
               status: t.status as SubTaskStatus,
@@ -1634,10 +1641,9 @@ function sweepStuckSubAgentRuns(stuckTtlMs: number = RUN_STUCK_TTL_MS): number {
     if (run.kind === 'fanout') {
       fanoutBatches.delete(run.sessionId);
       tabTurnLive.delete(run.sessionId);
-      // Only render the error closure on the singleton transcript card when the
-      // stuck batch is the one the user is looking at — never stomp a background
-      // session's card that happens to share the same DOM handle.
-      if (run.sessionId === currentSessionId || fanoutCardEl === null) {
+      // The dock only paints the active tab, so a background stuck batch just
+      // gets its error closure recorded and is dropped below.
+      if (run.sessionId === currentSessionId) {
         handleFanoutError(run.sessionId, getUiLang() === 'zh-CN' ? '长时间无进展，已自动取消' : 'No progress for a long time — auto-cancelled');
       }
       // Recompute the chip from the remaining holders (background jobs may
@@ -4400,7 +4406,7 @@ function resetViewState(): void {
   if (curAssistant) curAssistant.stream.classList.remove('streaming');
   disposeAllInlineCards();
   messagesEl.innerHTML = '';
-  fanoutCardEl = null; // the wiped pane detaches the handle; heal on next render
+  hideFanoutDock(); // the dock belongs to the tab being left; the next switch repaints it
   toolCards.clear();
   tasks.clear();
   renderTasks();
@@ -5002,6 +5008,7 @@ async function switchTab(sessionId: string): Promise<void> {
   await refreshSlashLog(sessionId);
   // Restore fan-out execution state from session metadata
   await restoreFanoutState(sessionId);
+  renderFanoutDock(); // paints a live batch that was already in memory for this tab
   const tab = tabs.get(sessionId);
   if (tab) {
     status = { cwd: status.cwd, busy: tab.busy, provider: tab.provider, model: tab.model };
@@ -6007,41 +6014,95 @@ function declareCoreRun(sessionId: string, graphId?: string, taskOrder?: string[
   return key;
 }
 
-function renderFanoutCard(run: SubAgentRun): void {
-  // `resetViewState()` / `renderMessageWindow()` wipe the pane on a tab switch
-  // or worker restart, which detaches the previous handle. Reuse it only while it
-  // is still in the document — otherwise the whole card (and its live progress)
-  // would be rendered into an orphaned node and never shown.
-  if (!fanoutCardEl || !fanoutCardEl.isConnected) {
-    fanoutCardEl = document.createElement('div');
-    fanoutCardEl.className = 'fanout-execution-card';
-    fanoutCardEl.style.cssText = `
-      border: 1px solid #e5e7eb;
-      border-radius: 8px;
-      padding: 16px;
-      margin: 8px 0;
-      background-color: #f9fafb;
-    `;
-    messagesEl.appendChild(fanoutCardEl);
+function hideFanoutDock(): void {
+  fanoutDockEl?.remove();
+  fanoutDockEl = null;
+}
+
+/**
+ * Paints the fan-out dock for the ACTIVE tab's batch only. Background tabs keep
+ * their run in `subAgentRuns` and are painted when the user switches to them.
+ * The dock is body-level and fixed, so the transcript never receives progress
+ * chrome and nothing can be stranded at the bottom of the conversation.
+ */
+function renderFanoutDock(): void {
+  const run = subAgentRuns.get(fanoutRunKey(currentSessionId));
+  if (!run || run.kind !== 'fanout') {
+    hideFanoutDock();
+    return;
+  }
+  if (!fanoutDockEl || !fanoutDockEl.isConnected) {
+    fanoutDockEl = document.createElement('div');
+    fanoutDockEl.className = 'fanout-dock';
+    document.body.appendChild(fanoutDockEl);
+  }
+  const dock = fanoutDockEl;
+  const zh = getUiLang() === 'zh-CN';
+  const total = run.tasks.size;
+  const done = [...run.tasks.values()].filter(isTerminalTask).length;
+  const interrupted = [...run.tasks.values()].some((t) => t.status === 'cancelled');
+  const tone = !run.ended ? 'running' : run.endError !== undefined ? 'failed' : interrupted ? 'interrupted' : 'done';
+  const icon = { running: '🔄', failed: '❌', interrupted: '⏹', done: '✅' }[tone];
+  const label = {
+    running: zh ? '分步执行中...' : 'Running tasks...',
+    failed: zh ? '分步执行失败' : 'Tasks failed',
+    interrupted: zh ? '分步执行已中断' : 'Tasks interrupted',
+    done: zh ? '分步执行完成' : 'Tasks completed',
+  }[tone];
+
+  dock.className = `fanout-dock tone-${tone}${run.collapsed ? ' is-pill' : ''}`;
+  dock.replaceChildren();
+
+  if (run.collapsed) {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'fanout-dock-pill';
+    pill.title = zh ? '展开分步执行面板' : 'Expand task progress';
+    pill.innerHTML = `<span class="fanout-dock-icon">${icon}</span><span>${zh ? '分步执行' : 'Tasks'}</span><span class="fanout-dock-count">${done}/${total}</span><span class="fanout-dock-caret">▴</span>`;
+    pill.addEventListener('click', () => {
+      run.collapsed = false;
+      renderFanoutDock();
+    });
+    dock.appendChild(pill);
+    return;
   }
 
-  // Rebuild in place instead of appending: a restored batch and its replayed
-  // live events can both render the same run, and appending stacked duplicate
-  // headers/task lists under the previous ones (another form of stale cards).
-  fanoutCardEl.replaceChildren();
+  const head = document.createElement('div');
+  head.className = 'fanout-dock-head';
+  head.innerHTML = `<span class="fanout-dock-icon">${icon}</span><span class="fanout-dock-title">${label}</span>`;
+  const collapseBtn = document.createElement('button');
+  collapseBtn.type = 'button';
+  collapseBtn.className = 'fanout-dock-btn';
+  collapseBtn.title = zh ? '折叠' : 'Collapse';
+  collapseBtn.textContent = '▾';
+  collapseBtn.addEventListener('click', () => {
+    run.collapsed = true;
+    renderFanoutDock();
+  });
+  head.appendChild(collapseBtn);
+  if (run.ended) {
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'fanout-dock-btn';
+    closeBtn.title = zh ? '关闭' : 'Close';
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', () => {
+      subAgentRuns.delete(run.key);
+      renderFanoutDock();
+    });
+    head.appendChild(closeBtn);
+  }
+  dock.appendChild(head);
 
-  const header = document.createElement('div');
-  header.style.cssText = `
-    font-weight: bold;
-    margin-bottom: 12px;
-    color: #374151;
-  `;
-  header.textContent = `🔄 ${getUiLang() === 'zh-CN' ? '分步执行中...' : 'Running tasks...'}`;
-  fanoutCardEl.appendChild(header);
+  if (run.endError) {
+    const err = document.createElement('div');
+    err.className = 'fanout-dock-error';
+    err.textContent = run.endError;
+    dock.appendChild(err);
+  }
 
-  const tasksContainer = document.createElement('div');
-  tasksContainer.style.cssText = 'display: flex; flex-direction: column; gap: 8px;';
-  
+  const list = document.createElement('div');
+  list.className = 'fanout-dock-list';
   for (const [taskId, taskData] of run.tasks) {
     const card = document.createElement('div');
     card.innerHTML = TaskStatusCard({
@@ -6052,11 +6113,14 @@ function renderFanoutCard(run: SubAgentRun): void {
       durationMs: taskData.durationMs,
       error: taskData.error,
     });
-    tasksContainer.appendChild(card.firstElementChild!);
+    list.appendChild(card.firstElementChild!);
   }
+  dock.appendChild(list);
 
-  fanoutCardEl.appendChild(tasksContainer);
-  scrollToBottom();
+  const foot = document.createElement('div');
+  foot.className = 'fanout-dock-foot';
+  foot.innerHTML = `<span>${zh ? '仅显示当前标签页' : 'Current tab only'}</span><span>${done}/${total}</span>`;
+  dock.appendChild(foot);
 }
 
 /**
@@ -6093,6 +6157,7 @@ async function restoreFanoutState(sessionId: string): Promise<void> {
         startTime: fanoutState.startTime,
         lastActivityAt: Date.now(),
         tasks: new Map(),
+        ended: !hasInFlight,
       };
 
       for (const task of fanoutState.tasks) {
@@ -6123,7 +6188,7 @@ async function restoreFanoutState(sessionId: string): Promise<void> {
         handleFanoutError(sessionId, getUiLang() === 'zh-CN' ? '超时未闭环，已强制取消' : 'Stale run force-closed after timeout');
         void reconcileStaleFanoutMetadata(sessionId);
       } else {
-        renderFanoutCard(run);
+        renderFanoutDock();
       }
     }
   } catch (err) {
@@ -6168,7 +6233,7 @@ function handleFanoutStart(
   }
   
   subAgentRuns.set(run.key, run);
-  renderFanoutCard(run);
+  renderFanoutDock();
 }
 
 function handleFanoutEnd(sessionId: string, tasks: SubTaskResult[]): void {
@@ -6201,63 +6266,8 @@ function handleFanoutEnd(sessionId: string, tasks: SubTaskResult[]): void {
     });
   }
 
-  // Update the card with final results. A restart/tab switch can detach the
-  // handle while the batch is still live: re-attach before painting so the final
-  // state is not written into an orphaned node (the batch would silently vanish
-  // from the transcript after every worker reload).
-  if ((!fanoutCardEl || !fanoutCardEl.isConnected) && run.sessionId === currentSessionId) {
-    renderFanoutCard(run);
-  }
-  if (fanoutCardEl?.isConnected) {
-    fanoutCardEl.innerHTML = '';
-    const interrupted = tasks.some((task) => task.status === 'cancelled');
-    const header = document.createElement('div');
-    header.style.cssText = `
-      font-weight: bold;
-      margin-bottom: 12px;
-      color: ${interrupted ? '#f59e0b' : '#10b981'};
-    `;
-    header.textContent = interrupted
-      ? `⏹ ${getUiLang() === 'zh-CN' ? '分步执行已中断' : 'Tasks interrupted'}`
-      : `✅ ${getUiLang() === 'zh-CN' ? '分步执行完成' : 'Tasks completed'}`;
-    fanoutCardEl.appendChild(header);
-
-    const tasksContainer = document.createElement('div');
-    tasksContainer.style.cssText = 'display: flex; flex-direction: column; gap: 8px;';
-    
-    for (const task of tasks) {
-      const card = document.createElement('div');
-      card.innerHTML = TaskStatusCard({
-        taskId: task.taskId,
-        status: task.status,
-        output: task.output,
-        durationMs: task.durationMs,
-        error: task.error,
-      });
-      tasksContainer.appendChild(card.firstElementChild!);
-    }
-
-    fanoutCardEl.appendChild(tasksContainer);
-    
-    // Add close button
-    const closeBtn = document.createElement('button');
-    closeBtn.textContent = getUiLang() === 'zh-CN' ? '关闭' : 'Close';
-    closeBtn.style.cssText = `
-      margin-top: 12px;
-      padding: 6px 12px;
-      background-color: #e5e7eb;
-      border: none;
-      border-radius: 4px;
-      cursor: pointer;
-      font-size: 14px;
-    `;
-    closeBtn.addEventListener('click', () => {
-      fanoutCardEl?.remove();
-      fanoutCardEl = null;
-      subAgentRuns.delete(fanoutRunKey(sessionId));
-    });
-    fanoutCardEl.appendChild(closeBtn);
-  }
+  run.ended = true;
+  renderFanoutDock();
 }
 
 function handleFanoutError(sessionId: string, error: string): void {
@@ -6278,45 +6288,9 @@ function handleFanoutError(sessionId: string, error: string): void {
   const run = subAgentRuns.get(fanoutRunKey(sessionId));
   if (!run) return;
 
-  // Same re-attach rule as handleFanoutEnd: a cleared pane must not swallow the
-  // error closure that § sweepStuckSubAgentRuns wants the user to see.
-  if ((!fanoutCardEl || !fanoutCardEl.isConnected) && run.sessionId === currentSessionId) {
-    renderFanoutCard(run);
-  }
-  if (fanoutCardEl?.isConnected) {
-    fanoutCardEl.innerHTML = '';
-    const header = document.createElement('div');
-    header.style.cssText = `
-      font-weight: bold;
-      margin-bottom: 12px;
-      color: #ef4444;
-    `;
-    header.textContent = `❌ ${getUiLang() === 'zh-CN' ? '分步执行失败' : 'Tasks failed'}`;
-    fanoutCardEl.appendChild(header);
-
-    const errorMsg = document.createElement('div');
-    errorMsg.style.cssText = 'color: #dc2626; margin-bottom: 12px;';
-    errorMsg.textContent = error;
-    fanoutCardEl.appendChild(errorMsg);
-    
-    // Add close button
-    const closeBtn = document.createElement('button');
-    closeBtn.textContent = getUiLang() === 'zh-CN' ? '关闭' : 'Close';
-    closeBtn.style.cssText = `
-      padding: 6px 12px;
-      background-color: #e5e7eb;
-      border: none;
-      border-radius: 4px;
-      cursor: pointer;
-      font-size: 14px;
-    `;
-    closeBtn.addEventListener('click', () => {
-      fanoutCardEl?.remove();
-      fanoutCardEl = null;
-      subAgentRuns.delete(fanoutRunKey(sessionId));
-    });
-    fanoutCardEl.appendChild(closeBtn);
-  }
+  run.ended = true;
+  run.endError = error;
+  renderFanoutDock();
 }
 
 // ---------- MCP per-session toggle ----------
