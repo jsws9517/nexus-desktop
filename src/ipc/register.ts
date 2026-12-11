@@ -22,6 +22,12 @@ import { Updater } from '../main/updater.js';
 import { CoreUpdateManager } from '../core-overlay/manager.js';
 import { getRepoGitStatus, type RepoStatusResult } from '../main/git-internal.js';
 import type { NativePackageInfo, NativePackageInstallResult } from '../main/native-packages.js';
+import type {
+  McpCatalogEntry,
+  MarketplacePluginEntry,
+  RegisteredMarketplaceEntry,
+  NativeInstallResult,
+} from '../main/native-install.js';
 import {
   getRepoDiff,
   findRepoRoot,
@@ -201,6 +207,23 @@ export interface IpcContext extends DesktopStateAccess {
    * `pdf-qa` uses the desktop offline installer.
    */
   installNativePackage: (name: string) => Promise<NativePackageInstallResult>;
+  /** MCP catalog (core NativeManager CATALOG, type mcp) with live install status. */
+  listMcpCatalog: () => Promise<McpCatalogEntry[]>;
+  /** Plugins/skills across registered marketplaces, with install specs. */
+  listMarketplacePlugins: () => Promise<MarketplacePluginEntry[]>;
+  /**
+   * One-click install by spec: a CATALOG name or `name@marketplace`. On a
+   * successful MCP catalog install the mcp-hub is hot-reloaded so the new
+   * server connects without a restart.
+   */
+  installNativeSpec: (
+    spec: string,
+    params?: Record<string, string>,
+  ) => Promise<NativeInstallResult>;
+  /** Registered marketplaces (auto-registered defaults + user-added). */
+  listMarketplaces: () => Promise<RegisteredMarketplaceEntry[]>;
+  /** Register a new marketplace (owner/repo shorthand or git URL). */
+  addMarketplace: (source: string) => Promise<NativeInstallResult>;
 }
 
 /**
@@ -671,6 +694,44 @@ export function registerIpc(ctx: IpcContext): void {
         return Promise.resolve({ ok: false, error: 'package name must be a non-empty string' });
       }
       return ctx.installNativePackage(name);
+    },
+  );
+
+  // Native install surface: one-click MCP catalog install + marketplace
+  // skills/plugins (`name@marketplace`), delegated to the core NativeManager.
+  ipcMain.handle(CHANNELS.listMcpCatalog, (): Promise<McpCatalogEntry[]> => ctx.listMcpCatalog());
+  ipcMain.handle(
+    CHANNELS.listMarketplacePlugins,
+    (): Promise<MarketplacePluginEntry[]> => ctx.listMarketplacePlugins(),
+  );
+  ipcMain.handle(
+    CHANNELS.installNativeSpec,
+    (_e, spec: unknown, params: unknown): Promise<NativeInstallResult> => {
+      if (typeof spec !== 'string' || !spec.trim()) {
+        return Promise.resolve({ ok: false, error: 'install spec must be a non-empty string' });
+      }
+      const cleanParams =
+        params && typeof params === 'object' && !Array.isArray(params)
+          ? (Object.fromEntries(
+              Object.entries(params as Record<string, unknown>)
+                .filter(([, v]) => typeof v === 'string')
+                .map(([k, v]) => [k, v as string]),
+            ) as Record<string, string>)
+          : undefined;
+      return ctx.installNativeSpec(spec, cleanParams);
+    },
+  );
+  ipcMain.handle(
+    CHANNELS.listMarketplaces,
+    (): Promise<RegisteredMarketplaceEntry[]> => ctx.listMarketplaces(),
+  );
+  ipcMain.handle(
+    CHANNELS.addMarketplace,
+    (_e, source: unknown): Promise<NativeInstallResult> => {
+      if (typeof source !== 'string' || !source.trim()) {
+        return Promise.resolve({ ok: false, error: 'marketplace source must be a non-empty string' });
+      }
+      return ctx.addMarketplace(source);
     },
   );
 

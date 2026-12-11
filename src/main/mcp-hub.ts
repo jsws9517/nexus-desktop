@@ -24,7 +24,9 @@ import { RENDER_TOOLS, RENDER_TOOL_DEFS, callRenderTool } from './render-tools.j
 // stripped because reasoning-capable models already think natively (depth) and
 // the tool's per-call context re-send caused long "thinking that never lands"
 // token burns. It now mounts as an ordinary MCP server again — see the
-// `sequential-thinking` entry in mcpServers (npx), managed like any other.
+// `sequential-thinking` entry in mcpServers (node, pinned under
+// ~/.nexus/native/sequential-thinking/; the npx variant was retired because
+// its cold-start loop produced connect timeouts), managed like any other.
 const INTERNAL_BUILTIN_SERVERS = new Set([
   'memory',
   'memory-internal',
@@ -231,6 +233,23 @@ class McpHubImpl {
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
+  }
+
+  /**
+   * Re-read ~/.nexus/config.json and connect servers that appeared after the
+   * initial doConnect (e.g. the native installer wrote a new `mcpServers`
+   * entry). Resets the cached ConfigManager + connect promise, then re-runs
+   * doConnect — safe because `connectServer` is idempotent per server name,
+   * so already-connected servers are untouched.
+   */
+  async refresh(): Promise<void> {
+    // Wait out an in-flight first connect (which ran on the stale config),
+    // then redo it with a fresh snapshot.
+    if (this.ready) await this.ready.catch(() => { /* connect failures are logged in doConnect */ });
+    this.cfgManager = new ConfigManager();
+    this.ready = null;
+    log('config reloaded; re-running MCP connect');
+    await this.ensureConnected();
   }
 
   /** Central dispatch for worker -> main MCP requests. */

@@ -188,6 +188,12 @@ const api = {
   installPdfQa: () => ipcRenderer.invoke('nexus:installPdfQa'),
   listNativePackages: () => ipcRenderer.invoke('nexus:listNativePackages'),
   installNativePackage: (name: string) => ipcRenderer.invoke('nexus:installNativePackage', name),
+  listMcpCatalog: () => ipcRenderer.invoke('nexus:listMcpCatalog'),
+  listMarketplacePlugins: () => ipcRenderer.invoke('nexus:listMarketplacePlugins'),
+  listMarketplaces: () => ipcRenderer.invoke('nexus:listMarketplaces'),
+  addMarketplace: (source: string) => ipcRenderer.invoke('nexus:addMarketplace', source),
+  installNativeSpec: (spec: string, params?: Record<string, string>) =>
+    ipcRenderer.invoke('nexus:installNativeSpec', spec, params),
   getIntentRecognition: () => ipcRenderer.invoke('nexus:getIntentRecognition') as Promise<boolean>,
   getPinned: () => ipcRenderer.invoke('nexus:getPinned'),
   setPinned: (ids: string[]) => ipcRenderer.invoke('nexus:setPinned', ids),

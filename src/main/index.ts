@@ -25,6 +25,7 @@ import {
 import { createDesktopState } from './desktop-state.js';
 import { pdfQaStatus, installPdfQa } from './pdf-qa.js';
 import { listNativePackages, installNativePackage } from './native-packages.js';
+import { listMcpCatalog, listMarketplacePlugins, listMarketplaces, addMarketplace, installNativeSpec } from './native-install.js';
 import { cleanupStaleToolResultSpills } from './cache-cleanup.js';
 import type { AgentEvent } from '../agent-service.js';
 import { logger } from '../shared/logger.js';
@@ -967,6 +968,11 @@ if (gotLock) {
       installPdfQa,
       listNativePackages,
       installNativePackage,
+      listMcpCatalog,
+      listMarketplacePlugins,
+      listMarketplaces,
+      addMarketplace,
+      installNativeSpec,
       getPinnedIds: desktopState.getPinnedIds,
       setPinnedIds: desktopState.setPinnedIds,
       getMinimizeToTray: desktopState.getMinimizeToTray,

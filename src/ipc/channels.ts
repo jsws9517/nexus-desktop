@@ -167,6 +167,11 @@ export const CHANNELS = {
   // user.
   listNativePackages: 'nexus:listNativePackages',
   installNativePackage: 'nexus:installNativePackage',
+  listMcpCatalog: 'nexus:listMcpCatalog',
+  listMarketplacePlugins: 'nexus:listMarketplacePlugins',
+  listMarketplaces: 'nexus:listMarketplaces',
+  addMarketplace: 'nexus:addMarketplace',
+  installNativeSpec: 'nexus:installNativeSpec',
 
   // renderer → main: main-local (no worker round-trip) channels.
   openSession: 'nexus:openSession',
