@@ -78,6 +78,25 @@ export function stripProtocolXml(text: string): string {
   return text.replace(PROTOCOL_XML_RE, '');
 }
 
+/** The core wraps consumed mid-turn follow-ups in this block when persisting
+ *  them (`nexus-coder` Agent.drainSteerQueue). Reloading a session used to show
+ *  the raw XML (and lost the speaker's original text); parse it so history can
+ *  render the prompt itself plus a "mid-turn follow-up" tag. */
+const USER_STEER_BLOCK_RE = /^\s*<user_steer>\s*([\s\S]*?)\s*<\/user_steer>\s*$/;
+/** The instruction line the core prepends before the actual user texts. */
+const USER_STEER_PREAMBLE_RE =
+  /^\s*The user sent a follow-up[\s\S]*?\n[ \t]*\n/;
+
+/** Return the original user text from a persisted `<user_steer>` row, or null
+ *  when the row is an ordinary user message. */
+export function parseUserSteerBlock(text: string): string | null {
+  if (typeof text !== 'string' || !text.includes('<user_steer>')) return null;
+  const m = USER_STEER_BLOCK_RE.exec(text);
+  if (!m) return null;
+  const body = m[1].replace(USER_STEER_PREAMBLE_RE, '').trim();
+  return body || m[1].trim();
+}
+
 /** Methods that are safe before MCP/skills finish connecting (phase-1 read-only). */
 export const EARLY_METHODS = new Set<string>([
   'listSessions', 'getMessages', 'getConfig', 'getProviders', 'getStatus',

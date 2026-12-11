@@ -160,6 +160,39 @@ Backups are plain-text JSONL containing tool output. They carry the same confide
 - `#btn-rollback` sits before `#input-status` in `.input-actions`, `hidden` by default. Visible only while `running`, with `intentRollback` on, and a non-empty textarea. Not rendered at all when the toggle is off, so it cannot be hit by accident. Confirms before acting, like `undoAt`.
 - On rollback the transcript gains a clickable line `↺ 已回滚 N 条 · 点击恢复` carrying the backup path.
 
+### Per-session outbox and tab switching
+
+The desktop keeps not-yet-persisted prompts in `src/renderer/pending-outbox.ts`, one queue per session. This replaces the old global `pendingQueue: string[]`, which had two failures:
+
+- A prompt sent in tab A could drain into whichever session was visible when its turn ended.
+- `switchTab()` reloads the transcript from the DB. A queued prompt has no row yet, so its optimistic bubble disappeared after switching away and back.
+
+Each entry moves through:
+
+```
+queued ──takeNext──▶ dispatching ──chat resolves──▶ removed
+  │                       │
+  │                       └─ "Agent is busy" ──▶ queued (front)
+  └──steer accepted──▶ steer_pending ──steer_applied──▶ removed
+                            │
+                            └─ turn ended first ──▶ queued
+```
+
+`running` / `drainHold` are per-session too, so a background tab keeps its own serial chain. `session_end` **and** `turn_lost` for a non-visible tab revert any unapplied steer (a dead turn can never emit `steer_applied`) and, on `session_end`, drain **that** session — never the visible one. `switchTab()` and `resyncAfterTranscriptChange()` repaint the session's `queued` / `steer_pending` bubbles over the freshly loaded history, so they survive a tab switch or a rollback re-render. A `dispatching` entry is deliberately not repainted: `chat()` is already writing its user row, so painting it too would duplicate the bubble once the row lands.
+
+The composer status line combines the running readout with the queue instead of overwriting it (`Running… · ⏳ 2 queued`, `⏳ 2 queued, waiting for the turn to end`, `↪ 1 handed to the live turn`). Each optimistic bubble carries its own caption, updated in place as the entry moves through the outbox:
+
+- `⏳ 排队中：当前轮结束后发送` (queued)
+- `发送中…` (dispatching)
+- `↪ 已交给当前轮，等待模型接收` (steer_pending)
+- `✓ 已并入当前轮上下文` (the core confirmed the steer)
+
+When `steer_applied` lands on the visible tab the transcript also gets a short system line (`↪ 已识别为中途补充指令：N 条已并入当前轮。`). On history reload, a persisted `<user_steer>` row is parsed by `parseUserSteerBlock()` and shown as the original text plus `↪ 中途补充指令（已并入当轮）` — never as raw XML.
+
+Because a follow-up is normally sent *into* a live turn, `enqueue()` hands the entry to `steer()` rather than firing `chat()` immediately (which would only bounce off the core's busy guard). It calls `drain()` only when no turn is live for that session; otherwise `session_end`/`turn_lost` releases it.
+
+Closing a tab preserves its leftover queue as that session's composer draft. A worker restart does the same for every session instead of auto-sending into a process that may already have consumed one.
+
 ### Forced cache resync
 
 Both rollback and restore run the exact sequence `undoAt` already uses (`src/renderer/renderer.ts`):
@@ -175,14 +208,15 @@ No incremental DOM patching. Rollback shifts `userMessageSeq`, so every regenera
 ## Event flow
 
 ```
-renderer enqueue(text)
+renderer enqueue(text)  →  outbox.enqueue(sessionId, text)
    │
-   ├─ intentRecognition on?  ── no ──▶ pendingQueue only
+   ├─ intentRecognition on?  ── no ──▶ stays `queued` for this session
    │
    └─ nexus:steer { input, rollback }            service.ts → agent.enqueueSteer()
           │                                              │
           │◀── true ─────────────────────────────────────┤ busy
-          │◀── false ──▶ stays queued, drain() runs it as the next turn
+          │      └─ entry becomes `steer_pending`
+          │◀── false ──▶ stays `queued`, drain() runs it as the next turn
           │
           ▼
    runLlmTurn (next turn boundary)
@@ -190,7 +224,7 @@ renderer enqueue(text)
           2. drainSteerQueue() → inject <user_steer>, emit steer_applied
           3. resolve tools, call the LLM
 
-   emit steer_applied  ──▶ renderer drops it from pendingQueue
+   emit steer_applied  ──▶ outbox.applySteer(sessionId, texts) removes those entries
    emit rollback_applied ──▶ renderer force-resyncs transcript + adds restore line
 ```
 
@@ -217,6 +251,15 @@ renderer enqueue(text)
 - `AgentService.restore` delegates and tolerates a missing agent.
 - The deleted classifier is really gone (no `REFINE_MARKERS` / `isIterativeIntent` / `bigrams` in the built renderer, no `withinWindow` in the built service).
 - `nexus:steer` / `nexus:restore` param specs.
+
+`test/pending-outbox.test.mjs` — the per-session outbox state machine:
+
+- Sessions are isolated; `takeNext(A)` never consumes B's queue.
+- `steer_applied` consumes exactly the matched text, preferring the `steer_pending` copy for duplicate strings.
+- An unapplied steer reverts to `queued` on `session_end`.
+- An "Agent is busy" requeue keeps the entry at the head and `finishDispatch` does not drop it.
+- `paintable` excludes `dispatching` entries; `takeAll` clears one session without touching another; `resetScheduler` preserves queued text.
+- `parseUserSteerBlock` restores the original follow-up text and leaves ordinary prompts alone.
 
 ### Not covered
 

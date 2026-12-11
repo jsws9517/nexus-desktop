@@ -6,12 +6,14 @@ import {
   clampSidebarWidth,
   clampWorkbenchShare,
   isWorkerBlockText,
+  parseUserSteerBlock,
   PROVIDER_CATEGORIES,
   SIDEBAR_WIDTH_FALLBACK,
   SIDEBAR_WIDTH_MAX,
   stripProtocolXml,
   WORKBENCH_SHARE_DEFAULT,
 } from '../shared/constants.js';
+import { PendingOutbox, type PendingPrompt, type PendingMode } from './pending-outbox.js';
 import { formatSpeed } from '../shared/update-sources.js';
 import { t, fmtNum, getUiLang, loadLanguage, localizeError, onI18nApplied } from './i18n.js';
 import { renderBlocks, attachCodeCopy, hydrateImages, attachMath } from './markdown.js';
@@ -592,6 +594,28 @@ declare global {
         source?: string;
       }>>;
       installNativePackage(name: string): Promise<{ ok: boolean; message?: string; error?: string }>;
+      listMcpCatalog(): Promise<Array<{
+        name: string;
+        description: string;
+        homepage?: string;
+        installed: boolean;
+        configured: boolean;
+        options?: Array<{ flag: string; label: string; default?: string }>;
+      }>>;
+      listMarketplacePlugins(): Promise<Array<{
+        name: string;
+        description: string;
+        marketplace: string;
+        category?: string;
+        installed: boolean;
+        spec: string;
+      }>>;
+      listMarketplaces(): Promise<Array<{ name: string; source: string; pluginCount: number }>>;
+      addMarketplace(source: string): Promise<{ ok: boolean; message?: string; error?: string }>;
+      installNativeSpec(
+        spec: string,
+        params?: Record<string, string>,
+      ): Promise<{ ok: boolean; message?: string; error?: string; mcpReloaded?: boolean }>;
       getPinned(): Promise<string[]>;
       setPinned(ids: string[]): Promise<{ ok: boolean }>;
       getMinimizeToTray(): Promise<boolean>;
@@ -1044,6 +1068,9 @@ let currentSessionId = '';
  *  New sessions start with no role; enabling is an explicit per-session action. */
 let activeRoleId = '';
 let busy = false;
+/** Mirror of the VISIBLE session's serial-chain state. The source of truth is
+ *  `outbox` (per-session); syncSchedulerMirrors() keeps this in step so the
+ *  existing UI predicates can stay simple. */
 let running = false;
 let stopRequested = false;
 // Mirror of the core "Context Window → Intent Recognition" / "Intent Rollback"
@@ -1054,25 +1081,27 @@ let intentRecognitionEnabled = true;
 // Destructive: a mid-turn follow-up also discards what the interrupted turn
 // produced. Off by default; while off the rollback entry point is not rendered.
 let intentRollbackEnabled = false;
-// True between a steer being accepted by the live turn and the core reporting
-// `steer_applied`. Drives the "merged into the running turn" status line.
-let steerInFlight = false;
 // Set by a live core turn of the visible session (turn_start) and cleared on
 // its session_end: mirrors the core's session span so a turn that started
 // OUTSIDE the renderer's serial chain (a post-reload in-flight turn, a model
 // probe, a bg-job wake turn) still keeps the running indicator lit.
 let activeTurnLive = false;
-// The head message was rejected with 'Agent is busy' by the core: it is parked
-// back in pendingQueue and runs when that session emits session_end (which
-// clears the hold and drains). Keeps the message out of a reject-hot-loop.
+// Mirror of the VISIBLE session's parked head (a 'Agent is busy' reject).
 let drainHold = false;
+// Tracks which subsystem last wrote #input-status, so the queue readout can
+// clear its own stale text without clobbering the jobs readout (and vice versa).
+let queueStatusShown = false;
+let jobsStatusShown = false;
 // When frozen, auto-scroll is suppressed so the user can review earlier context
 // while a turn is still streaming. New content keeps rendering normally below;
 // only the viewport stays put (safe — no DOM/state is deferred). The lock is
 // session-scoped: it persists across turns/messages until the user unfreezes,
 // and resets when switching to another session (see resetViewState).
 let frozen = false;
-const pendingQueue: string[] = [];
+// Prompts accepted by the composer but not yet persisted, keyed by session.
+// Replaces the old single `pendingQueue: string[]`, which leaked prompts across
+// tabs and vanished on tab switch.
+const outbox = new PendingOutbox();
 let attachments: string[] = [];
 let providers: ProviderInfo[] = [];
 let status: StatusInfo = { cwd: '', busy: false, provider: '', model: '' };
@@ -1344,6 +1373,8 @@ function paintJobsStatusLine(n: number): void {
   inputStatus.classList.add('running');
   inputStatus.classList.remove('stopping');
   inputStatus.classList.remove('stopped');
+  jobsStatusShown = true;
+  queueStatusShown = false;
 }
 
 /** Enter the jobs-only hold: the running indicator stays lit and the send
@@ -1368,6 +1399,8 @@ function paintJobsWaitState(n: number): void {
     inputStatus.classList.add('stopped');
     inputStatus.classList.remove('running');
     stopRequested = false;
+    jobsStatusShown = false;
+    queueStatusShown = false;
   } else {
     paintJobsStatusLine(n);
   }
@@ -1379,14 +1412,21 @@ function paintJobsWaitState(n: number): void {
  *  still has non-terminal background jobs; only then release to fully idle.
  *  This is THE release point — no other path clears busy directly. */
 function settleBusy(): void {
-  if (running || drainHold || activeTurnLive || pendingQueue.length > 0 || fanoutBatches.has(currentSessionId)) {
+  const sid = currentSessionId;
+  if (
+    outbox.isRunning(sid) ||
+    outbox.isDrainHold(sid) ||
+    activeTurnLive ||
+    outbox.hasPending(sid) ||
+    fanoutBatches.has(sid)
+  ) {
     setBusy(true);
-    const n = activeBgJobCount(currentSessionId);
+    const n = activeBgJobCount(sid);
     if (n > 0) paintJobsStatusLine(n);
     refreshQueuedStatus();
     return;
   }
-  const n = activeBgJobCount(currentSessionId);
+  const n = activeBgJobCount(sid);
   if (n > 0) {
     paintJobsWaitState(n);
     return;
@@ -2084,22 +2124,27 @@ async function resyncAfterTranscriptChange(): Promise<void> {
   clearStreamRender();
   await syncMsgCache(currentSessionId);
   renderMessageWindow();
+  // The rebuilt window only contains persisted rows; prompts still in the
+  // outbox (a steer the aborted turn never absorbed, a queued follow-up) have
+  // no row yet and must be repainted or they would vanish from the pane.
+  renderPendingOutbox(currentSessionId);
   await refreshSessions(currentSessionId);
   await refreshSessionStats();
 }
 
-function addUser(text: string, mid?: number): void {
-  if (isWorkerBlockText(text)) return;
-  const userIndex = userMessageSeq++;
-  const wrap = document.createElement('div');
-  wrap.className = 'msg user';
-  wrap.dataset.userIndex = String(userIndex);
-  if (mid != null) wrap.dataset.mid = String(mid);
-  const bubble = document.createElement('div');
-  bubble.className = 'bubble';
-  bubble.textContent = text;
-  linkifyPreviewPaths(bubble); // pasted paths in user messages become clickable previews
-  wrap.appendChild(bubble);
+interface AddUserOpts {
+  /** Outbox entry id: marks this optimistic bubble as not-yet-persisted. */
+  pendingId?: string;
+  /** Caption to paint for the restored entry (defaults to `queued`). */
+  pendingMode?: PendingMode;
+  /** False for outbox bubbles restored after a tab switch (no DB row yet, so
+   *  undo/regenerate would have nothing to anchor on). */
+  actions?: boolean;
+  /** Small caption under the bubble (e.g. the mid-turn follow-up tag). */
+  tag?: string;
+}
+
+function appendUserActions(wrap: HTMLElement, text: string): void {
   const actions = document.createElement('div');
   actions.className = 'user-actions';
   const undoBtn = document.createElement('button');
@@ -2117,8 +2162,120 @@ function addUser(text: string, mid?: number): void {
   actions.appendChild(regenBtn);
   actions.appendChild(copyBtn);
   wrap.appendChild(actions);
+}
+
+function addUser(text: string, mid?: number, opts?: AddUserOpts): void {
+  if (isWorkerBlockText(text)) return;
+  const userIndex = userMessageSeq++;
+  const wrap = document.createElement('div');
+  wrap.className = 'msg user';
+  wrap.dataset.userIndex = String(userIndex);
+  if (mid != null) wrap.dataset.mid = String(mid);
+  if (opts?.pendingId) wrap.dataset.pendingId = opts.pendingId;
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = text;
+  linkifyPreviewPaths(bubble); // pasted paths in user messages become clickable previews
+  wrap.appendChild(bubble);
+  if (opts?.tag) {
+    const tag = document.createElement('div');
+    tag.className = 'msg-tag';
+    tag.textContent = opts.tag;
+    wrap.appendChild(tag);
+  }
+  if (opts?.pendingId) {
+    const mode = opts.pendingMode ?? 'queued';
+    const status = document.createElement('div');
+    status.className = 'msg-status pending';
+    status.dataset.pendingMode = mode;
+    status.textContent = pendingStatusText(mode);
+    wrap.appendChild(status);
+    if (mode === 'steer_pending') wrap.classList.add('pending-steer');
+  }
+  if (opts?.actions !== false) appendUserActions(wrap, text);
   messagesEl.appendChild(wrap);
   scrollToBottom();
+}
+
+/** Plain-language status for an outbox bubble. */
+function pendingStatusText(mode: PendingMode): string {
+  if (mode === 'steer_pending') return t('pendingSteer');
+  if (mode === 'dispatching') return t('pendingSending');
+  return t('pendingQueued');
+}
+
+function pendingBubbleEl(pendingId: string): HTMLElement | null {
+  return messagesEl.querySelector<HTMLElement>(`[data-pending-id="${pendingId}"]`);
+}
+
+/** Repaint every outbox bubble currently in the visible transcript. Background
+ *  sessions have no DOM; their state is repainted by renderPendingOutbox() when
+ *  the tab is activated. Includes `dispatching` entries so a bubble that is
+ *  waiting on chat() shows "Sending…" instead of a stale caption. */
+function syncPendingBubbles(sessionId = currentSessionId): void {
+  if (sessionId !== currentSessionId) return;
+  for (const entry of outbox.entries(sessionId)) {
+    const wrap = pendingBubbleEl(entry.id);
+    if (!wrap) continue;
+    const status = wrap.querySelector<HTMLElement>('.msg-status');
+    if (!status) continue;
+    status.dataset.pendingMode = entry.mode;
+    status.textContent = pendingStatusText(entry.mode);
+    wrap.classList.toggle('pending-steer', entry.mode === 'steer_pending');
+  }
+}
+
+/** Keep the visible scheduler mirrors aligned with the outbox. */
+function syncSchedulerMirrors(sessionId = currentSessionId): void {
+  running = outbox.isRunning(sessionId);
+  drainHold = outbox.isDrainHold(sessionId);
+}
+
+/** The core consumed these follow-ups: leave a durable "merged" caption on the
+ *  bubbles that are still in the live DOM. History reloads render the same
+ *  information from the persisted `<user_steer>` row. */
+function finalizeSteerBubbles(entries: PendingPrompt[]): void {
+  for (const entry of entries) {
+    const wrap = pendingBubbleEl(entry.id);
+    if (!wrap) continue;
+    delete wrap.dataset.pendingId;
+    wrap.dataset.pendingDone = '1';
+    const status = wrap.querySelector<HTMLElement>('.msg-status');
+    if (status) {
+      status.dataset.pendingMode = 'steer_done';
+      status.classList.add('committed');
+      status.textContent = t('pendingSteerDone');
+    }
+    wrap.classList.remove('pending-steer');
+  }
+}
+
+/** chat() resolved: the user row is now in the DB, so the optimistic caption
+ *  (and the `pendingId` marker used for later outbox lookups) is no longer
+ *  needed. A bubble restored after a tab switch has no action buttons yet;
+ *  they are added IN PLACE so the bubble keeps its position above the turn's
+ *  assistant output. */
+function settlePendingBubble(entry: PendingPrompt): void {
+  const wrap = pendingBubbleEl(entry.id);
+  if (!wrap) return;
+  delete wrap.dataset.pendingId;
+  wrap.querySelector('.msg-status')?.remove();
+  wrap.classList.remove('pending-steer');
+  if (!wrap.querySelector('.user-actions')) appendUserActions(wrap, entry.text);
+}
+
+/** Repaint this session's not-yet-persisted prompts at the end of the loaded
+ *  history. Called by switchTab() after renderMessageWindow(): those rows are
+ *  absent from the DB, so without this the queued message looked lost. */
+function renderPendingOutbox(sessionId = currentSessionId): void {
+  if (sessionId !== currentSessionId) return;
+  for (const entry of outbox.paintable(sessionId)) {
+    addUser(entry.text, undefined, {
+      pendingId: entry.id,
+      pendingMode: entry.mode,
+      actions: false,
+    });
+  }
 }
 
 function ensureAssistant(): { bubble: HTMLElement; stream: HTMLElement; buffer: string; cleaned: boolean } {
@@ -2398,6 +2555,15 @@ function handleEvent(event: AgentEvent): void {
       // in the transcript, so explain the interruption per reason and hand the
       // composer back to the user — "continue" is one keystroke.
       if (event.sessionId === currentSessionId) {
+        // The dead turn can never emit steer_applied. A prompt it had accepted
+        // must go back to `queued` or it would be stuck "handed to the live
+        // turn" and never run; the next send (or the chat rejection's drain)
+        // picks it up.
+        const reverted = outbox.revertSteerPending(currentSessionId);
+        outbox.setDrainHold(currentSessionId, false);
+        if (reverted.length > 0) syncPendingBubbles(currentSessionId);
+        syncSchedulerMirrors(currentSessionId);
+        refreshQueuedStatus();
         addSystem(event.reason === 'worker_restarted' ? t('turnLostRestart') : t('turnLost'));
         inputEl.focus();
       }
@@ -3024,16 +3190,18 @@ function handleEvent(event: AgentEvent): void {
       addSystem(zh ? `⚠️ 检查清单无法解析：${event.error}` : `⚠️ Check manifest unreadable: ${event.error}`);
       break;
     }
-    case 'steer_applied':
+    case 'steer_applied': {
       // The running turn absorbed these follow-ups; they must not run again as
-      // a separate turn. Anything not listed stays queued.
-      for (const consumed of event.texts) {
-        const idx = pendingQueue.indexOf(consumed);
-        if (idx !== -1) pendingQueue.splice(idx, 1);
+      // a separate turn. Anything not listed stays queued for this session.
+      const removed = outbox.applySteer(currentSessionId, event.texts);
+      if (removed.length > 0) {
+        finalizeSteerBubbles(removed);
+        addSystem(t('steerCommitted', { n: removed.length }));
       }
-      steerInFlight = false;
+      syncSchedulerMirrors();
       refreshQueuedStatus();
       break;
+    }
     case 'rollback_applied':
       // The interrupted attempt is gone from context + DB. Force a full resync:
       // a rollback shifts userMessageSeq, so any incremental DOM edit would
@@ -3057,8 +3225,13 @@ function handleEvent(event: AgentEvent): void {
       // Intermediate sub-task spans of a fan-out batch keep the batch hold.
       if (fanoutBatches.has(currentSessionId)) break;
       activeTurnLive = false;
-      drainHold = false;
-      drain();
+      // A steer accepted by the turn but never applied cannot still be waiting
+      // in the core; run it as this session's next turn instead of dropping it.
+      const reverted = outbox.revertSteerPending(currentSessionId);
+      outbox.setDrainHold(currentSessionId, false);
+      if (reverted.length > 0) syncPendingBubbles(currentSessionId);
+      syncSchedulerMirrors();
+      drain(currentSessionId);
       break;
     case 'fanout_start':
       handleFanoutStart(event.sessionId, event.prompt, event.tasks);
@@ -3099,9 +3272,16 @@ function setBusy(value: boolean): void {
     (b as HTMLButtonElement).disabled = value;
   });
   if (value) {
-    inputStatus.textContent = t('runningEllipsis');
     inputStatus.classList.add('running');
+    inputStatus.classList.remove('stopped');
+    jobsStatusShown = false;
+    // Combine the running readout with this session's queue/steer state instead
+    // of overwriting it with a bare "Running…". A tab switch lands here too, so
+    // the queued hint survives activation.
+    refreshQueuedStatus();
   } else {
+    jobsStatusShown = false;
+    queueStatusShown = false;
     inputStatus.classList.remove('running');
     inputStatus.classList.remove('stopping');
     // If a stop was requested, surface the completion feedback once — the core
@@ -3914,7 +4094,12 @@ function parseToolCalls(json: string | undefined): ToolCallInfo[] {
 /** Render one persisted message row into the history view. */
 function renderHistoryRow(m: StoredMsg, toolCallInfoMap?: Map<string, ToolCallInfo>): void {
   if (m.role === 'user') {
-    addUser(String(m.content ?? ''), m.id);
+    const raw = String(m.content ?? '');
+    // A persisted mid-turn follow-up is wrapped in <user_steer>. Show the
+    // speaker's original text plus a tag instead of leaking the raw XML.
+    const steered = parseUserSteerBlock(raw);
+    if (steered !== null) addUser(steered, m.id, { tag: t('steerHistoryTag') });
+    else addUser(raw, m.id);
   } else if (m.role === 'assistant') {
     if (m.thinking) addThinkingBlock(String(m.thinking));
     const toolCalls = parseToolCalls(m.toolCalls);
@@ -4421,7 +4606,6 @@ function resetViewState(): void {
   msgTotal = 0;
   msgUserBefore = 0;
   msgWindowStart = 0;
-  running = false;
 }
 
 function tabName(sessionId: string): string {
@@ -4976,6 +5160,8 @@ async function switchTab(sessionId: string): Promise<void> {
   hideOpeningBanner();
   activeTabId = sessionId;
   currentSessionId = sessionId;
+  // Scheduler mirrors belong to the session being activated, not the one left.
+  syncSchedulerMirrors(sessionId);
   // Refresh the session-scoped role before notifying pages so the Agents view
   // re-renders with the correct active role for this session.
   await refreshActiveRole();
@@ -5005,6 +5191,11 @@ async function switchTab(sessionId: string): Promise<void> {
   if (historyError) {
     addSystem(`${t('historyLoadFailed')}${errText(historyError)}`);
   }
+  // Queued/steered prompts have no DB row yet. Repaint them over the freshly
+  // loaded window so they survive the tab switch, and re-align the scheduler
+  // mirrors (resetViewState() cleared the visible ones).
+  renderPendingOutbox(sessionId);
+  syncSchedulerMirrors(sessionId);
   await refreshSlashLog(sessionId);
   // Restore fan-out execution state from session metadata
   await restoreFanoutState(sessionId);
@@ -5022,14 +5213,22 @@ async function switchTab(sessionId: string): Promise<void> {
   // non-terminal background jobs keep the jobs-wait hold (Stop hidden —
   // abort() has nothing to interrupt); only then release to fully idle.
   activeTurnLive = tab ? tabTurnLive.has(sessionId) : Boolean(status.busy);
-  // The parked head (a 'Agent is busy' reject) belongs to the session we
-  // left; its hold drops here and the message re-drains against whatever
-  // session becomes live next.
-  drainHold = false;
+  // The parked head belongs to THIS session now: its hold is per-session state,
+  // not something the tab switch should clear.
+  syncSchedulerMirrors(sessionId);
   const n = activeBgJobCount(sessionId);
-  if (activeTurnLive) setBusy(true);
-  else if (n > 0) paintJobsWaitState(n);
+  if (
+    activeTurnLive ||
+    outbox.isRunning(sessionId) ||
+    outbox.isDrainHold(sessionId) ||
+    outbox.hasPending(sessionId)
+  ) {
+    setBusy(true);
+  } else if (n > 0) paintJobsWaitState(n);
   else setBusy(false);
+  // setBusy(false) clears the readout; repaint this tab's queue hint (a parked
+  // head or queued follow-ups can exist with no live turn).
+  refreshQueuedStatus();
   await syncCwdLabel();
   loadDraft(sessionId);
   refreshProviderSelect();
@@ -5059,6 +5258,12 @@ async function closeTabs(sessionIds: string[], keepId?: string): Promise<void> {
 
   for (const sessionId of closing) {
     tabs.delete(sessionId);
+    // Closing a tab ends its worker: queued prompts cannot run there anymore.
+    // Preserve them as that session's draft (reopening restores the text) and
+    // drop the queue so it can never drain into another tab.
+    const leftover = outbox.takeAll(sessionId);
+    if (leftover) appendDraftText(sessionId, leftover);
+    outbox.clearSession(sessionId);
     // A fully closed session is forgotten: reopening is a fresh "first restore",
     // so its slash log is re-read from disk instead of a stale cache.
     slashLogFetched.delete(sessionId);
@@ -5107,7 +5312,7 @@ async function closeTabs(sessionIds: string[], keepId?: string): Promise<void> {
   activeTabId = '';
   currentSessionId = '';
   activeTurnLive = false;
-  drainHold = false;
+  syncSchedulerMirrors('');
   notifyActiveSessionChanged('');
   disposeAllInlineCards();
   messagesEl.innerHTML = '';
@@ -5152,9 +5357,12 @@ function applyTabEvent(sessionId: string, event: AgentEvent): void {
   } else if (event.type === 'turn_lost') {
     // H6: the tab's worker died mid-turn. Release the live-turn + fan-out
     // holds so the chip doesn't stay stuck on "running" (the respawned
-    // worker's next turn_start re-lights it).
+    // worker's next turn_start re-lights it). An accepted steer died with that
+    // turn and must not stay `steer_pending` forever.
     fanoutBatches.delete(sessionId);
     tabTurnLive.delete(sessionId);
+    outbox.revertSteerPending(sessionId);
+    outbox.setDrainHold(sessionId, false);
     syncTabBusy(sessionId);
   }
   // Fan out EVERY tab event to sidebar pages (Jobs/Sub-Agents) so background
@@ -5177,6 +5385,17 @@ function applyTabEvent(sessionId: string, event: AgentEvent): void {
       }
     }
   }
+  // Background-tab queue maintenance: the active tab's transcript is the only
+  // one that can paint a notice, and handleEvent() below owns its outbox. A
+  // background session must still consume `steer_applied` and drain its own
+  // queue when its turn ends — otherwise A's prompt would later fire into B.
+  if (event.type === 'steer_applied' && sessionId !== activeTabId) {
+    outbox.applySteer(sessionId, event.texts);
+  }
+  if (event.type === 'session_end' && sessionId !== activeTabId && !fanoutBatches.has(sessionId)) {
+    outbox.revertSteerPending(sessionId);
+    outbox.setDrainHold(sessionId, false);
+  }
   const touchesBusy = event.type === 'turn_start' || event.type === 'session_end'
     || event.type === 'fanout_start' || event.type === 'fanout_end' || event.type === 'fanout_error'
     || event.type === 'turn_lost';
@@ -5184,6 +5403,15 @@ function applyTabEvent(sessionId: string, event: AgentEvent): void {
     handleEvent(event);
   } else if (touchesBusy) {
     renderTabBar();
+  }
+  if (
+    sessionId !== activeTabId &&
+    event.type === 'session_end' &&
+    !fanoutBatches.has(sessionId)
+  ) {
+    // The tab the user left finishes its turn: send its own queued prompts as
+    // that session's next turn (never the visible session's).
+    drain(sessionId);
   }
 }
 
@@ -6247,11 +6475,10 @@ function handleFanoutEnd(sessionId: string, tasks: SubTaskResult[]): void {
   // transition any more.
   fanoutBatches.delete(sessionId);
   tabTurnLive.delete(sessionId);
-  if (sessionId === currentSessionId) {
-    activeTurnLive = false;
-    drainHold = false;
-  }
-  drain();
+  if (sessionId === currentSessionId) activeTurnLive = false;
+  outbox.setDrainHold(sessionId, false);
+  if (sessionId === currentSessionId) syncSchedulerMirrors(sessionId);
+  drain(sessionId);
 
   const run = subAgentRuns.get(fanoutRunKey(sessionId));
   if (!run) return;
@@ -6279,11 +6506,10 @@ function handleFanoutError(sessionId: string, error: string): void {
   // background jobs keep the hold lit.
   fanoutBatches.delete(sessionId);
   tabTurnLive.delete(sessionId);
-  if (sessionId === currentSessionId) {
-    activeTurnLive = false;
-    drainHold = false;
-  }
-  drain();
+  if (sessionId === currentSessionId) activeTurnLive = false;
+  outbox.setDrainHold(sessionId, false);
+  if (sessionId === currentSessionId) syncSchedulerMirrors(sessionId);
+  drain(sessionId);
 
   const run = subAgentRuns.get(fanoutRunKey(sessionId));
   if (!run) return;
@@ -6549,15 +6775,22 @@ async function refreshIntentToggles(): Promise<void> {
 
 function enqueue(text: string, opts?: { rollback?: boolean }): void {
   if (!text) return;
-  addUser(text);
+  const sid = currentSessionId;
+  const entry = outbox.enqueue(sid, text, opts?.rollback === true);
+  addUser(text, undefined, { pendingId: entry.id });
   inputEl.value = '';
   voiceInput?.hideClear();
   autoGrowInput();
-  pendingQueue.push(text);
-  maybeHandleIterativeIntent(text, opts?.rollback === true);
+  maybeHandleIterativeIntent(entry);
   updateSendButtonVisibility();
   updateRollbackButtonVisibility();
-  drain();
+  // While a turn is live the prompt waits as `queued`/`steer_pending`; firing
+  // chat() now would only bounce off the core's busy guard. session_end (for
+  // THIS session) drains it when the live turn does not absorb it.
+  const liveTurn = outbox.isRunning(sid)
+    || tabTurnLive.has(sid)
+    || (sid === currentSessionId && activeTurnLive);
+  if (!liveTurn) drain(sid);
 }
 
 /**
@@ -6565,85 +6798,149 @@ function enqueue(text: string, opts?: { rollback?: boolean }): void {
  *
  * The message always tries to reach the live turn via steer(), which merges it
  * into the running context at the next turn boundary — that is the proactive
- * probe. With `contextWindow.intentRollback` on, the send additionally asks the
- * core to discard what the interrupted turn produced (the user armed that
- * explicitly via the rollback button; the service re-checks the flag).
+ * probe. With `contextWindow.intentRollback` on, the send additionally checks
+ * the armed rollback flag; the service re-checks the core toggles.
  *
- * The message stays in `pendingQueue` until the core confirms consumption
- * (`steer_applied`); if the turn ends first it simply runs as the next turn.
+ * The entry stays in the outbox until the core confirms consumption
+ * (`steer_applied`); if the turn ends first it is reverted to `queued` and runs
+ * as the next turn for this same session.
  */
-function maybeHandleIterativeIntent(text: string, rollback: boolean): void {
+function maybeHandleIterativeIntent(entry: PendingPrompt): void {
+  let rollback = entry.rollback;
   if (rollbackArmed) {
     rollbackArmed = false;
     rollback = true;
   }
-  if (!running || !intentRecognitionEnabled) return;
-  const sid = currentSessionId || undefined;
+  // `activeTurnLive` covers a turn that started outside the renderer's serial
+  // chain (post-reload, model probe, bg-job wake) — those are still steerable.
+  // `tabTurnLive` is the cross-tab view of the same fact.
+  const liveTurn = outbox.isRunning(entry.sessionId)
+    || tabTurnLive.has(entry.sessionId)
+    || (entry.sessionId === currentSessionId && activeTurnLive);
+  if (!liveTurn || !intentRecognitionEnabled) return;
   void window.nexusDesktop
-    .steer(text, { sessionId: sid, rollback })
+    .steer(entry.text, { sessionId: entry.sessionId || undefined, rollback })
     .then((accepted) => {
       if (accepted) {
-        // Sitting in the live turn's queue; it leaves pendingQueue only once the
+        // Sitting in the live turn's queue; it leaves the outbox only once the
         // core reports `steer_applied`, so an abort in between still runs it.
-        steerInFlight = true;
-        refreshQueuedStatus();
+        outbox.markSteerAccepted(entry.sessionId, entry.id);
+        if (entry.sessionId === currentSessionId) {
+          syncSchedulerMirrors(entry.sessionId);
+          syncPendingBubbles(entry.sessionId);
+          refreshQueuedStatus();
+        }
         return;
       }
       // Not accepted (the turn just ended) — leave it queued and let drain() run.
-      drain();
+      drain(entry.sessionId);
     })
-    .catch(() => drain());
+    .catch(() => drain(entry.sessionId));
 }
 
-/** Repaint the input status line for a turn that is still running: a requested
- *  stop wins, then un-consumed queued messages, then a steer waiting to be
- *  absorbed. Leaves the plain "running" readout alone when there is nothing to
- *  report. */
+/** Repaint the input status line from this session's scheduler state. Unlike
+ *  the old version it does not require a live turn: a parked/queued prompt is a
+ *  meaningful state on its own, and a `steer_applied` with nothing left clears
+ *  the stale "queued" text. */
 function refreshQueuedStatus(): void {
-  if (!running && !drainHold) return;
+  const sid = currentSessionId;
+  const { queued, steerPending } = outbox.counts(sid);
   if (stopRequested) {
     inputStatus.textContent = t('stopping');
     inputStatus.classList.add('stopping');
+    inputStatus.classList.remove('running');
+    queueStatusShown = false;
+    jobsStatusShown = false;
     return;
   }
-  if (pendingQueue.length > 0) {
-    inputStatus.textContent = t('queued', { n: pendingQueue.length });
+  inputStatus.classList.remove('stopping');
+  const runningNow = outbox.isRunning(sid) || activeTurnLive;
+  if (queued === 0 && steerPending === 0) {
+    if (runningNow) {
+      // The jobs readout is richer than a bare "Running…": leave it in place.
+      if (!jobsStatusShown) inputStatus.textContent = t('runningEllipsis');
+      inputStatus.classList.add('running');
+      queueStatusShown = false;
+    } else if (queueStatusShown) {
+      // Our own stale queue caption: clear it instead of leaving
+      // "↪ handed to the live turn" on an idle composer.
+      inputStatus.textContent = '';
+      inputStatus.classList.remove('running');
+      queueStatusShown = false;
+    }
     return;
   }
-  if (steerInFlight) inputStatus.textContent = t('steered');
+  inputStatus.classList.add('running');
+  queueStatusShown = true;
+  jobsStatusShown = false;
+  const head = runningNow ? `${t('runningEllipsis')} · ` : '';
+  if (queued > 0 && steerPending > 0) {
+    inputStatus.textContent =
+      `${head}${t('queuedShort', { n: queued })} · ${t('steerPendingShort', { n: steerPending })}`;
+  } else if (queued > 0) {
+    inputStatus.textContent = runningNow
+      ? `${head}${t('queuedShort', { n: queued })}`
+      : t('queuedWaiting', { n: queued });
+  } else {
+    inputStatus.textContent = `${t('steerPendingShort', { n: steerPending })}`;
+    if (runningNow) inputStatus.textContent = `${head}${t('steerPendingShort', { n: steerPending })}`;
+  }
 }
 
-function drain(): void {
-  if (running) {
-    setBusy(true);
-    refreshQueuedStatus();
+function drain(sessionId: string = currentSessionId): void {
+  const sid = sessionId;
+  if (!sid) {
+    settleBusy();
     return;
   }
-  if (drainHold) {
+  const visible = sid === currentSessionId;
+  if (outbox.isRunning(sid)) {
+    if (visible) {
+      syncSchedulerMirrors(sid);
+      setBusy(true);
+      refreshQueuedStatus();
+    }
+    return;
+  }
+  if (outbox.isDrainHold(sid)) {
     // The head message was just rejected as 'Agent is busy': the owning core
     // turn must finish first. Do NOT re-fire chat() into the same rejection;
-    // the session's session_end clears the hold and drains this head next.
-    settleBusy();
+    // that session's session_end clears the hold and drains this head next.
+    if (visible) {
+      syncSchedulerMirrors(sid);
+      settleBusy();
+    }
     return;
   }
-  steerInFlight = false;
-  const text = pendingQueue.shift();
-  if (text === undefined) {
-    settleBusy();
+  const entry = outbox.takeNext(sid);
+  if (!entry) {
+    if (visible) {
+      syncSchedulerMirrors(sid);
+      settleBusy();
+    }
     return;
   }
-  running = true;
-  setBusy(true);
-  curAssistant = null;
-  curThinking = null;
-  toolCards.clear();
+  outbox.setRunning(sid, true);
+  if (visible) {
+    syncSchedulerMirrors(sid);
+    setBusy(true);
+    syncPendingBubbles(sid);
+    curAssistant = null;
+    curThinking = null;
+    toolCards.clear();
+  }
   void (async () => {
     // Snapshot the attempt's provider/model: a model the gateway rejects at call
     // time (list up, model down) must be retired from the model list cache.
-    const attemptProvider = status.provider;
-    const attemptModel = status.model;
+    // Read them from the DRAINING tab, not from `status` — a background tab's
+    // queue drains while another session is visible, and `status` describes the
+    // visible one. Retiring the visible model for a background failure would
+    // blacklist the wrong pair.
+    const attemptTab = tabs.get(sid);
+    const attemptProvider = attemptTab?.provider ?? status.provider;
+    const attemptModel = attemptTab?.model ?? status.model;
     try {
-      await window.nexusDesktop.chat(text, { sessionId: currentSessionId || undefined });
+      await window.nexusDesktop.chat(entry.text, { sessionId: sid });
       // Chat succeeded — the model is actually available. Remove from blacklist
       // if it was previously retired (provider restored access).
       const bl = modelBlacklist.get(attemptProvider);
@@ -6651,8 +6948,12 @@ function drain(): void {
         bl.delete(attemptModel);
         void persistBlacklist();
       }
-      await refreshSessions(currentSessionId);
-      await syncMsgCache(currentSessionId);
+      // The user may have switched away while this ran: only touch the DOM /
+      // session list of the tab that is visible RIGHT NOW.
+      if (sid === currentSessionId) {
+        await refreshSessions(sid);
+        await syncMsgCache(sid);
+      }
     } catch (err) {
       // The core rejects with the RAW string 'Agent is busy' (AgentService.chat)
       // when its session span is still held — an in-flight turn after a
@@ -6661,25 +6962,36 @@ function drain(): void {
       // hold the scheduler instead of printing an error line and dropping it.
       const rawError = err instanceof Error ? err.message : String(err);
       if (/agent is busy/i.test(rawError)) {
-        pendingQueue.unshift(text);
-        drainHold = true;
-        setBusy(true);
-        refreshQueuedStatus();
+        outbox.requeue(sid, entry.id);
+        outbox.setDrainHold(sid, true);
+        if (sid === currentSessionId) {
+          syncSchedulerMirrors(sid);
+          setBusy(true);
+          refreshQueuedStatus();
+        }
         return;
       }
-      addSystem(`${t('error')}${errText(err)}`);
-      // Remediation matches the RAW provider message: errText() localizes and
-      // truncates it, which would hide both the real "model unavailable" wording
-      // and the difference between it and a plain auth failure.
-      void remediateUnavailableModel(attemptProvider, attemptModel, rawError);
+      if (sid === currentSessionId) {
+        addSystem(`${t('error')}${errText(err)}`);
+        // Remediation matches the RAW provider message: errText() localizes and
+        // truncates it, which would hide both the real "model unavailable" wording
+        // and the difference between it and a plain auth failure.
+        void remediateUnavailableModel(attemptProvider, attemptModel, rawError);
+      }
     } finally {
-      running = false;
+      // `finishDispatch` is false when the busy path requeued the entry: then
+      // the bubble must go back to "queued" instead of losing its caption.
+      const settled = outbox.finishDispatch(sid, entry.id);
+      if (settled) settlePendingBubble(entry);
+      else syncPendingBubbles(sid);
+      outbox.setRunning(sid, false);
+      if (sid === currentSessionId) syncSchedulerMirrors(sid);
       // Defer drain() to the next microtask so that session_end events
       // (which arrive via IPC in the same tick) have a chance to call
       // setBusy(false) first. Without this, drain() fires synchronously
       // and can reset busy before the session_end handler runs, causing
       // the send button to reappear while the agent is still streaming.
-      void Promise.resolve().then(() => drain());
+      void Promise.resolve().then(() => drain(sid));
     }
   })();
 }
@@ -6689,7 +7001,8 @@ function drain(): void {
  *  it excludes background-job holds: a jobs-only session must still allow
  *  opening a new session and editing the transcript (undo/regenerate). */
 function ownsWork(): boolean {
-  return running || drainHold || pendingQueue.length > 0 || fanoutBatches.has(currentSessionId);
+  const sid = currentSessionId;
+  return outbox.isRunning(sid) || outbox.isDrainHold(sid) || outbox.hasPending(sid) || fanoutBatches.has(sid);
 }
 
 async function sendMessage(): Promise<void> {
@@ -6873,7 +7186,9 @@ async function regenerateAt(wrap: HTMLElement): Promise<void> {
   curAssistant = null;
   curThinking = null;
   toolCards.clear();
-  running = true;
+  const sid = currentSessionId;
+  outbox.setRunning(sid, true);
+  syncSchedulerMirrors(sid);
   setBusy(true);
   try {
     await window.nexusDesktop.regenerate(currentSessionId, messageId);
@@ -6882,9 +7197,10 @@ async function regenerateAt(wrap: HTMLElement): Promise<void> {
   } catch (err) {
     addSystem(`${t('error')}${errText(err)}`);
   } finally {
-    running = false;
+    outbox.setRunning(sid, false);
+    syncSchedulerMirrors(sid);
     // Same deferred drain as in drain() — wait for session_end to arrive.
-    void Promise.resolve().then(() => drain());
+    void Promise.resolve().then(() => drain(sid));
   }
 }
 
@@ -7130,24 +7446,21 @@ function buildModelRow(opts: ModelRowOptions): void {
 function buildSettings(providersList: ProviderInfo[]): void {
   settingsBody.innerHTML = '';
 
-  // Create settings navigation tabs
+  // Create settings navigation tabs. Five grouped tabs replace the old 11-item
+  // flat list (which lost hierarchy as sections accumulated): each tab stacks
+  // its sub-sections in a scroll panel; the sub-section builders below are
+  // unchanged — they still target the per-subsection containers by id.
   const nav = document.createElement('div');
   nav.className = 'settings-nav';
   nav.setAttribute('role', 'tablist');
   nav.setAttribute('aria-label', t('settingsNavAria'));
 
-  const sections = [
-    { id: 'providers', label: t('providersNav') },
-    { id: 'speech', label: t('speechSection') },
-    { id: 'vision', label: t('visionSection') },
-    { id: 'startup', label: t('startupSection') },
-    { id: 'editing', label: t('editingSection') },
-    { id: 'rules', label: t('rulesSection') },
-    { id: 'permissions', label: t('permissionsSection') },
-    { id: 'resource', label: t('resourceSection') },
-    { id: 'nativePackages', label: t('nativePackagesSection') },
-    { id: 'appearance', label: t('appearanceSection') },
-    { id: 'update', label: t('updateSection') },
+  const GROUPS: Array<{ id: string; labelKey: string; subIds: string[] }> = [
+    { id: 'model', labelKey: 'navGroupModel', subIds: ['providers', 'speech', 'vision'] },
+    { id: 'general', labelKey: 'navGroupGeneral', subIds: ['startup', 'editing', 'appearance'] },
+    { id: 'security', labelKey: 'navGroupSecurity', subIds: ['permissions'] },
+    { id: 'resources', labelKey: 'navGroupResources', subIds: ['resource', 'nativePackages'] },
+    { id: 'update', labelKey: 'navGroupUpdate', subIds: ['update'] },
   ];
 
   const contentArea = document.createElement('div');
@@ -7156,34 +7469,44 @@ function buildSettings(providersList: ProviderInfo[]): void {
 
   const sectionElements: Record<string, HTMLElement> = {};
 
-  sections.forEach((section, index) => {
+  GROUPS.forEach((group, index) => {
     const navItem = document.createElement('button');
     navItem.className = `settings-nav-item ${index === 0 ? 'active' : ''}`;
-    navItem.textContent = section.label;
+    navItem.textContent = t(group.labelKey);
     navItem.setAttribute('role', 'tab');
     navItem.setAttribute('aria-selected', index === 0 ? 'true' : 'false');
-    navItem.dataset.section = section.id;
+    navItem.dataset.section = group.id;
 
-    const sectionEl = document.createElement('div');
-    sectionEl.className = 'settings-section';
-    sectionEl.id = `settings-section-${section.id}`;
-    sectionEl.setAttribute('role', 'tabpanel');
-    sectionEl.style.display = index === 0 ? 'block' : 'none';
-    sectionElements[section.id] = sectionEl;
+    // Group panel: one tabpanel per group, its sub-sections stacked inside.
+    const groupEl = document.createElement('div');
+    groupEl.className = 'settings-section settings-group';
+    groupEl.id = `settings-section-${group.id}`;
+    groupEl.setAttribute('role', 'tabpanel');
+    groupEl.style.display = index === 0 ? 'block' : 'none';
+
+    for (const subId of group.subIds) {
+      const subEl = document.createElement('div');
+      subEl.className = 'settings-section settings-subsection';
+      subEl.id = `settings-section-${subId}`;
+      groupEl.appendChild(subEl);
+      sectionElements[subId] = subEl;
+    }
 
     navItem.addEventListener('click', () => {
-      Object.values(sectionElements).forEach((el) => (el.style.display = 'none'));
       nav.querySelectorAll('.settings-nav-item').forEach((item) => {
         item.classList.remove('active');
         item.setAttribute('aria-selected', 'false');
       });
+      // Group panels live in contentArea (nav's sibling), not under nav —
+      // hiding them from `nav` would find nothing and stack the panels.
+      contentArea.querySelectorAll<HTMLElement>('.settings-group').forEach((el) => (el.style.display = 'none'));
       navItem.classList.add('active');
       navItem.setAttribute('aria-selected', 'true');
-      sectionEl.style.display = 'block';
+      groupEl.style.display = 'block';
     });
 
     nav.appendChild(navItem);
-    contentArea.appendChild(sectionEl);
+    contentArea.appendChild(groupEl);
   });
 
   settingsBody.appendChild(nav);
@@ -7288,9 +7611,9 @@ function buildSettings(providersList: ProviderInfo[]): void {
   const editingSection = sectionElements['editing'];
   buildEditingSection(editingSection);
 
-  // Build rules section (user-level global rules)
-  const rulesSection = sectionElements['rules'];
-  buildRulesSection(rulesSection);
+  // User-level global rules are intentionally NOT shown in settings: they are a
+  // power-user surface (edit the global rules file directly); only permissions
+  // are exposed in the UI. buildRulesSection stays available for that path.
 
   // Build security & permissions section (T1-4)
   const permissionsSection = sectionElements['permissions'];
@@ -7414,6 +7737,383 @@ async function buildNativePackagesSection(container?: HTMLElement): Promise<void
   for (const pkg of packages) {
     buildNativePackageCard(target, pkg, COPY[pkg.name]);
   }
+
+  // ── One-click MCP catalog (core NativeManager CATALOG, type mcp) ───────
+  const mcpBlock = document.createElement('div');
+  mcpBlock.className = 'pkg-install-block';
+  target.appendChild(mcpBlock);
+  buildMcpCatalogBlock(mcpBlock);
+
+  // ── Skills / plugins from registered marketplaces (name@marketplace) ──
+  const mpBlock = document.createElement('div');
+  mpBlock.className = 'pkg-install-block';
+  target.appendChild(mpBlock);
+  buildMarketplaceBlock(mpBlock);
+}
+
+/**
+ * MCP catalog cards: one per CATALOG mcp entry, live install status, one-click
+ * install (the main process routes through the core NativeManager and
+ * hot-reloads the mcp-hub afterwards, so a fresh server connects without a
+ * restart). Catalog entries with option flags (github --token, filesystem
+ * --dir) get a single prompt field pre-filled with the option label.
+ */
+async function buildMcpCatalogBlock(host: HTMLElement): Promise<void> {
+  const head = document.createElement('div');
+  head.className = 'pkg-block-title';
+  head.textContent = t('mcpCatalogTitle');
+  host.appendChild(head);
+
+  const hint = document.createElement('div');
+  hint.className = 'startup-hint';
+  hint.textContent = t('mcpCatalogHint');
+  host.appendChild(hint);
+
+  let entries: Array<{
+    name: string;
+    description: string;
+    homepage?: string;
+    installed: boolean;
+    options?: Array<{ flag: string; label: string; default?: string }>;
+  }>;
+  try {
+    entries = await window.nexusDesktop.listMcpCatalog();
+  } catch (err) {
+    const errBox = document.createElement('div');
+    errBox.className = 'pkg-msg err';
+    errBox.textContent = t('mcpCatalogListFailed') + errText(err);
+    host.appendChild(errBox);
+    return;
+  }
+  for (const entry of entries) host.appendChild(buildMcpCatalogCard(entry));
+}
+
+function buildMcpCatalogCard(entry: {
+  name: string;
+  description: string;
+  homepage?: string;
+  installed: boolean;
+  options?: Array<{ flag: string; label: string; default?: string }>;
+}): HTMLElement {
+  const card = document.createElement('div');
+  card.className = 'pkg-card mcp-catalog-card';
+
+  const head = document.createElement('div');
+  head.className = 'pkg-head';
+  const kindTag = document.createElement('span');
+  kindTag.className = 'pkg-kind';
+  kindTag.textContent = t('mcpCatalogKind');
+  const title = document.createElement('span');
+  title.className = 'pkg-title';
+  title.textContent = entry.name;
+  title.title = entry.homepage || entry.name;
+  const badge = document.createElement('span');
+  badge.className = 'pkg-badge ' + (entry.installed ? 'pkg-badge-on' : 'pkg-badge-off');
+  badge.textContent = entry.installed ? t('mcpCatalogInstalled') : t('mcpCatalogNotInstalled');
+  head.appendChild(kindTag);
+  head.appendChild(title);
+  head.appendChild(badge);
+  card.appendChild(head);
+
+  const desc = document.createElement('div');
+  desc.className = 'pkg-desc';
+  desc.textContent = entry.description;
+  card.appendChild(desc);
+
+  const actions = document.createElement('div');
+  actions.className = 'pkg-actions';
+  card.appendChild(actions);
+  const msg = document.createElement('div');
+  msg.className = 'pkg-msg';
+  card.appendChild(msg);
+
+  if (entry.installed) {
+    const done = document.createElement('span');
+    done.className = 'pkg-msg';
+    done.textContent = t('mcpCatalogInstalled');
+    actions.appendChild(done);
+    return card;
+  }
+
+  // Optional option-flag prompt (github --token, filesystem --dir): one text
+  // input for the single leading option, left blank when the user is fine
+  // with the built-in default.
+  let optionInput: HTMLInputElement | null = null;
+  if (entry.options && entry.options.length > 0) {
+    const opt = entry.options[0]!;
+    const label = document.createElement('label');
+    label.className = 'pkg-opt-label';
+    label.textContent = opt.label;
+    optionInput = document.createElement('input');
+    optionInput.type = 'text';
+    optionInput.className = 'pkg-field pkg-opt-input';
+    optionInput.placeholder = opt.default ? `${opt.default}` : t('mcpCatalogOptionOptional');
+    const paramKey = opt.flag.replace(/^[.-]/, '');
+    optionInput.dataset.paramKey = paramKey;
+    actions.appendChild(label);
+    actions.appendChild(optionInput);
+  }
+
+  const installBtn = document.createElement('button');
+  installBtn.className = 'btn primary small';
+  installBtn.textContent = t('nativePkgInstall');
+  installBtn.addEventListener('click', async () => {
+    installBtn.disabled = true;
+    msg.textContent = t('mcpCatalogInstalling');
+    const params = optionInput
+      ? { [optionInput.dataset.paramKey!]: optionInput.value.trim() }
+      : undefined;
+    const cleanParams =
+      params && Object.values(params).every((v) => !v) ? undefined : params;
+    try {
+      const res = await window.nexusDesktop.installNativeSpec(entry.name, cleanParams);
+      if (res.ok) {
+        msg.textContent = t('mcpCatalogInstalled');
+        if (res.mcpReloaded) {
+          // The hub picked the new server up live; refresh the MCP popover
+          // so it shows connected instead of "not configured".
+          void loadMcpServersList();
+          void refreshMcpStatus();
+        }
+      } else {
+        msg.classList.add('err');
+        msg.textContent = t('mcpCatalogInstallFailed') + (res.error || '');
+      }
+    } catch (err) {
+      msg.classList.add('err');
+      msg.textContent = t('mcpCatalogInstallFailed') + errText(err);
+    } finally {
+      installBtn.disabled = false;
+    }
+  });
+  actions.appendChild(installBtn);
+  return card;
+}
+
+/**
+ * Marketplace skills/plugins: the registered-marketplace plugin list (each
+ * row installs via its `name@marketplace` spec) plus a free-form spec input
+ * and a market-registration input.
+ *
+ * The free-form input is VALIDATED BEFORE the IPC call: the core's fallback
+ * for unknown names runs multi-second GitHub scans per registered market,
+ * which reads as a hung UI. So the panel only lets through specs that are
+ * well-formed AND reference a known target (a CATALOG name, a listed plugin,
+ * or a REGISTERED market). "仅支持已有 market?" — yes: install specs can
+ * only name markets already registered in ~/.nexus/native/marketplaces.json;
+ * the registration row below extends that set from the panel.
+ */
+const SPEC_FORMAT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}(@[a-zA-Z0-9][a-zA-Z0-9._-]{0,63})?$/;
+
+async function buildMarketplaceBlock(host: HTMLElement): Promise<void> {
+  const head = document.createElement('div');
+  head.className = 'pkg-block-title';
+  head.textContent = t('marketplaceTitle');
+  host.appendChild(head);
+
+  const hint = document.createElement('div');
+  hint.className = 'startup-hint';
+  hint.textContent = t('marketplaceHint');
+  host.appendChild(hint);
+
+  const [markets, plugins, catalog] = await Promise.all([
+    window.nexusDesktop.listMarketplaces().catch(() => [] as Array<{ name: string; source: string; pluginCount: number }>),
+    window.nexusDesktop.listMarketplacePlugins().catch(() => [] as Array<{
+      name: string; description: string; marketplace: string; category?: string; installed: boolean; spec: string;
+    }>),
+    window.nexusDesktop.listMcpCatalog().catch(() => [] as Array<{ name: string }>),
+  ]);
+
+  // Known targets for spec validation: CATALOG mcp names + listed plugins.
+  const knownNames = new Set<string>([
+    ...catalog.map((c) => c.name),
+    ...plugins.map((p) => p.name),
+  ]);
+  const marketNames = new Set(markets.map((m) => m.name));
+
+  const markList = document.createElement('div');
+  markList.className = 'pkg-markets-list startup-hint';
+  const renderMarketList = (): void => {
+    markList.textContent = markets.length
+      ? t('marketplaceRegistered') + markets.map((m) => `${m.name} (${m.source})`).join(' · ')
+      : t('marketplaceRegistered') + ' (none)';
+  };
+  renderMarketList();
+  host.appendChild(markList);
+
+  for (const p of plugins) host.appendChild(buildMarketplaceRow(p));
+
+  // Free-form install: validated against the known sets above.
+  const row = document.createElement('div');
+  row.className = 'pkg-marketplace-spec';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'pkg-field';
+  input.placeholder = t('marketplaceSpecPlaceholder');
+  const btn = document.createElement('button');
+  btn.className = 'btn primary small';
+  btn.textContent = t('marketplaceInstallBtn');
+  const msg = document.createElement('div');
+  msg.className = 'pkg-msg';
+
+  const specError = (spec: string): string | null => {
+    if (!SPEC_FORMAT_RE.test(spec)) return t('marketplaceSpecInvalid');
+    const at = spec.lastIndexOf('@');
+    if (at > 0) {
+      // `name@market`: the market must be registered; the core reports a
+      // clean "not found in marketplace … Available: …" for unknown names.
+      if (!marketNames.has(spec.slice(at + 1))) return t('marketplaceNotRegistered');
+      return null;
+    }
+    // Bare name: must be a known catalog/plugin target (anything else would
+    // trigger the core's slow multi-market GitHub scan).
+    if (!knownNames.has(spec)) return t('marketplaceNameUnknown');
+    return null;
+  };
+
+  const runSpec = async (): Promise<void> => {
+    const spec = input.value.trim();
+    if (!spec) return;
+    const pre = specError(spec);
+    if (pre) {
+      msg.classList.add('err');
+      msg.textContent = pre;
+      return;
+    }
+    btn.disabled = true;
+    msg.classList.remove('err');
+    msg.textContent = t('mcpCatalogInstalling');
+    try {
+      const res = await window.nexusDesktop.installNativeSpec(spec);
+      if (res.ok) {
+        msg.textContent = (res.message || t('marketplaceInstalled') + spec).split('\n')[0] || '';
+      } else {
+        msg.classList.add('err');
+        msg.textContent = t('marketplaceInstallFailed') + (res.error || '');
+      }
+    } catch (err) {
+      msg.classList.add('err');
+      msg.textContent = t('marketplaceInstallFailed') + errText(err);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  btn.addEventListener('click', () => void runSpec());
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') void runSpec();
+  });
+  row.appendChild(input);
+  row.appendChild(btn);
+  row.appendChild(msg);
+  host.appendChild(row);
+
+  // Register a new market (owner/repo or git URL) so its plugins become
+  // installable by spec. Re-fetches the market + plugin lists on success.
+  const addRow = document.createElement('div');
+  addRow.className = 'pkg-marketplace-spec';
+  const addInput = document.createElement('input');
+  addInput.type = 'text';
+  addInput.className = 'pkg-field';
+  addInput.placeholder = t('marketplaceAddPlaceholder');
+  const addBtn = document.createElement('button');
+  addBtn.className = 'btn small';
+  addBtn.textContent = t('marketplaceAddBtn');
+  const addMsg = document.createElement('div');
+  addMsg.className = 'pkg-msg';
+  addBtn.addEventListener('click', async () => {
+    const source = addInput.value.trim();
+    if (!source) return;
+    addBtn.disabled = true;
+    addMsg.classList.remove('err');
+    addMsg.textContent = t('mcpCatalogInstalling');
+    try {
+      const res = await window.nexusDesktop.addMarketplace(source);
+      if (res.ok) {
+        addMsg.textContent = (res.message || '').split('\n')[0] || t('marketplaceAddOk');
+        const fresh = await window.nexusDesktop.listMarketplaces();
+        markets.length = 0;
+        markets.push(...fresh);
+        fresh.forEach((m) => marketNames.add(m.name));
+        renderMarketList();
+      } else {
+        addMsg.classList.add('err');
+        addMsg.textContent = t('marketplaceAddFailed') + (res.error || '');
+      }
+    } catch (err) {
+      addMsg.classList.add('err');
+      addMsg.textContent = t('marketplaceAddFailed') + errText(err);
+    } finally {
+      addBtn.disabled = false;
+    }
+  });
+  addRow.appendChild(addInput);
+  addRow.appendChild(addBtn);
+  addRow.appendChild(addMsg);
+  host.appendChild(addRow);
+}
+
+function buildMarketplaceRow(p: {
+  name: string;
+  description: string;
+  marketplace: string;
+  category?: string;
+  installed: boolean;
+  spec: string;
+}): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'pkg-marketplace-row';
+  const left = document.createElement('div');
+  left.className = 'pkg-marketplace-info';
+  const name = document.createElement('span');
+  name.className = 'pkg-title';
+  name.textContent = p.name + (p.category ? ` (${p.category})` : '');
+  const mp = document.createElement('span');
+  mp.className = 'pkg-marketplace-mp';
+  mp.textContent = '@' + p.marketplace;
+  left.appendChild(name);
+  left.appendChild(mp);
+  const desc = document.createElement('div');
+  desc.className = 'pkg-desc';
+  desc.textContent = p.description;
+  row.appendChild(left);
+  row.appendChild(desc);
+  const badge = document.createElement('span');
+  badge.className = 'pkg-badge ' + (p.installed ? 'pkg-badge-on' : 'pkg-badge-off');
+  badge.textContent = p.installed ? t('mcpCatalogInstalled') : t('mcpCatalogNotInstalled');
+  row.appendChild(badge);
+  const rowMsg = document.createElement('div');
+  rowMsg.className = 'pkg-msg pkg-row-msg';
+  row.appendChild(rowMsg);
+  if (!p.installed) {
+    const btn = document.createElement('button');
+    btn.className = 'btn primary small';
+    btn.textContent = t('marketplaceInstallBtn');
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = t('mcpCatalogInstalling');
+      rowMsg.classList.remove('err');
+      rowMsg.textContent = '';
+      try {
+        const res = await window.nexusDesktop.installNativeSpec(p.spec);
+        if (res.ok) {
+          badge.className = 'pkg-badge pkg-badge-on';
+          badge.textContent = t('mcpCatalogInstalled');
+          btn.remove();
+          rowMsg.textContent = (res.message || '').split('\n')[0] || '';
+        } else {
+          btn.disabled = false;
+          btn.textContent = t('marketplaceInstallBtn');
+          rowMsg.classList.add('err');
+          rowMsg.textContent = t('marketplaceInstallFailed') + (res.error || '');
+        }
+      } catch {
+        btn.disabled = false;
+        btn.textContent = t('marketplaceInstallBtn');
+      }
+    });
+    row.appendChild(btn);
+  }
+  return row;
 }
 
 function buildNativePackageCard(
@@ -8786,8 +9486,18 @@ function markSettingsUpdateBadge(on: boolean): void {
   }
 }
 $('#settings-close').addEventListener('click', () => closeSettingsOverlay());
+// Backdrop-click close: a click whose press AND release both land on the
+// backdrop itself. Recording the press point matters — pressing inside the
+// panel and releasing on the backdrop (a drag out of the panel) also
+// dispatches `click` on the common ancestor (the backdrop), which used to
+// close the panel mid-interaction and read as a "crash".
+let settingsBackdropPress = false;
+settingsOverlay.addEventListener('mousedown', (e) => {
+  settingsBackdropPress = e.target === settingsOverlay;
+});
 settingsOverlay.addEventListener('click', (e) => {
-  if (e.target === settingsOverlay) closeSettingsOverlay();
+  if (settingsBackdropPress && e.target === settingsOverlay) closeSettingsOverlay();
+  settingsBackdropPress = false;
 });
 
 // Live-update the settings update section from main-process events (progress,
@@ -9774,6 +10484,14 @@ function clearDraft(id: string): void {
     localStorage.removeItem(draftKey(id));
   } catch {}
 }
+/** Prepend rescued text (worker restart / tab close) to a session's draft. */
+function appendDraftText(id: string, text: string): void {
+  if (!id || !text) return;
+  try {
+    const existing = localStorage.getItem(draftKey(id)) ?? '';
+    localStorage.setItem(draftKey(id), existing ? `${text}\n\n${existing}` : text);
+  } catch {}
+}
 let draftTimer: ReturnType<typeof setTimeout> | null = null;
 inputEl.addEventListener('input', () => {
   autoGrowInput();
@@ -10005,20 +10723,27 @@ window.nexusDesktop.onWorkerRestarted(async () => {
   const keepId = currentSessionId && tabs.has(currentSessionId) ? currentSessionId : '';
   tabTurnLive.clear();
   fanoutBatches.clear();
-  running = false;
-  drainHold = false;
+  outbox.resetScheduler();
   activeTurnLive = false;
   stopRequested = false;
-  // Queued follow-ups belonged to the dead turn: put the text back in the
-  // composer instead of auto-sending it (the core may have already consumed
-  // one) or dropping it.
-  if (pendingQueue.length > 0) {
-    const leftover = pendingQueue.splice(0).join('\n\n');
-    const draft = inputEl.value.trim();
-    inputEl.value = draft ? `${leftover}\n\n${draft}` : leftover;
+  // Queued follow-ups belonged to dead turns. Hand each session's text back to
+  // that session's draft instead of auto-sending it (the core may have already
+  // consumed one) or letting it leak into whichever tab is focused now.
+  const rescuedSessions = outbox.sessionIdsWithPending();
+  for (const sid of rescuedSessions) {
+    const leftover = outbox.takeAll(sid);
+    if (!leftover) continue;
+    appendDraftText(sid, leftover);
+    if (sid === currentSessionId) {
+      const draft = inputEl.value.trim();
+      inputEl.value = draft ? `${leftover}\n\n${draft}` : leftover;
+    }
+  }
+  if (rescuedSessions.includes(currentSessionId)) {
     voiceInput?.hideClear();
     autoGrowInput();
   }
+  syncSchedulerMirrors();
   if (keepId && tabs.has(keepId)) {
     await switchTab(keepId);
   } else {

@@ -1176,6 +1176,27 @@ label.field-label[for="model-select"]     { width: 58px; }
   transition: opacity 0.15s, color 0.15s;
 }
 .user-actions { display: flex; gap: 4px; align-items: center; }
+/* Outbox captions: an optimistic prompt has no DB row yet, so its delivery
+   state is spelled out under the bubble instead of being implied by a single
+   bottom-of-input counter. */
+.msg-tag {
+  font-size: 11px;
+  color: var(--text-dim);
+  padding: 1px 2px;
+}
+.msg-status {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.msg-status[data-pending-mode='steer_pending'] { color: var(--accent); }
+.msg-status[data-pending-mode='steer_done'],
+.msg-status.committed { color: var(--ok); }
+.msg.user.pending-steer .bubble {
+  border-bottom-right-radius: 4px;
+  outline: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+}
 .msg.user:hover .regen-btn { opacity: 1; }
 .regen-btn:hover { color: var(--accent); }
 .undo-btn:hover { color: var(--ok); }
@@ -2224,6 +2245,80 @@ label.field-label[for="model-select"]     { width: 58px; }
 .pkg-toggle input { accent-color: var(--accent); cursor: pointer; }
 .pkg-msg { font-size: 12px; color: var(--ok); min-height: 14px; }
 .pkg-msg.err { color: var(--danger); }
+/* One-click install blocks inside the Native Packages section: a titled
+   group (MCP catalog / marketplace) stacked below the capability cards. */
+.pkg-install-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.pkg-block-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.pkg-opt-label { font-size: 12px; color: var(--text-dim); }
+.pkg-opt-input {
+  flex: 1;
+  min-width: 160px;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--code-bg);
+  color: var(--text);
+}
+.pkg-marketplace-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.pkg-marketplace-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 180px;
+  flex-shrink: 0;
+}
+.pkg-marketplace-info .pkg-title { font-size: 13px; }
+.pkg-marketplace-mp {
+  font-size: 11px;
+  color: var(--text-dim);
+  font-family: var(--mono, monospace);
+}
+.pkg-marketplace-row .pkg-desc { flex: 1; min-width: 120px; }
+.pkg-marketplace-spec {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.pkg-marketplace-spec .pkg-field {
+  flex: 1;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--code-bg);
+  color: var(--text);
+}
+.pkg-marketplace-spec .pkg-msg { flex-basis: 100%; }
+.pkg-markets-list {
+  font-size: 11px;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.pkg-row-msg { margin-top: 4px; }
 .startup-row {
   display: flex;
   flex-direction: column;
@@ -4165,6 +4260,17 @@ textarea:focus-visible,
 }
 .settings-section {
   padding: 8px 0;
+}
+/* Grouped settings tabs: sub-sections stack inside each group tabpanel,
+   separated by a gap; the rail shrinks now that it holds 5 items instead of
+   the old 11. */
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.settings-nav {
+  min-width: 120px;
 }
 .chart-fallback pre { max-height: 200px; overflow: auto; font-size: 11px; background: var(--code-bg); padding: 8px; border-radius: 6px; }
 .artifact-action { font-size: 11px; }
