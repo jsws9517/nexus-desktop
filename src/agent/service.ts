@@ -32,7 +32,7 @@ import { refreshLang } from 'nexus-coder/dist/src/i18n/index.js';
 // going through a core RPC (and without importing it into the main process).
 import { transcribeAudio } from 'nexus-coder/dist/src/stt/index.js';
 import { GLOBAL_SCOPE, preAuthorizeRoot } from 'nexus-coder/dist/src/security/path-authorizer.js';
-import { dataPath } from 'nexus-coder/dist/src/config/paths.js';
+import { dataRoot, paths } from 'nexus-coder/dist/src/config/paths.js';
 import { applyRuntimeTimeouts } from 'nexus-coder/dist/src/llm/timeout-config.js';
 import type {
   Agent,
@@ -1751,10 +1751,10 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
    * Only writes when the file is absent — never overwrites user-edited content.
    */
   static ensureProviderModelsYaml(): void {
-    const yamlPath = dataPath('provider-models.yaml');
+    const yamlPath = paths.providerModels();
     if (existsSync(yamlPath)) return;
     try {
-      mkdirSync(dataPath(), { recursive: true });
+      mkdirSync(dataRoot(), { recursive: true });
       const DEFAULT =
         '# 自定义模型列表 — 免费/优先模型置顶，与 API 返回列表合并展示\n' +
         '# Custom model list — free/priority models appear at the top of the dropdown, followed by the API list.\n' +
@@ -5516,7 +5516,7 @@ private resetAttachmentRagRoundCache(): void {
       return;
     }
 
-    const nexusDir = dataPath('tasks');
+    const nexusDir = paths.tasks();
     const outputsDir = join(nexusDir, 'outputs');
     const projectDir = join(nexusDir, 'project');
     const oldOutputsPath = join(outputsDir, oldName);
@@ -5931,7 +5931,7 @@ private resetAttachmentRagRoundCache(): void {
   }
 
   getDefaultProjectDir(): string {
-    const dir = dataPath('tasks');
+    const dir = paths.tasks();
     try {
       if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     } catch {}
@@ -6267,7 +6267,7 @@ private resetAttachmentRagRoundCache(): void {
       // 智谱等 provider：/models API 不返回免费模型，尝试从外置 YAML 补充
       if (providerName) {
         try {
-          const yamlPath = dataPath('provider-models.yaml');
+          const yamlPath = paths.providerModels();
           if (existsSync(yamlPath)) {
             const raw = readFileSync(yamlPath, 'utf-8');
             const yaml = await import('js-yaml');
@@ -6291,7 +6291,7 @@ private resetAttachmentRagRoundCache(): void {
     // 有 providerName 时合并外置 YAML 中的 free/priority 模型（免费置顶）
     if (providerName) {
       try {
-        const yamlPath = dataPath('provider-models.yaml');
+        const yamlPath = paths.providerModels();
         if (existsSync(yamlPath)) {
           const raw = readFileSync(yamlPath, 'utf-8');
           const yaml = await import('js-yaml');
@@ -6479,7 +6479,7 @@ reloadConfig(): { ok: boolean } {
     ) {
       throw new Error('Unsupported audio format (WAV required)');
     }
-    const cacheDir = dataPath('voice-cache');
+    const cacheDir = paths.voiceCache();
     mkdirSync(cacheDir, { recursive: true });
     preAuthorizeRoot(cacheDir, GLOBAL_SCOPE);
     const file = join(cacheDir, `voice-${process.pid}-${randomBytes(8).toString('hex')}.wav`);

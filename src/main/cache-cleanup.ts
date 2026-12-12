@@ -15,7 +15,7 @@
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { dataPath } from 'nexus-coder/dist/src/config/paths.js';
+import { paths } from 'nexus-coder/dist/src/config/paths.js';
 
 const MANIFEST_NAME = '.manifest.json';
 
@@ -31,7 +31,7 @@ interface CacheManifest {
 }
 
 function manifestPath(): string {
-  return dataPath('caches', MANIFEST_NAME);
+  return join(paths.cache(), MANIFEST_NAME);
 }
 
 function readManifest(): CacheManifest {
@@ -44,7 +44,7 @@ function readManifest(): CacheManifest {
 }
 
 function writeManifest(m: CacheManifest): void {
-  const dir = dataPath('caches');
+  const dir = paths.cache();
   if (!existsSync(dir)) require('node:fs').mkdirSync(dir, { recursive: true });
   writeFileSync(manifestPath(), JSON.stringify(m, null, 2), 'utf-8');
 }
@@ -52,7 +52,7 @@ function writeManifest(m: CacheManifest): void {
 /** Register a newly-created cache file.  sessionId=null for session-less artifacts (TTS). */
 export function registerCacheFile(filePath: string, sessionId: string | null): void {
   const m = readManifest();
-  const rel = filePath.replace(dataPath('caches'), '');
+  const rel = filePath.replace(paths.cache(), '');
   m.entries.push({ file: rel, sessionId, created: Date.now() });
   writeManifest(m);
 }
@@ -64,7 +64,7 @@ export function cleanupSessionCaches(sessionId: string): number {
   const kept: CacheEntry[] = [];
   for (const entry of m.entries) {
     if (entry.sessionId === sessionId) {
-      toDelete.push(dataPath('caches', entry.file));
+      toDelete.push(join(paths.cache(), entry.file));
     } else {
       kept.push(entry);
     }
@@ -100,7 +100,7 @@ export function listManifest(): CacheEntry[] {
 
 /** `~/.nexus/tool-results/` — parent of every spilled tool result. */
 export function toolResultSpillDir(): string {
-  return dataPath('tool-results');
+  return paths.toolResults();
 }
 
 /**

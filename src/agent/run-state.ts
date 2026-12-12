@@ -22,7 +22,7 @@
 
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { dataPath } from 'nexus-coder/dist/src/config/paths.js';
+import { paths } from 'nexus-coder/dist/src/config/paths.js';
 
 /** A record older than this can no longer describe a live task. */
 export const RUN_STATE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -43,13 +43,14 @@ export interface RunStateRecord {
 }
 
 /**
- * `<dataRoot>/run-state` — resolved through the shared coder path registry
- * (`NEXUS_CONFIG_DIR > LLMA_DATA_DIR > ~/.nexus`), so it tracks the rest of the
- * registry instead of open-coding the config root. The test-sandbox override
- * (`NEXUS_CONFIG_DIR`) is honoured as the top precedence tier.
+ * `<dataRoot>/run-state` — resolved through the named coder path registry
+ * accessor `paths.runState()` (`NEXUS_CONFIG_DIR > LLMA_DATA_DIR > ~/.nexus`),
+ * so it tracks the rest of the registry instead of open-coding the config
+ * root. The test-sandbox override (`NEXUS_CONFIG_DIR`) is honoured as the top
+ * precedence tier.
  */
 export function runStateDir(): string {
-  return dataPath('run-state');
+  return paths.runState();
 }
 
 /** Session ids are opaque, but keep a filename-safe subset for the path. */
