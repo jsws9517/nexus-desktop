@@ -18,8 +18,8 @@
  */
 
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { paths } from 'nexus-coder/dist/src/config/paths.js';
 import { aliasFamilyOf } from './tool-relevance.js';
 
 /** Frontmatter fields we understand. `model` / `mcpServers` are parsed but
@@ -440,6 +440,5 @@ export async function scanCustomAgents(opts: ScanCustomAgentsOptions): Promise<L
 
 /** Locate the default user agents directory (mirrors nexusRoot()). */
 export function userAgentsDir(): string {
-  const root = process.env.NEXUS_CONFIG_DIR || join(homedir(), '.nexus');
-  return join(root, 'agents');
+  return paths.agents();
 }

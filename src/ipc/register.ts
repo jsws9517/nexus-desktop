@@ -38,6 +38,7 @@ import {
   branchExists,
 } from '../main/git-shell.js';
 import { createHash } from 'node:crypto';
+import { paths } from 'nexus-coder/dist/src/config/paths.js';
 import { sanitizeWorktreeName } from '../shared/worktree.js';
 import {
   automationDelete,
@@ -1301,7 +1302,7 @@ export function registerIpc(ctx: IpcContext): void {
     try {
       return await scanCustomAgents({
         userDir: userAgentsDir(),
-        projectDir: join(rootReal, '.nexus', 'agents'),
+        projectDir: paths.projectAgentsDir(rootReal),
         ...(p.refresh === true ? { cache: false } : {}),
       });
     } catch (e) {
@@ -1333,7 +1334,7 @@ export function registerIpc(ctx: IpcContext): void {
       if (!(await allowedRoots()).some((allowed) => isWithin(rootReal, allowed))) {
         return { error: 'path outside allowed roots' };
       }
-      dir = join(rootReal, '.nexus', 'agents');
+      dir = paths.projectAgentsDir(rootReal);
     }
     try {
       await mkdir(dir, { recursive: true });

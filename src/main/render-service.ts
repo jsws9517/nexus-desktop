@@ -32,7 +32,7 @@ import { app, BrowserWindow, session, type WebContents } from 'electron';
 import { realpath, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { paths } from 'nexus-coder/dist/src/config/paths.js';
 import {
   aHashDistance,
   aHashFromRgba,
@@ -174,9 +174,12 @@ function viewportFor(spec: RenderInspectSpec, hint?: ViewportSpec): ViewportSpec
   return hint ?? KIND_VIEWPORTS[spec.kind ?? 'page'] ?? KIND_VIEWPORTS['page'];
 }
 
-const CAPTURE_DIR = (): string => join(homedir(), '.nexus', 'render', 'captures');
-const INLINE_DIR = (): string => join(homedir(), '.nexus', 'render', 'inline');
-const CACHE_DIR = (): string => join(homedir(), '.nexus', 'render', 'cache');
+// Resolved through the shared coder path registry (desktop/render/*) instead
+// of a hardcoded homedir() — env overrides (NEXUS_CONFIG_DIR/LLMA_DATA_DIR)
+// must land here like every other durable dir.
+const CAPTURE_DIR = (): string => paths.renderCaptures();
+const INLINE_DIR = (): string => paths.renderInline();
+const CACHE_DIR = (): string => paths.renderCache();
 
 interface ResolvedTarget {
   loadPath: string;

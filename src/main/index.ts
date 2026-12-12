@@ -27,6 +27,7 @@ import { pdfQaStatus, installPdfQa } from './pdf-qa.js';
 import { listNativePackages, installNativePackage } from './native-packages.js';
 import { listMcpCatalog, listMarketplacePlugins, listMarketplaces, addMarketplace, installNativeSpec } from './native-install.js';
 import { cleanupStaleToolResultSpills } from './cache-cleanup.js';
+import { migrateDesktopDirs } from 'nexus-coder/dist/src/config/legacy-dirs.js';
 import type { AgentEvent } from '../agent-service.js';
 import { logger } from '../shared/logger.js';
 import { configureGpuForEnvironment } from './gpu-guard.js';
@@ -104,6 +105,19 @@ const rateLimitRegistry = new RateLimitRegistry();
 // Desktop-only settings store (~/.nexus/desktop.json). Single owner of the
 // read/write cache; IPC handlers and the bootstrap share this same instance.
 const desktopState = createDesktopState();
+// One-time layout migration for installed users: the desktop shell's working
+// dirs used to live at the root of the data dir; the path registry now
+// namespaces them under desktop/ (desktop/{state,spill,voice,render}). The
+// migrator is idempotent and crash-safe (destination wins, failed passes
+// retry on next start) — it must run BEFORE the reaper below, which already
+// targets the new location, and before any feature reads desktop/*.
+try {
+  const mig = migrateDesktopDirs();
+  for (const step of mig.moved) logf(`migrated legacy desktop dir: ${step}`);
+  for (const step of mig.failed) logf(`desktop dir migration failed, will retry next start: ${step}`);
+} catch {
+  /* best-effort: a filesystem hiccup must never block app startup */
+}
 // L3: reap spilled tool-result files older than 7 days (a few statSync calls;
 // best-effort — a failure here must not block the app).
 try {
