@@ -14,15 +14,15 @@
  * was happening.
  *
  * Storage is a tiny per-session JSON file under
- * `$NEXUS_CONFIG_DIR/run-state/<sessionId>.json` (the same config dir the
+ * `<dataRoot>/run-state/<sessionId>.json` (the same config dir the
  * worker already reads for desktop.json), so it survives both a worker crash
  * and a full app restart. Writes are best-effort: a read-only home directory
  * must never break a turn.
  */
 
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { dataPath } from 'nexus-coder/dist/src/config/paths.js';
 
 /** A record older than this can no longer describe a live task. */
 export const RUN_STATE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -42,9 +42,14 @@ export interface RunStateRecord {
   updatedAt: number;
 }
 
-/** `$NEXUS_CONFIG_DIR/run-state` (respects the test sandbox override). */
+/**
+ * `<dataRoot>/run-state` — resolved through the shared coder path registry
+ * (`NEXUS_CONFIG_DIR > LLMA_DATA_DIR > ~/.nexus`), so it tracks the rest of the
+ * registry instead of open-coding the config root. The test-sandbox override
+ * (`NEXUS_CONFIG_DIR`) is honoured as the top precedence tier.
+ */
 export function runStateDir(): string {
-  return join(process.env.NEXUS_CONFIG_DIR || join(homedir(), '.nexus'), 'run-state');
+  return dataPath('run-state');
 }
 
 /** Session ids are opaque, but keep a filename-safe subset for the path. */

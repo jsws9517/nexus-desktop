@@ -15,7 +15,7 @@
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { dataPath } from 'nexus-coder/dist/src/config/paths.js';
 
 const MANIFEST_NAME = '.manifest.json';
 
@@ -30,12 +30,8 @@ interface CacheManifest {
   entries: CacheEntry[];
 }
 
-function dataDir(): string {
-  return process.env.NEXUS_CONFIG_DIR || join(homedir(), '.nexus');
-}
-
 function manifestPath(): string {
-  return join(dataDir(), 'caches', MANIFEST_NAME);
+  return dataPath('caches', MANIFEST_NAME);
 }
 
 function readManifest(): CacheManifest {
@@ -48,7 +44,7 @@ function readManifest(): CacheManifest {
 }
 
 function writeManifest(m: CacheManifest): void {
-  const dir = join(dataDir(), 'caches');
+  const dir = dataPath('caches');
   if (!existsSync(dir)) require('node:fs').mkdirSync(dir, { recursive: true });
   writeFileSync(manifestPath(), JSON.stringify(m, null, 2), 'utf-8');
 }
@@ -56,7 +52,7 @@ function writeManifest(m: CacheManifest): void {
 /** Register a newly-created cache file.  sessionId=null for session-less artifacts (TTS). */
 export function registerCacheFile(filePath: string, sessionId: string | null): void {
   const m = readManifest();
-  const rel = filePath.replace(join(dataDir(), 'caches', ''), '');
+  const rel = filePath.replace(dataPath('caches'), '');
   m.entries.push({ file: rel, sessionId, created: Date.now() });
   writeManifest(m);
 }
@@ -68,7 +64,7 @@ export function cleanupSessionCaches(sessionId: string): number {
   const kept: CacheEntry[] = [];
   for (const entry of m.entries) {
     if (entry.sessionId === sessionId) {
-      toDelete.push(join(dataDir(), 'caches', entry.file));
+      toDelete.push(dataPath('caches', entry.file));
     } else {
       kept.push(entry);
     }
@@ -104,7 +100,7 @@ export function listManifest(): CacheEntry[] {
 
 /** `~/.nexus/tool-results/` — parent of every spilled tool result. */
 export function toolResultSpillDir(): string {
-  return join(dataDir(), 'tool-results');
+  return dataPath('tool-results');
 }
 
 /**

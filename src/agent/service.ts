@@ -1751,10 +1751,10 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
    * Only writes when the file is absent — never overwrites user-edited content.
    */
   static ensureProviderModelsYaml(): void {
-    const yamlPath = join(homedir(), '.nexus', 'provider-models.yaml');
+    const yamlPath = dataPath('provider-models.yaml');
     if (existsSync(yamlPath)) return;
     try {
-      mkdirSync(join(homedir(), '.nexus'), { recursive: true });
+      mkdirSync(dataPath(), { recursive: true });
       const DEFAULT =
         '# 自定义模型列表 — 免费/优先模型置顶，与 API 返回列表合并展示\n' +
         '# Custom model list — free/priority models appear at the top of the dropdown, followed by the API list.\n' +
@@ -5516,7 +5516,7 @@ private resetAttachmentRagRoundCache(): void {
       return;
     }
 
-    const nexusDir = join(homedir(), '.nexus', 'tasks');
+    const nexusDir = dataPath('tasks');
     const outputsDir = join(nexusDir, 'outputs');
     const projectDir = join(nexusDir, 'project');
     const oldOutputsPath = join(outputsDir, oldName);
@@ -5931,7 +5931,7 @@ private resetAttachmentRagRoundCache(): void {
   }
 
   getDefaultProjectDir(): string {
-    const dir = join(homedir(), '.nexus', 'tasks');
+    const dir = dataPath('tasks');
     try {
       if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     } catch {}
@@ -6267,7 +6267,7 @@ private resetAttachmentRagRoundCache(): void {
       // 智谱等 provider：/models API 不返回免费模型，尝试从外置 YAML 补充
       if (providerName) {
         try {
-          const yamlPath = join(homedir(), '.nexus', 'provider-models.yaml');
+          const yamlPath = dataPath('provider-models.yaml');
           if (existsSync(yamlPath)) {
             const raw = readFileSync(yamlPath, 'utf-8');
             const yaml = await import('js-yaml');
@@ -6291,7 +6291,7 @@ private resetAttachmentRagRoundCache(): void {
     // 有 providerName 时合并外置 YAML 中的 free/priority 模型（免费置顶）
     if (providerName) {
       try {
-        const yamlPath = join(homedir(), '.nexus', 'provider-models.yaml');
+        const yamlPath = dataPath('provider-models.yaml');
         if (existsSync(yamlPath)) {
           const raw = readFileSync(yamlPath, 'utf-8');
           const yaml = await import('js-yaml');
