@@ -63,10 +63,10 @@ Other bridges on the same worker:
 |---|---|---|---|---|
 | **Shows a permission card** | Only for `ask` rules | Yes, per call | No | No — never |
 | **Ordinary tools** | Rules decide: reads free, edits only in `.nexus/basic/*` | Card; user decides | Allow | Allow |
-| **High-risk MCP tools** (`delete_*`, `exec*`, `upload_*`, …) | Card; user decides | Whole-server trust `mcp:<server>` required for allowlist auto-approval; otherwise core gate prompts | Trusted server → allow; **untrusted server → silent deny** (core `permissions.js:314-321`) |
-| **`exec_command`** | Per-call card | Config-driven (`execPermission`, `safePaths`, overrides); hard commands always denied | Safety gate vets first; hard / inline-eval commands hard-denied; `execPermission` / `safePaths` ignored |
-| **Destructive structured writes** (sqlite `execute`, `drop-table`, memory `delete_*`, destructive git mutators) | Card; user decides | Allow | **Hard-denied by core safety gate** (Group A/B/D) |
-| **Denied when** | User clicks deny | Tool level=deny; untrusted high-risk MCP; hard command | Safety gate hit; untrusted high-risk MCP; out-of-scope path |
+| **High-risk MCP tools** (`delete_*`, `exec*`, `upload_*`, …) | Card; user decides | Card; user decides (allowlist auto-approval needs whole-server `mcp:<server>` trust) | Trusted server → allow; **untrusted server → silent deny** (core `permissions.js`) | Trusted server → allow; **untrusted server → silent deny** (no interactive channel) |
+| **`exec_command`** | Per-call card for `exec: ask` rule; hard commands always denied | Card; user decides; hard commands always denied | Allow (allowlist trust); **hard commands denied**; prompt-class destructive commands recorded + allowed (full trust) | Safety gate vets first: hard + Group B/D/E destructive hard-denied; safe commands allowed; `execPermission`/`safePaths` ignored |
+| **Destructive structured writes** (sqlite `execute`/`drop-table`, memory `delete_*`, destructive git mutators) | Card; user decides | Card; user decides | Allow (no safety gate runs) | **Hard-denied by core safety gate** (Group A/B/D) |
+| **Denied when** | User clicks deny; hard command | User clicks deny; hard command; untrusted high-risk MCP | Hard command; untrusted high-risk MCP; out-of-scope path | Safety gate hit; untrusted high-risk MCP; out-of-scope path |
 
 ### Unattended safety gate (core, not desktop)
 

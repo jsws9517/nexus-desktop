@@ -1615,8 +1615,11 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         toolArgs && typeof toolArgs === 'object'
           ? JSON.stringify(toolArgs).slice(0, 200)
           : '';
+      // AUDIT: tag the question with the mode + tool name so the renderer's
+      // per-card log line is self-describing (which card belongs to which
+      // permission mode and which tool call).
       const answer = await this.askPermission(
-        `Tool "${toolName}" requested permission.\nArgs: ${summary}`,
+        `[mode=${mode}] Tool "${toolName}" requested permission.\nArgs: ${summary}`,
       );
       return { verdict: ['y', 'a'].includes(answer.trim().toLowerCase()) ? 'allow' : 'deny' };
     };
@@ -5823,6 +5826,14 @@ private resetAttachmentRagRoundCache(): void {
     const resolution = resolveBypassArg(mode);
     if (resolution.kind !== 'mode') throw new Error(`Invalid mode: ${mode}`);
     const { appliedPreset } = applyPermissionMode(this.agent.config, resolution.mode, { persist: false });
+    // DEFECT ① diagnostic (2026-12 §basic 复测): the .nexus/basic whitelist was
+    // prompting in basic mode, which means the hook ran with `whitelistMode !==
+    // 'basic'` OR an empty rule set. Log the mode actually read back from the
+    // agent's own config (the instance the hook reads at runtime) right after
+    // the override is applied, so a re-run can prove whether the bind reached
+    // the hook's config or silently missed it.
+    const effectiveMode = this.agent.config.getPermissions?.()?.mode;
+    this.onLog?.('warn', `[bypass] applied mode=${resolution.mode} preset=${appliedPreset}; agent.config.getPermissions().mode=${effectiveMode} (hook reads THIS — must equal basic for the rule set to engage)`);
     // Keep the ACP view on the same mode as the effective permissions mode.
     // Without this, `acp.permissionMode` stayed at its persisted value while
     // /bypass changed `permissions.mode`, giving the same worker two answers
@@ -6650,7 +6661,10 @@ reloadConfig(): { ok: boolean } {
     const firstLine = question.split('\n')[0]?.trim() ?? '';
     if (
       this.getActiveMode() === 'auto' &&
-      /^Tool\s+"[^"]+"\s+requested permission\.$/.test(firstLine)
+      // AUDIT ② changed the question prefix to `[mode=auto] Tool "..." requested permission.`
+      // so the per-card log is self-describing — the regex must anchor to the
+      // new prefix or the auto side-channel silently stops firing.
+      /^\[mode=auto\]\s+Tool\s+"[^"]+"\s+requested permission\.$/.test(firstLine)
     ) {
       return Promise.resolve('y');
     }

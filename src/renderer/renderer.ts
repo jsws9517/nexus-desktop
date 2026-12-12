@@ -7223,6 +7223,9 @@ let permTimer: ReturnType<typeof setTimeout> | null = null;
 
 function showPermission(req: { id: string; question: string; sessionId?: string }): void {
   permBatch.push(req);
+  // AUDIT: record every card at ingress so the count is reconcilable against
+  // the answer log (a card that never flushes still shows up here).
+  console.log(`showPermission: [id=${req.id}] ${req.question.slice(0, 200)}`);
   if (permOverlay.classList.contains('hidden')) {
     permOverlay.classList.remove('hidden');
     trapFocus(permOverlay.querySelector('.modal')!);
@@ -7243,6 +7246,13 @@ function flushPermBatch(): void {
     permCount.classList.add('hidden');
     permQuestion.textContent = permBatch[0].question;
   }
+  // AUDIT: log each card's question so a run's permission traffic is replayable
+  // (not just "N cards, all y"). The question carries the tool name + args
+  // summary + rule reason, which is the only field that ties a card back to
+  // the tool call that triggered it.
+  for (const p of permBatch) {
+    console.log(`flushPermBatch: [id=${p.id}] ${p.question.slice(0, 200)}`);
+  }
   console.log(`flushPermBatch: ${count} pending request(s)`);
 }
 
@@ -7254,6 +7264,11 @@ async function answerPermission(answer: string): Promise<void> {
   }
   const batch = permBatch.splice(0);
   permOverlay.classList.add('hidden');
+  // AUDIT: log the answer WITH each card's question so a run is replayable:
+  // which tool call, what it asked, and what the user clicked.
+  for (const p of batch) {
+    console.log(`answerPermission: [id=${p.id}] answer=${answer} | ${p.question.slice(0, 200)}`);
+  }
   console.log(`answerPermission: batch of ${batch.length} id(s) answer=${answer}`);
   for (const p of batch) {
     try {
