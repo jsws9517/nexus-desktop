@@ -8995,7 +8995,8 @@ function buildLogSection(): void {
   settingsBody.appendChild(wrap);
 }
 
-type UpdateStateType =
+type UpdateSourceInfo = { label: string; url: string } | null;
+type UpdateStateType = (
   | { status: 'idle' }
   | { status: 'checking' }
   | { status: 'available'; version?: string; releaseNotes?: string }
@@ -9008,11 +9009,11 @@ type UpdateStateType =
       bytesPerSecond?: number;
       /** True when the bytes on the wire are a diff, not the full installer. */
       differential?: boolean;
-      source?: { label: string; url: string } | null;
     }
   | { status: 'downloaded'; version?: string }
   | { status: 'error'; message?: string }
-  | { status: 'unsupported' };
+  | { status: 'unsupported' }
+) & { source?: UpdateSourceInfo; devMode?: boolean };
 
 let updateVersion = '';
 // Live status lines must render inside the active settings tab, not at the
@@ -9071,9 +9072,11 @@ function buildUpdateSection(container?: HTMLElement): void {
   // install hint) when the panel is opened — without this, every open would
   // reset the panel to 'idle' and the in-progress state would vanish.
   void window.nexusDesktop.getUpdateState().then((state) => {
+    const s = (state ?? { status: 'idle' }) as UpdateStateType & { source?: { label: string; url: string } | null };
     // The section may have been rebuilt (language change) after the IPC
     // resolved; render into the current slot, not a stale one.
-    renderUpdateStatus((state ?? { status: 'idle' }) as UpdateStateType);
+    renderUpdateStatus(s);
+    if (s.source) renderUpdateSource(s.source);
   }).catch(() => {
     renderUpdateStatus({ status: 'idle' });
   });
@@ -9349,16 +9352,23 @@ async function runCoreUpdateInstall(inst: HTMLButtonElement, line: HTMLElement):
   }
 }
 
-function renderUpdateSource(source: { label: string; url: string } | null | undefined): void {
+function renderUpdateSource(source: { label: string; url: string } | null | undefined, opts?: { preserveExisting?: boolean }): void {
   const host = statusHost(updateStatusSlot);
   const existing = host.querySelector<HTMLElement>('.update-source');
+  if (!source) {
+    if (opts?.preserveExisting && existing) return;
+    if (existing) existing.remove();
+    const line = document.createElement('div');
+    line.className = 'update-source';
+    line.textContent = t('updateSourceNone');
+    host.appendChild(line);
+    return;
+  }
   if (existing) existing.remove();
   const line = document.createElement('div');
   line.className = 'update-source';
-  line.textContent = source
-    ? t('updateSource', { source: source.label })
-    : t('updateSourceNone');
-  if (source) line.title = source.url;
+  line.textContent = t('updateSource', { source: source.label });
+  line.title = source.url;
   host.appendChild(line);
 }
 
@@ -9373,7 +9383,11 @@ async function runUpdateCheck(btn: HTMLButtonElement): Promise<void> {
     renderUpdateStatus(result);
     // devMode: no feed probe ran at all (unpackaged build) — the source line
     // would claim "all sources unreachable", which is false.
-    if (!result.devMode) renderUpdateSource(result.source);
+    if (!result.devMode && result.source) {
+      renderUpdateSource(result.source);
+    } else if (!result.devMode && result.status === 'error') {
+      renderUpdateSource(null);
+    }
   } catch (err) {
     renderUpdateStatus({ status: 'error', message: errText(err) });
   } finally {
@@ -9524,7 +9538,13 @@ window.nexusDesktop.onUpdateState((state) => {
   if (settingsOverlay.classList.contains('hidden')) return;
   renderUpdateStatus(s);
   // Keep the "update source" line current while a download is in flight.
-  if (s.status === 'downloading') renderUpdateSource(s.source ?? null);
+  if (s.status === 'downloading') {
+    renderUpdateSource(s.source ?? null, { preserveExisting: true });
+  } else if (s.status === 'error' && !s.source) {
+    renderUpdateSource(null);
+  } else if (s.source) {
+    renderUpdateSource(s.source);
+  }
 });
 window.nexusDesktop.onCoreUpdateState((state) => {
   const s = state as CoreUpdateStateType & { latest?: { version?: string } | null };

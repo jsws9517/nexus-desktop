@@ -39,14 +39,27 @@ export interface Mirror {
   prefix: string;
 }
 
-/** CN mirrors for GitHub release assets, in measured speed order. */
+/** CN mirrors for GitHub release assets, in measured speed order.
+ *
+ * The order is a seed only: runtime probe ranks by live throughput. Dead /
+ * error-page hosts are excluded up front so they can't win a probe by
+ * returning a fast HTML body.
+ *
+ * Measured from CN (2026-12, 1 MiB Range probe):
+ *   v6.gh-proxy.com     ~131 KB/s
+ *   ghproxy.imciel.com  ~117 KB/s
+ *   GitHub direct        ~85 KB/s
+ *   gh-proxy.org         ~69 KB/s (often stalls before 1 MiB)
+ *   gh-proxy.com         ~20 KB/s
+ *   ghfast.top           bursty, then stalls on large files (last resort)
+ *   ghfile.geekertao.top 429
+ *   ghproxy.net          timeout / 0 bytes
+ */
 export const GITHUB_MIRRORS: Mirror[] = [
+  { label: 'v6.gh-proxy.com', prefix: 'https://v6.gh-proxy.com/' },
   { label: 'ghproxy.imciel.com', prefix: 'https://ghproxy.imciel.com/' },
   { label: 'gh-proxy.org', prefix: 'https://gh-proxy.org/' },
-  { label: 'v6.gh-proxy.com', prefix: 'https://v6.gh-proxy.com/' },
   { label: 'gh-proxy.com', prefix: 'https://gh-proxy.com/' },
-  { label: 'ghfile.geekertao.top', prefix: 'https://ghfile.geekertao.top/' },
-  { label: 'ghproxy.net', prefix: 'https://ghproxy.net/' },
   // Stalls on big files: last resort only.
   { label: 'ghfast.top', prefix: 'https://ghfast.top/' },
 ];
@@ -130,6 +143,38 @@ export function appVersionFeeds(version: string): FeedSource[] {
     { label: GITHUB_SOURCE.label, url: base },
     ...GITHUB_MIRRORS.map((m) => ({ label: m.label, url: `${m.prefix}${base}` })),
   ];
+}
+
+/** Parse a release tag into its full version string (including prerelease suffix). */
+export function parseTagVersion(tag: string): string | null {
+  const m = /^v?(\d+\.\d+\.\d+(?:-\S+)?)$/.exec(tag.trim());
+  if (!m) return null;
+  return m[1];
+}
+
+/** True when the version string carries a prerelease suffix (e.g. `0.4.6-beta.1`). */
+export function isPrereleaseVersion(version: string): boolean {
+  return parseVersion(version)[3] !== '';
+}
+
+/**
+ * Pick the newest acceptable release tag from a Gitee/GitHub releases list.
+ * When `allowBeta` is false, prerelease-tagged versions are ignored so a
+ * stable install cannot be pushed to a beta by a fallback feed that marks
+ * prereleases as `prerelease:false` (Gitee currently does this).
+ */
+export function pickLatestTag(
+  tags: Array<string | null | undefined>,
+  allowBeta: boolean,
+): string | null {
+  const parsed = tags
+    .map((t) => (t ?? '').trim())
+    .map((tag) => ({ tag, version: parseTagVersion(tag) }))
+    .filter((r): r is { tag: string; version: string } => r.version !== null && r.tag !== '')
+    .filter((r) => allowBeta || !isPrereleaseVersion(r.version));
+  if (parsed.length === 0) return null;
+  parsed.sort((a, b) => compareVersions(b.version, a.version));
+  return parsed[0].tag;
 }
 
 // ── Platform-specific manifest names ─────────────────────────────────────────

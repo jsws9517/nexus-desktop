@@ -9,9 +9,13 @@ import {
   sumBlockmapSizes,
   readBlockmapSum,
   updaterCacheDir,
+  resolveUpdaterBaseCachePath,
+  readUpdaterCacheDirName,
+  resolveUpdaterCacheDir,
   ensureOldBlockmap,
   clearStalePendingTemps,
   fetchFirstBuffer,
+  seedOldBlockmapFor,
   INSTALLER_FILE_NAME,
   UPDATER_CACHE_DIR_NAME,
 } from '../dist/main/update-cache.js';
@@ -55,6 +59,51 @@ test('updaterCacheDir joins the cache path with the updater dir name', () => {
     updaterCacheDir('C:\\cache'),
     path.join('C:\\cache', UPDATER_CACHE_DIR_NAME),
   );
+});
+
+test('resolveUpdaterBaseCachePath matches electron-updater AppAdapter rules', () => {
+  // win32 honours LOCALAPPDATA (NOT Electron's %APPDATA% cache path)
+  assert.equal(
+    resolveUpdaterBaseCachePath('win32', { LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }, 'C:\\Users\\u'),
+    'C:\\Users\\u\\AppData\\Local',
+  );
+  // win32 falls back to <home>\AppData\Local when LOCALAPPDATA is unset
+  assert.equal(
+    resolveUpdaterBaseCachePath('win32', {}, 'C:\\Users\\u'),
+    path.join('C:\\Users\\u', 'AppData', 'Local'),
+  );
+  // darwin -> <home>/Library/Caches
+  assert.equal(resolveUpdaterBaseCachePath('darwin', {}, '/Users/u'), path.join('/Users/u', 'Library', 'Caches'));
+  // linux honours XDG_CACHE_HOME
+  assert.equal(resolveUpdaterBaseCachePath('linux', { XDG_CACHE_HOME: '/xdg' }, '/home/u'), '/xdg');
+  // linux falls back to <home>/.cache
+  assert.equal(resolveUpdaterBaseCachePath('linux', {}, '/home/u'), path.join('/home/u', '.cache'));
+});
+
+test('readUpdaterCacheDirName reads app-update.yml value', () => {
+  const dir = tmpDir();
+  const p = path.join(dir, 'app-update.yml');
+  fs.writeFileSync(p, 'owner: jsws9517\nrepo: nexus-desktop\nprovider: github\nupdaterCacheDirName: nexus-desktop-updater\n');
+  assert.equal(readUpdaterCacheDirName(p), 'nexus-desktop-updater');
+  // missing / unreadable file -> null
+  assert.equal(readUpdaterCacheDirName(path.join(dir, 'nope.yml')), null);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('resolveUpdaterCacheDir uses app-update.yml name when present, default otherwise', () => {
+  const dir = tmpDir();
+  const p = path.join(dir, 'app-update.yml');
+  fs.writeFileSync(p, 'updaterCacheDirName: custom-updater\n');
+  assert.equal(
+    resolveUpdaterCacheDir('win32', { LOCALAPPDATA: 'C:\\Local' }, 'C:\\Users\\u', p),
+    path.join('C:\\Local', 'custom-updater'),
+  );
+  // no yml -> default UPDATER_CACHE_DIR_NAME
+  assert.equal(
+    resolveUpdaterCacheDir('win32', { LOCALAPPDATA: 'C:\\Local' }, 'C:\\Users\\u'),
+    path.join('C:\\Local', UPDATER_CACHE_DIR_NAME),
+  );
+  fs.rmSync(dir, { recursive: true });
 });
 
 // ── ensureOldBlockmap ─────────────────────────────────────────────────────────
@@ -183,16 +232,40 @@ test('fetchFirstBuffer resolves the first successful body', async () => {
 
 // ── clearStalePendingTemps ────────────────────────────────────────────────────
 
-test('clearStalePendingTemps removes zero-byte temps only', () => {
+test('clearStalePendingTemps removes stale temp-* files (any size)', () => {
   const dir = tmpDir();
   const pending = path.join(dir, 'pending');
   fs.mkdirSync(pending);
   fs.writeFileSync(path.join(pending, 'temp-a.exe'), '');
   fs.writeFileSync(path.join(pending, 'temp-b.exe'), 'partial');
   fs.writeFileSync(path.join(pending, 'nexus-Setup-0.3.0.exe'), 'real');
-  clearStalePendingTemps(dir);
+  const r = clearStalePendingTemps(dir);
+  assert.equal(r.removed, 2);
   assert.equal(fs.existsSync(path.join(pending, 'temp-a.exe')), false);
-  assert.equal(fs.existsSync(path.join(pending, 'temp-b.exe')), true);
+  assert.equal(fs.existsSync(path.join(pending, 'temp-b.exe')), false);
   assert.equal(fs.existsSync(path.join(pending, 'nexus-Setup-0.3.0.exe')), true);
+  fs.rmSync(dir, { recursive: true });
+});
+
+// ── seedOldBlockmapFor ────────────────────────────────────────────────────────
+
+test('seedOldBlockmapFor keeps a valid cache blockmap (no network) and echoes cacheDir', async () => {
+  const dir = tmpDir();
+  // 600-byte installer with a matching blockmap sum -> cache-valid.
+  fs.writeFileSync(path.join(dir, INSTALLER_FILE_NAME), Buffer.alloc(600, 1));
+  fs.writeFileSync(path.join(dir, 'current.blockmap'), blockmapGzip([300, 300]));
+  const res = await seedOldBlockmapFor('0.3.0', dir);
+  assert.equal(res.differential, true);
+  assert.equal(res.cacheDir, dir);
+  assert.match(res.detail, /cache/);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('seedOldBlockmapFor reports differential unavailable without a cached installer', async () => {
+  const dir = tmpDir();
+  // No installer.exe -> first install -> differential unavailable (offline).
+  const res = await seedOldBlockmapFor('0.3.0', dir);
+  assert.equal(res.differential, false);
+  assert.match(res.detail, /no cached installer/);
   fs.rmSync(dir, { recursive: true });
 });

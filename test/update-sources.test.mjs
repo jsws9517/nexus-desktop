@@ -10,6 +10,9 @@ import {
   appManifestFeeds,
   githubReleaseBase,
   giteeReleaseBase,
+  parseTagVersion,
+  isPrereleaseVersion,
+  pickLatestTag,
   formatBytes,
   formatSpeed,
   GITHUB_MIRRORS,
@@ -170,6 +173,9 @@ test('appVersionFeeds: GitHub first, mirrors in speed order, ghfast.top last', (
   const labels = feeds.map((f) => f.label);
   assert.deepEqual(labels, ['GitHub', ...GITHUB_MIRRORS.map((m) => m.label)]);
   assert.ok(labels.at(-1) === 'ghfast.top');
+  // dead mirrors must stay out
+  assert.ok(!labels.includes('ghfile.geekertao.top'));
+  assert.ok(!labels.includes('ghproxy.net'));
   for (const f of feeds.slice(1)) {
     assert.ok(f.url.includes('/https://github.com/jsws9517/nexus-desktop/releases/download/v0.3.1'));
   }
@@ -187,7 +193,7 @@ test('assetCandidates expands github URLs through all mirrors, passes others thr
   assert.equal(c[0].label, 'GitHub');
   assert.equal(c[0].url, url);
   assert.equal(c.length, 1 + GITHUB_MIRRORS.length);
-  assert.ok(c[1].url.startsWith('https://ghproxy.imciel.com/'));
+  assert.ok(c[1].url.startsWith('https://v6.gh-proxy.com/'));
   const gitee = assetCandidates('https://gitee.com/cict_1_0/nexus-desktop/releases/download/v0.3.1/x.yml');
   assert.equal(gitee.length, 1);
   assert.equal(gitee[0].url, 'https://gitee.com/cict_1_0/nexus-desktop/releases/download/v0.3.1/x.yml');
@@ -202,4 +208,29 @@ test('formatBytes / formatSpeed', () => {
   assert.equal(formatBytes(6.6 * 1024 * 1024), '6.6 MB');
   assert.equal(formatSpeed(312 * 1024), '312 KB/s');
   assert.equal(formatSpeed(0), '');
+});
+
+
+// ── tag / beta channel helpers ───────────────────────────────────────────────
+
+test('parseTagVersion parses stable and prerelease tags', () => {
+  assert.equal(parseTagVersion('v0.4.6-beta.1'), '0.4.6-beta.1');
+  assert.equal(parseTagVersion('0.4.5'), '0.4.5');
+  assert.equal(parseTagVersion('not-a-tag'), null);
+});
+
+test('isPrereleaseVersion detects beta suffix', () => {
+  assert.equal(isPrereleaseVersion('0.4.6-beta.1'), true);
+  assert.equal(isPrereleaseVersion('0.4.5'), false);
+});
+
+test('pickLatestTag filters prereleases when beta disabled', () => {
+  const tags = ['v0.4.6-beta.1', 'v0.4.6-beta.0', 'v0.4.5', 'v0.4.5-beta.2'];
+  assert.equal(pickLatestTag(tags, false), 'v0.4.5');
+  assert.equal(pickLatestTag(tags, true), 'v0.4.6-beta.1');
+});
+
+test('pickLatestTag returns null when only prereleases exist and beta disabled', () => {
+  assert.equal(pickLatestTag(['v0.5.0-beta.1', 'v0.5.0-beta.0'], false), null);
+  assert.equal(pickLatestTag(['v0.5.0-beta.1', 'v0.5.0-beta.0'], true), 'v0.5.0-beta.1');
 });

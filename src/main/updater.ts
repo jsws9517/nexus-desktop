@@ -4,6 +4,7 @@ import { createReadStream, existsSync, readFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { CancellationToken } from 'builder-util-runtime';
 import updaterModule from 'electron-updater';
 import type { UpdateDownloadedEvent, UpdateInfo } from 'electron-updater';
 import {
@@ -17,12 +18,15 @@ import {
   giteeReleaseBase,
   githubReleaseBase,
   isNewer,
+  isPrereleaseVersion,
+  parseTagVersion,
   parseUpdateYml,
+  pickLatestTag,
   pickUpdateFile,
   type AppPackageKind,
   type FeedSource,
 } from '../shared/update-sources.js';
-import { seedOldBlockmapFor } from './update-cache.js';
+import { resolveUpdaterCacheDir, seedOldBlockmapFor } from './update-cache.js';
 import { logger } from '../shared/logger.js';
 
 /**
@@ -49,21 +53,22 @@ import { logger } from '../shared/logger.js';
  * new version's tag. When the cache cannot be verified, differential
  * download is disabled for the session (full download instead).
  */
-const MANIFEST_TIMEOUT_MS = 6000;
-/**
- * Gitee's JSON API is the CN fallback's last resort and is measurably slower
- * than the GitHub-family CDN endpoints on mainland networks; give it a longer
- * window so a merely slow (not dead) API does not collapse discovery to
- * "no reachable update source".
- */
+const MANIFEST_TIMEOUT_MS = 8000;
+/** Gitee API is usually fast from CN; keep a separate budget. */
 const GITEE_API_TIMEOUT_MS = 10000;
-/** 256 KiB Range probe per candidate feed (A1). */
-const RANGE_PROBE_BYTES = 256 * 1024;
+/** GitHub releases API can be slow on CN networks. */
+const GITHUB_API_TIMEOUT_MS = 15000;
+/** Range probe per candidate feed. Large enough to avoid burst-speed bias. */
+const RANGE_PROBE_BYTES = 512 * 1024;
 /** Hard cap on probe bytes even when a server ignores the Range header. */
-const PROBE_BYTE_CAP = 1024 * 1024;
-const PROBE_TIMEOUT_MS = 8000;
-/** After the initial attempt, retry the download on at most this many next-ranked sources. */
-const MAX_SOURCE_RETRIES = 2;
+const PROBE_BYTE_CAP = 1536 * 1024;
+const PROBE_TIMEOUT_MS = 12000;
+/** Max download attempts across ranked sources. */
+const MAX_DOWNLOAD_ATTEMPTS = 4;
+/** Watchdog: after warmup, cancel a source whose rolling speed stays below this. */
+const SLOW_DOWNLOAD_MIN_BPS = 25 * 1024;
+const SLOW_DOWNLOAD_WARMUP_BYTES = 2 * 1024 * 1024;
+const SLOW_DOWNLOAD_STALL_MS = 25_000;
 
 export interface DiscoveredUpdate {
   /** The feed that produced this manifest. */
@@ -141,8 +146,10 @@ export class Updater {
   private cachedKind: AppPackageKind | null = null;
   /** Guards concurrent check()/download()/autoCheck() invocations. */
   private busy = false;
+  /** Active download cancellation (watchdog / source switch). */
+  private downloadCancel: CancellationToken | null = null;
 
-  onState?: (state: UpdateState & { packageKind?: AppPackageKind }) => void;
+  onState?: (state: UpdateStateWithSource & { packageKind?: AppPackageKind }) => void;
 
   /** Current app version (for the settings UI). */
   static currentVersion(): string {
@@ -277,8 +284,8 @@ export class Updater {
     pending?.resolve(ok);
   }
 
-  getState(): UpdateState {
-    return this.state;
+  getState(): UpdateStateWithSource {
+    return this.withSource();
   }
 
   /** Step 1 — check for a newer release. Never downloads. */
@@ -425,6 +432,7 @@ export class Updater {
     if (!this.enabled) return this.withSource();
     if (this.busy) return this.withSource();
     this.busy = true;
+    const failures: string[] = [];
     try {
       if (this.state.status !== 'available') return this.withSource();
       if (this.rankedFeeds.length === 0) {
@@ -448,10 +456,11 @@ export class Updater {
       //   deb       — no differential (deb packages are replaced, not
       //               patched); disable and label the download "full".
       if (kind === 'nsis') {
-        const seed = await seedOldBlockmapFor(this.currentVersion(), this.cachePath());
+        const cacheDir = this.resolvedCacheDir();
+        const seed = await seedOldBlockmapFor(this.currentVersion(), cacheDir);
         autoUpdater.disableDifferentialDownload = !seed.differential;
         this.differentialMode = seed.differential ? 'diff' : 'full';
-        logger.info(`update download: differential=${seed.differential} (${seed.detail})`);
+        logger.info(`update download: differential=${seed.differential} cacheDir=${seed.cacheDir} (${seed.detail})`);
       } else if (kind === 'appimage') {
         autoUpdater.disableDifferentialDownload = false;
         this.differentialMode = 'diff';
@@ -460,50 +469,92 @@ export class Updater {
         autoUpdater.disableDifferentialDownload = true;
         this.differentialMode = 'full';
       }
-      this.setState({
-        status: 'downloading',
-        percent: 0,
-        transferred: 0,
-        total: this.expectedFullSize,
-        bytesPerSecond: 0,
-      });
-      // Initial attempt + up to MAX_SOURCE_RETRIES on the next-ranked feeds.
-      const maxAttempts = this.rankedFeeds.length <= 1 ? 1 : Math.min(1 + MAX_SOURCE_RETRIES, this.rankedFeeds.length);
+
+      const maxAttempts = Math.min(MAX_DOWNLOAD_ATTEMPTS, this.rankedFeeds.length);
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         const feed = this.rankedFeeds[attempt];
         if (!feed) break;
-        if (attempt > 0) {
-          // Switching feeds requires a re-check: electron-updater baked the
-          // previous feed's absolute URLs into updateInfoAndProvider.
-          this.source = feed;
-          this.applyFeed(autoUpdater, feed);
-          this.setState({ status: 'checking' });
-          try {
-            await autoUpdater.checkForUpdates();
-          } catch {
-            // the 'error' event already updated the state
+
+        // (Re)apply feed and re-check so electron-updater bakes the correct
+        // absolute URLs for this candidate.
+        this.source = feed;
+        this.applyFeed(autoUpdater, feed);
+        this.setState({ status: 'checking' });
+        try {
+          const checkResult = await autoUpdater.checkForUpdates();
+          // Guard: mirror served a stale/different manifest than the verified one.
+          const bakedVersion = checkResult?.updateInfo?.version;
+          if (bakedVersion && this.availableInfo?.version && compareVersions(bakedVersion, this.availableInfo.version) !== 0) {
+            failures.push(`${feed.label}: version mismatch (${bakedVersion} != ${this.availableInfo.version})`);
+            logger.warn(`update download: ${feed.label} served mismatched version ${bakedVersion}`);
+            continue;
           }
+        } catch (e) {
+          failures.push(`${feed.label}: check failed (${e instanceof Error ? e.message : String(e)})`);
+          continue;
         }
+
+        this.setState({
+          status: 'downloading',
+          percent: 0,
+          transferred: 0,
+          total: this.expectedFullSize,
+          bytesPerSecond: 0,
+        });
+
+        const token = new CancellationToken();
+        this.downloadCancel = token;
+        const watchdog = this.startDownloadWatchdog(token, feed.label);
         try {
           this.startVerification();
-          await autoUpdater.downloadUpdate();
+          await autoUpdater.downloadUpdate(token);
           // update-downloaded fired before downloadUpdate() resolved; wait for
           // the async SHA-512 check before treating the attempt as a success.
           if (await this.awaitVerification()) return this.withSource();
-          // Verification failed: the handler already deleted the bad file and
-          // set the error state. Fall through to the next-ranked mirror.
-        } catch {
-          // The 'error' event set the state; try the next-ranked source.
+          failures.push(`${feed.label}: integrity verification failed`);
+        } catch (e) {
           this.settleVerification(false);
+          const msg = e instanceof Error ? e.message : String(e);
+          // CancellationError from watchdog is expected when switching source.
+          failures.push(`${feed.label}: ${msg}`);
+          logger.warn(`update download failed on ${feed.label}: ${msg}`);
+        } finally {
+          clearInterval(watchdog);
+          if (this.downloadCancel === token) this.downloadCancel = null;
         }
       }
       if ((this.getState() as UpdateState).status !== 'downloaded') {
-        this.setState({ status: 'error', message: 'Download failed on all update sources' });
+        const detail = failures.length > 0 ? ` (${failures.slice(-3).join('; ')})` : '';
+        this.setState({ status: 'error', message: `Download failed on all update sources${detail}` });
       }
       return this.withSource();
     } finally {
+      this.cancelActiveDownload();
       this.busy = false;
     }
+  }
+
+  private startDownloadWatchdog(token: CancellationToken, label: string): ReturnType<typeof setInterval> {
+    let lastTransferred = 0;
+    let lastChangeAt = Date.now();
+    return setInterval(() => {
+      const s = this.state;
+      if (s.status !== 'downloading') return;
+      const transferred = s.transferred ?? 0;
+      if (transferred !== lastTransferred) {
+        lastTransferred = transferred;
+        lastChangeAt = Date.now();
+      }
+      const elapsed = Date.now() - lastChangeAt;
+      const speed = s.bytesPerSecond ?? 0;
+      const warmed = transferred >= SLOW_DOWNLOAD_WARMUP_BYTES;
+      const stalled = elapsed >= SLOW_DOWNLOAD_STALL_MS;
+      const tooSlow = warmed && speed > 0 && speed < SLOW_DOWNLOAD_MIN_BPS && elapsed >= 10_000;
+      if (stalled || tooSlow) {
+        logger.warn(`update download watchdog: cancelling ${label} (transferred=${transferred} speed=${speed} stalledMs=${elapsed})`);
+        try { token.cancel(); } catch { /* ignore */ }
+      }
+    }, 5000);
   }
 
   /** Step 3 — quit the app and install the downloaded update. */
@@ -550,11 +601,16 @@ export class Updater {
   }
 
   /**
-   * electron-updater's base cache path (`<cache>/<updaterCacheDirName>`).
-   * The installed electron typings omit 'cache' from `getPath`, so cast.
+   * Resolved electron-updater cache dir (base cache + updaterCacheDirName),
+   * aligned with electron-updater's own AppAdapter.getAppCacheDir(). This must
+   * NOT use Electron's app.getPath('cache') on Windows (that resolves to
+   * %APPDATA%, while the updater cache lives under %LOCALAPPDATA%).
    */
-  private cachePath(): string {
-    return (app as unknown as { getPath: (name: string) => string }).getPath('cache');
+  private resolvedCacheDir(): string {
+    const appUpdateYml = app.isPackaged
+      ? join(process.resourcesPath, 'app-update.yml')
+      : join(app.getAppPath(), 'dev-app-update.yml');
+    return resolveUpdaterCacheDir(process.platform, process.env, homedir(), appUpdateYml);
   }
 
   private applyFeed(autoUpdater: AutoUpdater, feed: FeedSource): void {
@@ -569,6 +625,18 @@ export class Updater {
     });
   }
 
+  private cancelActiveDownload(): void {
+    const token = this.downloadCancel;
+    this.downloadCancel = null;
+    if (token) {
+      try {
+        token.cancel();
+      } catch {
+        /* already cancelled */
+      }
+    }
+  }
+
   // ── Stage 1: discovery ─────────────────────────────────────────────────────
 
   /**
@@ -581,55 +649,55 @@ export class Updater {
     const manifest = this.manifestName();
     const override = process.env.NEXUS_UPDATE_MIRROR;
     const feeds = override ? [{ label: 'NEXUS_UPDATE_MIRROR', url: override }] : appManifestFeeds();
+    const started = Date.now();
     const results = await Promise.allSettled(
       feeds.map(async (feed) => this.fetchManifest(feed.url, feed.label, manifest)),
     );
     const found: DiscoveredUpdate[] = results.flatMap((r) => (r.status === 'fulfilled' && r.value ? [r.value] : []));
     if (!override) {
-      // Gitee is a manifest-only fallback (never enters the download race —
-      // its published manifest pins the installer at a GitHub absolute URL),
-      // but it keeps discovery alive when GitHub and every mirror are
-      // unreachable from the user's network.
-      const gitee = await this.fetchGiteeManifest(manifest);
+      const allowBeta = this.allowBetaUpdates();
+      // Gitee fallback + beta probe run in parallel (both are independent).
+      const [gitee, beta] = await Promise.all([
+        this.fetchGiteeManifest(manifest),
+        allowBeta ? this.fetchLatestPrerelease(manifest) : Promise.resolve(null),
+      ]);
       if (gitee) found.push(gitee);
-      // Beta channel: when enabled (opt-out, default ON), additionally probe
-      // the newest GitHub prerelease so a stable install can move to a
-      // same-baseline beta build (e.g. 0.3.4 → 0.3.5-beta.1).
-      if (this.allowBetaUpdates()) {
-        const beta = await this.fetchLatestPrerelease(manifest);
-        if (beta) found.push(beta);
-      }
+      if (beta) found.push(beta);
     }
     if (found.length === 0) {
       const tried = override
         ? `override ${override}`
-        : `${feeds.length} GitHub/mirror feeds + Gitee fallback`;
+        : `${feeds.length} GitHub/mirror feeds + Gitee + beta probe`;
       logger.error(
-        `update discovery: no reachable source (${tried} all failed, manifest ${manifest}, ${MANIFEST_TIMEOUT_MS}ms per feed)`,
+        `update discovery: no reachable source (${tried} all failed, manifest ${manifest}, ${Date.now() - started}ms)`,
       );
       return null;
     }
-    // Rank newest-first. compareVersions treats a release as newer than its
-    // own prerelease (0.3.4 > 0.3.4-beta.2), so without a re-rank the stable
-    // feed would always win and the beta would never surface. When the user
-    // opted into the beta channel, a same-baseline prerelease must beat the
-    // stable baseline: it is the update the channel exists to offer.
-    found.sort((a, b) => compareVersions(b.version, a.version));
-    if (this.allowBetaUpdates() && !override && found.length > 1) {
-      const top = found[0];
+    const allowBeta = this.allowBetaUpdates();
+    // Defensive: stable channel must never accept a prerelease manifest.
+    const eligible = found.filter((f) => allowBeta || !isPrereleaseVersion(f.version));
+    if (eligible.length === 0) {
+      logger.info(`update discovery: only prerelease manifests found but beta channel is disabled (${Date.now() - started}ms)`);
+      return null;
+    }
+    // Rank newest-first. A same-baseline prerelease must beat the stable
+    // baseline when beta channel is enabled (the channel's purpose).
+    eligible.sort((a, b) => compareVersions(b.version, a.version));
+    if (allowBeta && !override && eligible.length > 1) {
+      const top = eligible[0];
       const current = this.currentVersion();
-      // The top candidate is "the same as what we already run" (stable feed
-      // answered 0.3.4 for a 0.3.4 install): look for a same-baseline beta
-      // and promote it instead.
       if (compareVersions(top.version, current) === 0) {
-        const betaCandidate = found.find((f) =>
-          isNewer(f.version, top.version, true) &&
-          compareVersions(f.version, top.version) === -1, // pre of same baseline
+        const betaCandidate = eligible.find((f) =>
+          isNewer(f.version, top.version, true) && compareVersions(f.version, top.version) === -1,
         );
-        if (betaCandidate) return betaCandidate;
+        if (betaCandidate) {
+          logger.info(`update discovery: picked beta ${betaCandidate.version} (source ${betaCandidate.feed.label}, ${Date.now() - started}ms)`);
+          return betaCandidate;
+        }
       }
     }
-    return found[0];
+    logger.info(`update discovery: latest=${eligible[0].version} source=${eligible[0].feed.label} candidates=${eligible.length} (${Date.now() - started}ms)`);
+    return eligible[0];
   }
 
   /**
@@ -653,49 +721,45 @@ export class Updater {
   /**
    * Beta-channel discovery: enumerate GitHub releases via the public API,
    * pick the newest PRERELEASE (tags carrying a version), and read that
-   * tag's update manifest. The `releases/latest/download` alias used by the
-   * stable feed resolves to the newest stable only — the beta must come from
-   * a tag-pinned URL, which is why this goes through the releases API.
-   * Returns null when no prerelease exists, the API is unreachable, or the
-   * manifest is missing.
+   * tag's update manifest through mirror-capable feeds. Returns null when no
+   * prerelease exists, the API is unreachable, or the manifest is missing.
    */
   private async fetchLatestPrerelease(manifest: string): Promise<DiscoveredUpdate | null> {
     let releases: Array<{ tag_name?: string; prerelease?: boolean }> = [];
     {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), MANIFEST_TIMEOUT_MS);
+      const timer = setTimeout(() => controller.abort(), GITHUB_API_TIMEOUT_MS);
       try {
-        const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=30`, {
+        const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=10`, {
           signal: controller.signal,
-          headers: { Accept: 'application/json' },
+          headers: { Accept: 'application/json', 'User-Agent': 'nexus-desktop-updater' },
         });
         if (res.ok) {
           releases = (await res.json()) as Array<{ tag_name?: string; prerelease?: boolean }>;
         }
-      } catch {
-        return null; // GitHub API unreachable: beta channel silently unavailable
+      } catch (e) {
+        logger.warn(`update discovery: GitHub releases API unavailable (${e instanceof Error ? e.message : String(e)})`);
+        return null;
       } finally {
         clearTimeout(timer);
       }
     }
     const prereleases = releases
       .filter((r) => r.prerelease === true)
-      .map((r) => ({
-        tag: r.tag_name ?? '',
-        version: parseTagVersion(r.tag_name ?? ''),
-      }))
+      .map((r) => ({ tag: r.tag_name ?? '', version: parseTagVersion(r.tag_name ?? '') }))
       .filter((r): r is { tag: string; version: string } => r.version !== null && r.tag !== '');
     if (prereleases.length === 0) return null;
     prereleases.sort((a, b) => compareVersions(b.version, a.version));
-    const base = githubReleaseBase(prereleases[0].tag);
-    const found = await this.fetchManifest(base, 'GitHub (beta)', manifest);
-    if (!found) return null;
-    // Keep only beta candidates: the tag-pinned manifest must actually
-    // announce a prerelease (guards against a tag being republished as a
-    // stable release with the same name).
+    const tag = prereleases[0].tag;
+    // Probe manifest via GitHub + mirrors (not github.com only).
+    const feeds = appVersionFeeds(tag).map((f) => ({ ...f, label: `${f.label} (beta)` }));
+    const results = await Promise.allSettled(feeds.map((feed) => this.fetchManifest(feed.url, feed.label, manifest)));
+    const found = results.flatMap((r) => (r.status === 'fulfilled' && r.value ? [r.value] : []));
+    const match = found.find((f) => compareVersions(f.version, prereleases[0].version) === 0 && isPrereleaseVersion(f.version));
+    if (!match) return null;
     const current = this.currentVersion();
-    return isNewer(found.version, current, true) || compareVersions(found.version, current) === 0
-      ? found
+    return isNewer(match.version, current, true) || compareVersions(match.version, current) === 0
+      ? match
       : null;
   }
 
@@ -771,20 +835,36 @@ export class Updater {
   }
 
   /**
-   * Gitee does not implement GitHub's `releases/latest/download` alias, so
-   * ask the releases API for the newest release and read that tag's update
-   * manifest. `/releases/latest` is a single authoritative request: the
-   * plain `/releases` list paginates OLDEST-FIRST with a 20-item default
-   * page, so a "pick the newest tag" over that page could never surface the
-   * real latest release (the pre-fix fallback was structurally capped — on a
-   * repo with 39 releases it could only ever discover v0.3.2, which meant a
-   * CN user whose mirrors were all dead either saw a phantom "up to date"
-   * or, when that stale manifest fetch failed, the all-sources-dead error).
-   * Returns null when the API or the manifest fails.
+   * Gitee fallback. Uses /releases list (desc) and picks the newest tag that is
+   * acceptable for the current beta-channel setting. This avoids treating a
+   * prerelease tag as stable when Gitee marks prerelease=false.
    */
   private async fetchGiteeManifest(manifest: string): Promise<DiscoveredUpdate | null> {
+    const allowBeta = this.allowBetaUpdates();
     let tag = '';
+    // Prefer the releases list (desc) so we can apply beta filtering ourselves.
     {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), GITEE_API_TIMEOUT_MS);
+      try {
+        const res = await fetch(`https://gitee.com/api/v5/repos/${GITEE_REPO}/releases?page=1&per_page=20&direction=desc`, {
+          signal: controller.signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (res.ok) {
+          const list = (await res.json()) as Array<{ tag_name?: string }>;
+          tag = pickLatestTag((Array.isArray(list) ? list : []).map((r) => r.tag_name), allowBeta) ?? '';
+        } else if (res.status !== 404) {
+          logger.warn(`update discovery: Gitee releases HTTP ${res.status} (CN manifest fallback unavailable)`);
+        }
+      } catch (e) {
+        logger.warn(`update discovery: Gitee API unreachable (${e instanceof Error ? e.message : String(e)}); CN manifest fallback skipped`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    // Fallback: /releases/latest (single object). Still apply beta filter.
+    if (!tag) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), GITEE_API_TIMEOUT_MS);
       try {
@@ -794,30 +874,29 @@ export class Updater {
         });
         if (res.ok) {
           const latest = (await res.json()) as { tag_name?: string };
-          tag = latest.tag_name ?? '';
-        } else if (res.status !== 404) {
-          // 404 = "no release yet" (a legitimate null, not a fault).
-          logger.warn(`update discovery: Gitee releases/latest HTTP ${res.status} (CN manifest fallback unavailable)`);
+          tag = pickLatestTag([latest?.tag_name], allowBeta) ?? '';
         }
-      } catch (e) {
-        logger.warn(
-          `update discovery: Gitee API unreachable (${e instanceof Error ? e.message : String(e)}); CN manifest fallback skipped`,
-        );
+      } catch {
+        /* ignore */
       } finally {
         clearTimeout(timer);
       }
     }
-    if (parseTagVersion(tag) === null) return null;
-    return this.fetchManifest(giteeReleaseBase(tag), 'Gitee', manifest);
+    if (!tag) return null;
+    const found = await this.fetchManifest(giteeReleaseBase(tag), 'Gitee', manifest);
+    if (!found) return null;
+    // Defensive: never let a prerelease leak to stable channel.
+    if (!allowBeta && isPrereleaseVersion(found.version)) return null;
+    return found;
   }
 
   // ── Stage 2: throughput race ───────────────────────────────────────────────
 
   /**
-   * Rank the version-pinned feeds by a live 256 KiB Range probe and return
+   * Rank the version-pinned feeds by a live Range probe and return
    * them best-first. Falls back to GitHub direct when no probe gets a
-   * single byte (the user may be outside CN where GitHub is fastest — or
-   * every mirror is down).
+   * single usable byte (the user may be outside CN where GitHub is fastest —
+   * or every mirror is down).
    */
   private async raceFeeds(discovered: DiscoveredUpdate): Promise<FeedSource[]> {
     if (process.env.NEXUS_UPDATE_MIRROR) return [discovered.feed];
@@ -827,14 +906,17 @@ export class Updater {
     );
     results.sort((a, b) => b.speed - a.speed);
     const ranked = results.filter((r) => r.speed > 0).map((r) => r.feed);
+    const summary = results
+      .map((r) => `${r.feed.label}=${r.speed > 0 ? `${Math.round(r.speed / 1024)}KB/s` : 'fail'}`)
+      .join(', ');
+    logger.info(`update probe: ${summary}`);
     return ranked.length > 0 ? ranked : [pinned[0]];
   }
 
   /**
-   * Measure a candidate feed by pulling RANGE_PROBE_BYTES (256 KiB) of the
-   * update installer with a `Range` header. Servers that ignore Range still
-   * get capped at PROBE_BYTE_CAP, so no candidate can stall the race.
-   * Returns bytes/second (0 when nothing could be read).
+   * Measure a candidate feed by pulling a Range slice of the update installer.
+   * Validates status/content-type so HTML error pages don't win the race.
+   * Returns bytes/second (0 when unusable).
    */
   private async probeThroughput(feedBase: string, discovered: DiscoveredUpdate): Promise<number> {
     const url = discovered.fileUrl.startsWith('http')
@@ -850,17 +932,41 @@ export class Updater {
         redirect: 'follow',
       });
       if (!res.ok && res.status !== 206) return 0;
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      // Mirrors sometimes return 200 HTML error pages / login walls.
+      if (ctype.includes('text/html') || ctype.includes('text/xml') || ctype.includes('application/json')) {
+        // json can be a real error body (e.g. Gitee 404); not an installer payload.
+        // A legitimate octet-stream/range response won't be json/html.
+        return 0;
+      }
+      const contentRange = res.headers.get('content-range') || '';
+      if (res.status === 200 && RANGE_PROBE_BYTES < (discovered.fileSize || Infinity)) {
+        // Server ignored Range and may try to stream the whole installer; cap below.
+      } else if (res.status === 206 && contentRange && !/^bytes\s+0-/i.test(contentRange)) {
+        return 0;
+      }
       let bytes = 0;
+      let firstChunk: Uint8Array | null = null;
       const reader = res.body?.getReader();
       if (reader) {
         while (bytes < PROBE_BYTE_CAP) {
           const { value, done } = await reader.read();
           if (done) break;
+          if (value && !firstChunk) firstChunk = value;
           bytes += value?.length ?? 0;
+          // HTML/XML error pages disguised as 200/octet-stream.
+          if (firstChunk && bytes <= 64) {
+            const head = Buffer.from(firstChunk).toString('utf8', 0, Math.min(32, firstChunk.length)).trimStart().toLowerCase();
+            if (head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('<?xml') || head.startsWith('{')) {
+              return 0;
+            }
+          }
+          if (res.status === 200 && bytes >= RANGE_PROBE_BYTES) break; // enough signal
         }
+        try { await reader.cancel(); } catch { /* ignore */ }
       }
       const elapsed = Date.now() - t0;
-      if (elapsed <= 0 || bytes === 0) return 0;
+      if (elapsed <= 0 || bytes < 64 * 1024) return 0;
       return (bytes * 1000) / elapsed;
     } catch {
       return 0;
@@ -881,23 +987,16 @@ export class Updater {
     this.state = state;
     // Tag deb-install states so the settings UI can render install hints
     // (deb installs prompt for system authorization; AppImage/NSIS do not).
+    const payload = this.withSource();
     if (state.status === 'available' || state.status === 'downloaded') {
-      this.onState?.({ ...state, packageKind: this.packageKind() });
+      this.onState?.({ ...payload, packageKind: this.packageKind() });
       return;
     }
-    this.onState?.(state);
+    this.onState?.(payload);
   }
 }
 
-/**
- * Parse a release tag into its full version string (including prerelease
- * suffix), or null. `v0.3.5-beta.1` → `0.3.5-beta.1`; `v0.3.4` → `0.3.4`.
- */
-function parseTagVersion(tag: string): string | null {
-  const m = /^v?(\d+\.\d+\.\d+(?:-\S+)?)$/.exec(tag.trim());
-  if (!m) return null;
-  return m[1];
-}
+
 
 /** Streaming SHA-512 as base64, matching electron-builder's `latest.yml`. */
 function sha512File(file: string): Promise<string> {

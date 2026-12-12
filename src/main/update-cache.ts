@@ -44,10 +44,67 @@ const CURRENT_BLOCKMAP_FILE = 'current.blockmap';
 const PENDING_DIR = 'pending';
 
 /**
+ * Resolve the base cache directory exactly like electron-updater's
+ * `AppAdapter.getAppCacheDir()` (see
+ * node_modules/electron-updater/out/AppAdapter.js). This is NOT the same as
+ * Electron's `app.getPath('cache')` (on Windows that points to %APPDATA%,
+ * while the updater uses %LOCALAPPDATA%).
+ */
+export function resolveUpdaterBaseCachePath(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = process.env.HOME || process.env.USERPROFILE || '',
+): string {
+  if (platform === 'win32') {
+    return env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  }
+  if (platform === 'darwin') {
+    return path.join(home, 'Library', 'Caches');
+  }
+  return env.XDG_CACHE_HOME || path.join(home, '.cache');
+}
+
+/**
+ * Read `updaterCacheDirName` from the packaged `app-update.yml`. We avoid a
+ * YAML dependency: the file is a flat `key: value` format written by
+ * electron-builder. Returns null when unreadable/missing.
+ */
+export function readUpdaterCacheDirName(appUpdateYmlPath: string): string | null {
+  try {
+    const text = fs.readFileSync(appUpdateYmlPath, 'utf8');
+    for (const raw of text.split(/\r?\n/)) {
+      const m = /^\s*updaterCacheDirName\s*:\s*(.+?)\s*$/.exec(raw);
+      if (m) {
+        const v = m[1].trim().replace(/^['"]|['"]$/g, '');
+        if (v) return v;
+      }
+    }
+  } catch {
+    /* not packaged / missing */
+  }
+  return null;
+}
+
+/**
+ * Resolve the updater cache dir electron-updater uses:
+ * `<base cache>/<updaterCacheDirName>`. Falls back to the known default.
+ */
+export function resolveUpdaterCacheDir(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  home?: string,
+  appUpdateYmlPath?: string,
+): string {
+  const base = resolveUpdaterBaseCachePath(platform, env, home);
+  const name = (appUpdateYmlPath ? readUpdaterCacheDirName(appUpdateYmlPath) : null) || UPDATER_CACHE_DIR_NAME;
+  return path.join(base, name);
+}
+
+/**
  * The updater cache dir electron-updater uses:
- * `<app cache path>/<updaterCacheDirName>` (= %LOCALAPPDATA%\nexus-desktop-updater
- * on Windows). `cachePath` is `app.getPath('cache')`, passed in by the caller
- * so this module stays free of electron imports (unit-testable in plain node).
+ * `<app cache path>/<updaterCacheDirName>`. `cachePath` is the BASE cache
+ * directory (e.g. %LOCALAPPDATA%), passed in by the caller so this module
+ * stays free of electron imports (unit-testable in plain node).
  */
 export function updaterCacheDir(cachePath: string): string {
   return path.join(cachePath, UPDATER_CACHE_DIR_NAME);
@@ -238,28 +295,30 @@ export async function ensureOldBlockmap(opts: EnsureOldBlockmapOptions): Promise
 }
 
 /**
- * Remove zero-byte `pending/temp-*` files — stuck-download residue (e.g. a
- * full download that died after the differential attempt left a 0-byte
- * temp). electron-updater recreates temps on each download, so this only
- * clears dead weight.
+ * Remove stale `pending/temp-*` files left by interrupted downloads. A
+ * non-zero temp means a previous download was aborted mid-way and will never
+ * be resumed by electron-updater (it always creates a fresh temp name), so it
+ * is just dead weight. Best-effort.
  */
-export function clearStalePendingTemps(cacheDir: string): void {
+export function clearStalePendingTemps(cacheDir: string): { removed: number } {
   const pending = path.join(cacheDir, PENDING_DIR);
   let names: string[];
   try {
     names = fs.readdirSync(pending);
   } catch {
-    return;
+    return { removed: 0 };
   }
+  let removed = 0;
   for (const name of names) {
     if (!name.startsWith('temp-')) continue;
     try {
-      const p = path.join(pending, name);
-      if (fs.statSync(p).size === 0) fs.unlinkSync(p);
+      fs.unlinkSync(path.join(pending, name));
+      removed += 1;
     } catch {
       /* best effort */
     }
   }
+  return { removed };
 }
 
 export interface SeedResult {
@@ -267,23 +326,28 @@ export interface SeedResult {
   differential: boolean;
   /** Human-readable outcome, for logs. */
   detail: string;
+  cacheDir: string;
 }
 
 /**
  * One-call helper used by the Updater before each download: seed the cache
  * blockmap for the running version and clean stuck temps.
+ *
+ * `cacheDir` is the resolved electron-updater cache dir (base + name). The
+ * caller is responsible for resolving it so the rule stays aligned with
+ * electron-updater's own AppAdapter.
  */
-export async function seedOldBlockmapFor(version: string, cachePath: string): Promise<SeedResult> {
-  const cacheDir = updaterCacheDir(cachePath);
+export async function seedOldBlockmapFor(version: string, cacheDir: string): Promise<SeedResult> {
   if (!cacheDir) {
-    return { differential: false, detail: 'cannot resolve updater cache dir' };
+    return { differential: false, detail: 'cannot resolve updater cache dir', cacheDir: '' };
   }
-  clearStalePendingTemps(cacheDir);
+  const cleaned = clearStalePendingTemps(cacheDir);
+  const cleanupNote = cleaned.removed > 0 ? `; cleaned ${cleaned.removed} stale temp(s)` : '';
   const res = await ensureOldBlockmap({
     cacheDir,
     oldVersion: version,
     feeds: appVersionFeeds(version),
   });
-  if (res.ok) return { differential: true, detail: `blockmap ${res.source}` };
-  return { differential: false, detail: res.reason };
+  if (res.ok) return { differential: true, detail: `blockmap ${res.source}${cleanupNote}`, cacheDir };
+  return { differential: false, detail: `${res.reason}${cleanupNote}`, cacheDir };
 }
