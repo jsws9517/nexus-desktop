@@ -207,6 +207,22 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Unit tests (full regression gate)
+        # Gate the release on the full unit suite (test/*.test.mjs, ~1350
+        # cases), run against the EXACT nexus-coder version that
+        # `set-core-version` pinned above — i.e. the baseline the installer
+        # will actually ship. ci.yml tests the lockfile pin on main; between
+        # that CI run and this tag, the release re-resolves the newest
+        # latest/beta core, so without this step the shipped core has never
+        # been through the regression suite. Fail fast: red here skips the
+        # icon/installer/Gitee steps below and (via `needs`) the linux and
+        # mac jobs. ~30–60 s of test time; the pathological permission
+        # fixture path can stretch one file to 600 s, well inside the
+        # 30-minute job timeout.
+        run: npm run test:unit
+        env:
+          ANTHROPIC_API_KEY: ci-placeholder-key
+
       - name: Generate icons
         # Retried: electron's lazy binary download (via @electron/get on first
         # CLI use) has hit 504s from the runner. Pre-fetch with retries so the
