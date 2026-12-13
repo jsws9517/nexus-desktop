@@ -55,18 +55,12 @@
   ],
   "license": "ISC",
   "dependencies": {
-    "axios": "^1.20.0",
     "better-sqlite3": "13.0.3",
     "electron-updater": "^6.8.9",
     "exceljs": "^3.4.0",
     "jszip": "^3.10.2",
-    "katex": "0.16.47",
     "nexus-coder": "1.2.12-1",
-    "proxy-addr": "^2.0.8",
-    "tar": "8.1.2",
-    "vega": "^6.4.0",
-    "vega-embed": "^7.2.0",
-    "vega-lite": "^6.4.3"
+    "tar": "8.1.2"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
@@ -76,9 +70,13 @@
     "electron": "43.8.3",
     "electron-builder": "26.15.3",
     "happy-dom": "^21.0.4",
+    "katex": "0.16.47",
     "node-gyp": "12.4.0",
     "pdfjs-dist": "6.5.438",
-    "typescript": "6.0.3"
+    "typescript": "6.0.3",
+    "vega": "^6.4.0",
+    "vega-embed": "^7.2.0",
+    "vega-lite": "^6.4.3"
   },
   "build": {
     "appId": "com.nexus.nexusagent",
@@ -123,6 +121,8 @@
       "!node_modules/vega-lite/src/**",
       "!node_modules/pngjs/coverage/**",
       "!node_modules/pdfjs-dist/**",
+      "!node_modules/playwright/**",
+      "!node_modules/playwright-core/**",
       "!**/*.map",
       "!**/*.d.ts",
       "!**/*.d.mts",
@@ -139,6 +139,9 @@
     ],
     "win": {
       "icon": "build/icon.ico",
+      "files": [
+        "!node_modules/better-sqlite3/prebuilds/{darwin-arm64,linux-arm64,linux-x64,linuxmusl-arm64,linuxmusl-x64}.node"
+      ],
       "electronLanguages": [
         "zh-CN",
         "en-US"
@@ -157,6 +160,9 @@
       "syncDesktopName": true,
       "maintainer": "ddupws <herdkid@gmail.com>",
       "icon": "build/icons",
+      "files": [
+        "!node_modules/better-sqlite3/prebuilds/{darwin-arm64,win32-x64,linux-arm64,linuxmusl-arm64}.node"
+      ],
       "target": [
         {
           "target": "AppImage",
@@ -174,6 +180,9 @@
     },
     "mac": {
       "category": "public.app-category.developer-tools",
+      "files": [
+        "!node_modules/better-sqlite3/prebuilds/{win32-x64,linux-x64,linuxmusl-x64,linux-arm64,linuxmusl-arm64}.node"
+      ],
       "target": [
         {
           "target": "dmg",

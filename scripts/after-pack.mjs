@@ -50,8 +50,9 @@ export default function afterPack(context) {
   if (!existsSync(electronNode)) {
     throw new Error(`[afterPack] Missing Electron-ABI build at ${electronNode}. Run \`npm run prepare:electron-native\` (or dist:win) first.`);
   }
-  // The target .node (e.g. linux-x64.node) ships INSIDE app.asar on every
-  // platform build so asarUnpack maps it and the asar loader redirects reads
+  // The target .node (e.g. linux-x64.node) ships INSIDE app.asar for the
+  // current build platform only (per-platform build.files trims the other
+  // prebuilds), so asarUnpack maps it and the asar loader redirects reads
   // to this unpacked path; binding.js resolves the prebuild only when
   // fs.existsSync() is true against the asar path. The asar header's unpacked
   // flag is fixed at pack time, so we swap the unpacked file in place (byte
