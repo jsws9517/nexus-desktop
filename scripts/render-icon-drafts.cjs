@@ -1,4 +1,4 @@
-// Render icon drafts (icon-drafts/*.svg) to PNG sizes and a comparison sheet.
+// Render the app icon (../icon.svg) to PNG sizes and a comparison sheet.
 // Usage: electron scripts/render-icon-drafts.cjs
 // Electron on Windows has no attached stdout, so progress goes to icon-drafts/render.log.
 const { app, BrowserWindow } = require('electron');
@@ -19,8 +19,6 @@ const VARIANTS = [
     label: 'A · 折线枢纽（已采用）',
     note: '几何 N + 端点节点 / 纯平色 / 无滤镜',
   },
-  { id: 'B-hub', label: 'B · 枢纽辐射', note: '中心核 + 四向连接 + 轨道环' },
-  { id: 'C-lettermark', label: 'C · 几何字母标', note: '咬边 N + squircle 微光 + 投影' },
 ];
 
 fs.mkdirSync(OUT, { recursive: true });

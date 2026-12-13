@@ -29,7 +29,7 @@ the glyph box.
 electron scripts/render-icon-drafts.cjs
 ```
 
-Renders `../icon.svg` (A) plus the two alternates into `preview/`, then captures
+Renders `../icon.svg` into `preview/` at every size, then captures
 `preview/compare.png` — 深色 / 浅色 / 中性灰三种底色 × 16→128px 真实缩放。
 
 ## Tray / menu-bar icon
@@ -51,9 +51,6 @@ template image, so the OS recolours the alpha channel per menu-bar appearance.
 
 ## Files
 
-- `B-hub.svg`, `C-lettermark.svg` — the two rejected directions, kept for
-  reference. Palette and safe area are shared with the chosen design, so they can
-  be re-evaluated by swapping `../icon.svg`.
 - `tray-dark.svg`, `tray-light.svg` — tray/menu-bar glyphs (see above); not app
   icons, do not swap them into `../icon.svg`.
 - `archive/icon-legacy-512.svg` — the old 512px text-based icon.
