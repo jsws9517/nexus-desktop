@@ -164,6 +164,7 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
   const strip = document.createElement('div');
   strip.className = 'browser-tab-strip';
   strip.setAttribute('role', 'tablist');
+  strip.setAttribute('data-i18n-aria-label', 'rsideTabBrowser');
   strip.setAttribute('aria-label', L('rsideTabBrowser'));
 
   const toolbar = document.createElement('div');
@@ -172,27 +173,32 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
   btnBack.type = 'button';
   btnBack.className = 'btn ghost icon tiny browser-toolbar-btn';
   btnBack.textContent = '←';
+  btnBack.dataset.i18nTitle = 'browserBackLabel';
   btnBack.title = L('browserBackLabel');
   const btnForward = document.createElement('button');
   btnForward.type = 'button';
   btnForward.className = 'btn ghost icon tiny browser-toolbar-btn';
   btnForward.textContent = '→';
+  btnForward.dataset.i18nTitle = 'browserForwardLabel';
   btnForward.title = L('browserForwardLabel');
   const btnReload = document.createElement('button');
   btnReload.type = 'button';
   btnReload.className = 'btn ghost icon tiny browser-toolbar-btn';
   btnReload.textContent = '⟳';
+  btnReload.dataset.i18nTitle = 'browserReloadLabel';
   btnReload.title = L('browserReloadLabel');
   const btnClose = document.createElement('button');
   btnClose.type = 'button';
   btnClose.className = 'btn ghost icon tiny browser-toolbar-btn';
   btnClose.textContent = '✕';
+  btnClose.dataset.i18nTitle = 'browserCloseLabel';
   btnClose.title = L('browserCloseLabel');
   const address = document.createElement('input');
   address.type = 'text';
   address.className = 'browser-address';
   address.spellcheck = false;
   address.autocapitalize = 'off';
+  address.dataset.i18nPlaceholder = 'browserAddressPlaceholder';
   address.placeholder = L('browserAddressPlaceholder');
 
   const progress = document.createElement('div');

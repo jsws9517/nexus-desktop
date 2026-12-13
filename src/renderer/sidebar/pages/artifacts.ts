@@ -210,7 +210,10 @@ function timeLabel(createdAt: number, lang: string): string {
   }
 }
 
-function makeSelect(labelKey: string, lang: string): { wrap: HTMLElement; select: HTMLSelectElement } {
+function makeSelect(
+  labelKey: string,
+  lang: string,
+): { wrap: HTMLElement; select: HTMLSelectElement; caption: HTMLElement } {
   const wrap = document.createElement('label');
   wrap.className = 'artifacts-filter';
   const caption = document.createElement('span');
@@ -218,7 +221,7 @@ function makeSelect(labelKey: string, lang: string): { wrap: HTMLElement; select
   const select = document.createElement('select');
   wrap.appendChild(caption);
   wrap.appendChild(select);
-  return { wrap, select };
+  return { wrap, select, caption };
 }
 
 /**
@@ -268,26 +271,42 @@ export function mountArtifactsPage(
   const sessionSel = makeSelect('artifactFilterSession', langOf(ctx, opts));
   const timeSel = makeSelect('artifactFilterTime', langOf(ctx, opts));
 
-  const allTypes = document.createElement('option');
-  allTypes.value = '';
-  allTypes.textContent = label('artifactFilterAllTypes', langOf(ctx, opts));
-  typeSel.select.appendChild(allTypes);
-  for (const type of ARTIFACT_TYPES) {
-    const option = document.createElement('option');
-    option.value = type;
-    option.textContent = `${TYPE_ICON[type] ?? '🧩'} ${type}`;
-    typeSel.select.appendChild(option);
-  }
-  timeSel.select.replaceChildren();
   const timeChoices: Array<[ArtifactTimeFilter, string]> = [
     ['all', 'artifactTimeAll'], ['today', 'artifactTimeToday'], ['7days', 'artifactTime7Days'],
   ];
-  for (const [value, key] of timeChoices) {
-    const option = document.createElement('option');
-    option.value = value;
-    option.textContent = label(key, langOf(ctx, opts));
-    timeSel.select.appendChild(option);
+
+  /** Rebuild the type-filter options (keeps the current selection). */
+  function fillTypeOptions(lang: string): void {
+    const current = typeSel.select.value;
+    typeSel.select.replaceChildren();
+    const allTypes = document.createElement('option');
+    allTypes.value = '';
+    allTypes.textContent = label('artifactFilterAllTypes', lang);
+    typeSel.select.appendChild(allTypes);
+    for (const type of ARTIFACT_TYPES) {
+      const option = document.createElement('option');
+      option.value = type;
+      option.textContent = `${TYPE_ICON[type] ?? '🧩'} ${type}`;
+      typeSel.select.appendChild(option);
+    }
+    typeSel.select.value = current;
   }
+
+  /** Rebuild the time-filter options (keeps the current selection). */
+  function fillTimeOptions(lang: string): void {
+    const current = timeSel.select.value || state.time;
+    timeSel.select.replaceChildren();
+    for (const [value, key] of timeChoices) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = label(key, lang);
+      timeSel.select.appendChild(option);
+    }
+    timeSel.select.value = current || 'all';
+  }
+
+  fillTypeOptions(langOf(ctx, opts));
+  fillTimeOptions(langOf(ctx, opts));
   filters.appendChild(typeSel.wrap);
   filters.appendChild(sessionSel.wrap);
   filters.appendChild(timeSel.wrap);
@@ -422,6 +441,22 @@ export function mountArtifactsPage(
     }
   }
 
+  /** Re-paint the static chrome (header, filter captions/options) after a
+   *  runtime language switch. The list is re-rendered too so empty states and
+   *  row action labels follow the new language immediately. */
+  function applyLanguageChrome(): void {
+    const lang = langOf(ctx, opts);
+    title.textContent = label('artifactsPanel', lang);
+    refresh.textContent = label('artifactRefresh', lang);
+    typeSel.caption.textContent = label('artifactFilterType', lang);
+    sessionSel.caption.textContent = label('artifactFilterSession', lang);
+    timeSel.caption.textContent = label('artifactFilterTime', lang);
+    fillTypeOptions(lang);
+    fillTimeOptions(lang);
+    renderSessions();
+    render();
+  }
+
   /** The on-disk path of an artifact, when it references a real file. */
   function filePathOf(artifact: Artifact): string {
     const ref = artifact.refs?.find((r) => r.kind === 'file' && typeof r.path === 'string' && r.path);
@@ -502,7 +537,12 @@ export function mountArtifactsPage(
   // Re-render immediately when the active tab changes (the SESSION_CURRENT
   // filter resolves to the live active session, so a tab switch must refresh
   // the list without waiting for the 10s poll). Sub-agents page does the same.
+  // Language switches repaint the static chrome as well as the list.
   const unsubscribe = ctx.subscribe((event) => {
+    if (event.type === 'language_changed') {
+      applyLanguageChrome();
+      return;
+    }
     if (event.type === 'session_changed') render();
   });
 

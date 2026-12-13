@@ -510,6 +510,9 @@ export function mountAutomationPage(
 
   function render(): void {
     titleEl.textContent = str('automationsPanel', getLang());
+    // Header action label is re-painted here so a runtime language switch
+    // (pull() → render()) does not leave the button in the old language.
+    newBtn.textContent = str('automationsNew', getLang());
     list.replaceChildren(emptyEl);
     if (automations.length === 0) {
       emptyEl.textContent = str('automationsEmpty', getLang());

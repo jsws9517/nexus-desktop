@@ -78,6 +78,8 @@ export interface DocDock {
   zoomIn(): void;
   zoomOut(): void;
   fit(): void;
+  /** Re-paint language-dependent chrome (chip close labels) after a switch. */
+  applyLanguage(): void;
 }
 
 interface TabRec {
@@ -451,6 +453,7 @@ export function mountDocDock(opts: DocDockOptions): DocDock {
     zoomIn,
     zoomOut,
     fit,
+    applyLanguage: () => renderStrip(),
   };
 }
 

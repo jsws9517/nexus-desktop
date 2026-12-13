@@ -32,7 +32,7 @@ import { ArtifactsPage, mountArtifactsPage } from './sidebar/pages/artifacts.js'
 import { AgentsPage, mountAgentsPage } from './sidebar/pages/agents.js';
 import { mountFileBrowser, FILE_DRAG_MIME } from './components/FileBrowser.js';
 import type { FileBrowserContext, FileBrowserHandle } from './components/FileBrowser.js';
-import { openPath as previewOpenPath, openContent as previewOpenContent, close as previewClose, toggleFullscreen, getLiveHandle, bindDock } from './preview/open.js';
+import { openPath as previewOpenPath, openContent as previewOpenContent, close as previewClose, toggleFullscreen, getLiveHandle, bindDock, getDock } from './preview/open.js';
 import { mountDocDock } from './preview/dock.js';
 import { mountBrowserTabs, type BrowserTabs } from './browser-tab.js';
 import { mountRsideTabs, type RsideTabsHandle } from './rside-tabs.js';
@@ -9991,6 +9991,9 @@ async function openPreviewPath(path: string): Promise<boolean> {
       // surface a document — that needs the 文件 panel visible.
       onNeedPanel: () => { rsideTabs?.set('files'); },
     }));
+    // Chip close tooltips are built at strip-render time; repaint them when the
+    // UI language changes while documents are open.
+    onI18nApplied(() => getDock()?.applyLanguage());
   }
 }
 

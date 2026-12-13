@@ -479,6 +479,9 @@ export function mountFileBrowser(
     filterInput.placeholder = labels.filterPlaceholder;
     hiddenSpan.textContent = labels.hidden;
     untrackedSpan.textContent = labels.hideUntracked;
+    // Collapsed state survives a language switch, but its tooltip is only
+    // assigned inside setCollapsed() — repaint it here as well.
+    toggleBtn.title = str(collapsed ? 'fbExpand' : 'fbCollapse', getLang());
     // T2-2: AI git actions are only meaningful inside a repository.
     const gitReady = gitIsRepo;
     aiCommitBtn.disabled = !gitReady || !ctx.onAiCommit;

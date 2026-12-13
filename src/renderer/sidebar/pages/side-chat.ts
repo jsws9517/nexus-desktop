@@ -78,11 +78,17 @@ export function mountSideChatPage(
 
   const titleEl = document.createElement('span');
   titleEl.className = 'sidechat-title';
+  // Declarative hooks: the panel is mounted before loadLanguage() resolves, so
+  // applyI18n() must be able to repaint these after the configured language
+  // arrives (and on every later switch) even though no language_changed event
+  // fired yet.
+  titleEl.dataset.i18n = 'sideChatTitle';
   titleEl.textContent = str('sideChatTitle', getLang());
   header.appendChild(titleEl);
 
   const legendEl = document.createElement('span');
   legendEl.className = 'sidechat-legend';
+  legendEl.dataset.i18n = 'sideChatLegend';
   legendEl.textContent = str('sideChatLegend', getLang());
   header.appendChild(legendEl);
 
@@ -97,12 +103,14 @@ export function mountSideChatPage(
 
   const input = document.createElement('input');
   input.className = 'sidechat-input';
+  input.dataset.i18nPlaceholder = 'sideChatPlaceholder';
   input.placeholder = str('sideChatPlaceholder', getLang());
   input.spellcheck = false;
   inputRow.appendChild(input);
 
   const sendBtn = document.createElement('button');
   sendBtn.className = 'sidechat-send';
+  sendBtn.dataset.i18n = 'sideChatSend';
   sendBtn.textContent = str('sideChatSend', getLang());
   inputRow.appendChild(sendBtn);
 
