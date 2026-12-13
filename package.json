@@ -135,7 +135,8 @@
       "!**/__tests__/**",
       "!**/docs/**",
       "!**/example/**",
-      "!**/examples/**"
+      "!**/examples/**",
+      "node_modules/nexus-coder/dist/examples/**/*"
     ],
     "win": {
       "icon": "build/icon.ico",
