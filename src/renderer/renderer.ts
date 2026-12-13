@@ -9201,7 +9201,7 @@ function renderCoreOverlayDiag(target: HTMLElement): void {
   void window.nexusDesktop.getCoreOverlayState().then((raw) => {
     const s = raw as Record<string, unknown>;
     if (s.error) {
-      box.textContent = '';
+      box.remove();
       return;
     }
     const active = typeof s.activeCore === 'string' ? s.activeCore : null;
@@ -9213,8 +9213,7 @@ function renderCoreOverlayDiag(target: HTMLElement): void {
     lines.push(lastRollback ? t('coreUpdateOverlayRollback', { reason: lastRollback }) : t('coreUpdateOverlayNoRollback'));
     if (!active && (disabled.length > 0 || lastRollback)) lines.push(t('coreUpdateOverlayAction'));
     box.textContent = lines.join('\n');
-    box.style.whiteSpace = 'pre-wrap';
-  }).catch(() => { box.textContent = ''; });
+  }).catch(() => { box.remove(); });
 }
 
 function buildCoreUpdateSection(container?: HTMLElement): void {

@@ -2211,6 +2211,44 @@ label.field-label[for="model-select"]     { width: 58px; }
   padding: 0 2px;
   word-break: break-all;
 }
+.update-hint { font-size: 12px; color: var(--text-dim); }
+/* Core-update overlay diagnostic box (Running / disabled / rollback lines):
+   same card recipe as .update-row and .pkg-card so it matches the section. */
+.core-overlay-diag {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+}
+/* Core-update status line: mirrors .update-status / .update-source. */
+.core-update-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  padding: 4px 2px;
+}
+.core-update-status .btn { margin-left: 4px; }
+.core-update-source {
+  font-size: 11px;
+  color: var(--text-dim);
+  padding: 0 2px;
+  word-break: break-all;
+}
+.update-mode-badge {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1px 7px;
+}
 /* Native packages (pdf-qa, …): a card with name + status badge + actions. */
 .pkg-card {
   border: 1px solid var(--border);
