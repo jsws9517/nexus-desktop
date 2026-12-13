@@ -115,7 +115,12 @@ describe('onPermissionRequest mode contract', () => {
     await svc.setPermissionsOverride('auto');
     let cards = 0;
     svc.onPermission = () => { cards += 1; };
-    const answer = await svc.askPermission('Tool "hypothetical_tool" requested permission.\nArgs: {}');
+    // Question text uses the post-AUDIT-② wire format (d0ceb16): the core's
+    // onPermissionRequest prefixes the mode, and the auto fast-path in
+    // service.ts anchors its regex on that `[mode=auto]` prefix. Old-format
+    // text no longer reaches the fast path — update this fixture if the
+    // wire format changes again.
+    const answer = await svc.askPermission('[mode=auto] Tool "hypothetical_tool" requested permission.\nArgs: {}');
     assert.equal(answer, 'y');
     assert.equal(cards, 0);
   });
