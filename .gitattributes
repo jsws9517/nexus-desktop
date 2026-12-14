@@ -1,0 +1,36 @@
+# Line endings are normalised to LF in the repository and in every worktree.
+#
+# The release workflow runs the full unit suite on windows-latest, while CI used
+# to run it only on Linux. With no attributes file, `core.autocrlf=true` (the
+# GitHub Windows runner default) checked text files out as CRLF, so byte-exact
+# assertions that matched a bare \n passed on Linux/macOS and failed right
+# before a release. Pin LF everywhere instead of making tests platform-aware.
+* text=auto eol=lf
+
+# Windows-only scripts stay CRLF: cmd.exe and some PowerShell parsers mishandle
+# a bare LF in these files.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Explicit binary markers: never let the eol rules touch these.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.7z binary
+*.exe binary
+*.dll binary
+*.node binary
+*.dmg binary
+*.AppImage binary
+*.deb binary
