@@ -39,7 +39,7 @@
 
 import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, rmSync, cpSync, watch, readdirSync, statSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
+import { existsSync, rmSync, cpSync, renameSync, watch, readdirSync, statSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -288,13 +288,29 @@ function patchActiveOverlay() {
     .slice(0, -2);
   for (const old of siblings) rmSync(join(root, 'core', old), { recursive: true, force: true });
 
-  rmSync(target, { recursive: true, force: true });
+  // Swap the overlay dir atomically: build the replacement next to the live
+  // dir, then move it into place with two renames. Copying directly over the
+  // live dir leaves a window where it has no package.json; a boot that lands
+  // in that window marks the core disabled and silently falls back to the
+  // bundled base copy.
+  const staging = join(root, 'core', `.staged-${stamp}`);
+  const displaced = join(root, 'core', `.replaced-${stamp}`);
+  rmSync(staging, { recursive: true, force: true });
+  rmSync(displaced, { recursive: true, force: true });
   // Copy the whole synced package (package.json + dist + src + scripts) but
   // never the sync stamp, which belongs to this checkout only.
-  cpSync(dstRoot, target, {
+  cpSync(dstRoot, staging, {
     recursive: true,
     filter: (src) => !src.endsWith('.nexus-sync-stamp.json'),
   });
+  renameSync(target, displaced);
+  try {
+    renameSync(staging, target);
+  } catch (err) {
+    renameSync(displaced, target); // put the old copy back before rethrowing
+    throw err;
+  }
+  rmSync(displaced, { recursive: true, force: true });
   console.log(`[sync-core] patched active overlay core ${active} under ${root} (backup: .patch-backup-${stamp}). The INSTALLED app picks this up on its next start.`);
 }
 

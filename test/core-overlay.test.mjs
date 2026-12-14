@@ -19,6 +19,7 @@ import {
   readState,
   prepareLaunch,
   coreDirFor,
+  describeDisabledCores,
   MAX_BOOT_FAILURES,
 } from '../dist/bootstrap/overlay.js';
 
@@ -97,6 +98,28 @@ test('disabled version is never re-activated by decideBoot', () => {
   assert.equal(disabled, '3.0.0');
   assert.equal(decideBoot(root).coreDir, null);
   assert.equal(decideBoot(root).coreDir, null);
+});
+
+test('describeDisabledCores separates failed, incomplete and pruned entries', () => {
+  const root = freshRoot();
+  // Installed and bootable, but disabled (it failed the health check earlier).
+  stageCore(root, '5.1.0');
+  // Interrupted install: the version dir exists but has no package.json.
+  mkdirSync(join(coreDirFor(root, '5.2.0-1'), 'dist'), { recursive: true });
+  // Historical record: the version dir was pruned away.
+  const state = {
+    activeCore: null,
+    previousCore: null,
+    disabledCores: ['5.1.0', '5.2.0-1', '5.3.0'],
+    bootPending: false,
+    consecutiveFailures: 0,
+  };
+  const statuses = describeDisabledCores(root, state);
+  assert.deepEqual(statuses, [
+    { version: '5.1.0', prerelease: false, present: true, usable: true },
+    { version: '5.2.0-1', prerelease: true, present: true, usable: false },
+    { version: '5.3.0', prerelease: false, present: false, usable: false },
+  ]);
 });
 
 test('activateCore rejects unstaged or malformed versions', () => {

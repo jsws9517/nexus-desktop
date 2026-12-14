@@ -9193,6 +9193,45 @@ type CoreUpdateStateType =
 let coreUpdateVersion = '';
 let coreOverlayDiagEl: HTMLElement | null = null;
 
+interface DisabledCoreDetail {
+  version: string;
+  prerelease: boolean;
+  present: boolean;
+  usable: boolean;
+}
+
+/** Accept the structured main-process payload, or degrade to bare version strings. */
+function readDisabledCoreDetails(raw: Record<string, unknown>): DisabledCoreDetail[] {
+  const out: DisabledCoreDetail[] = [];
+  const details = raw.disabledDetails;
+  if (Array.isArray(details)) {
+    for (const d of details) {
+      if (!d || typeof d !== 'object') continue;
+      const o = d as Record<string, unknown>;
+      if (typeof o.version !== 'string') continue;
+      out.push({
+        version: o.version,
+        prerelease: o.prerelease === true,
+        present: o.present === true,
+        usable: o.usable === true,
+      });
+    }
+    if (out.length > 0) return out;
+  }
+  // Older main process (or a partial payload): show the versions unannotated.
+  const bare = raw.disabledCores;
+  if (Array.isArray(bare)) {
+    for (const v of bare) {
+      if (typeof v === 'string') out.push({ version: v, prerelease: v.includes('-'), present: false, usable: false });
+    }
+  }
+  return out;
+}
+
+function formatCoreVersion(d: DisabledCoreDetail): string {
+  return `v${d.version}${d.prerelease ? ' (beta)' : ''}`;
+}
+
 function renderCoreOverlayDiag(target: HTMLElement): void {
   if (coreOverlayDiagEl) coreOverlayDiagEl.remove();
   const box = document.createElement('div');
@@ -9206,12 +9245,29 @@ function renderCoreOverlayDiag(target: HTMLElement): void {
       return;
     }
     const active = typeof s.activeCore === 'string' ? s.activeCore : null;
-    const disabled = Array.isArray(s.disabledCores) ? (s.disabledCores as unknown[]).filter((v): v is string => typeof v === 'string') : [];
+    const baseVersion = typeof s.activeCoreVersion === 'string' ? s.activeCoreVersion : null;
+    const disabled = readDisabledCoreDetails(s);
     const lastRollback = typeof s.lastRollback === 'string' ? s.lastRollback : null;
     const lines: string[] = [];
-    lines.push(active ? t('coreUpdateOverlayActive', { version: active }) : t('coreUpdateOverlayBase'));
-    if (disabled.length > 0) lines.push(t('coreUpdateOverlayDisabled', { versions: disabled.join(', ') }));
-    lines.push(lastRollback ? t('coreUpdateOverlayRollback', { reason: lastRollback }) : t('coreUpdateOverlayNoRollback'));
+    // Naming the bundled version next to the overlay list is what stops
+    // "current core v1.2.12 / disabled 1.2.12" from reading as a contradiction:
+    // the running copy is the bundle, the disabled entry is an overlay copy.
+    if (active) lines.push(t('coreUpdateOverlayActive', { version: active }));
+    else lines.push(baseVersion
+      ? t('coreUpdateOverlayBaseVersion', { version: baseVersion })
+      : t('coreUpdateOverlayBase'));
+    if (disabled.length > 0) {
+      lines.push(t('coreUpdateOverlayDisabled', { versions: disabled.map(formatCoreVersion).join(', ') }));
+      const incomplete = disabled.filter((d) => d.present && !d.usable).map((d) => d.version);
+      const pruned = disabled.filter((d) => !d.present).map((d) => d.version);
+      const failed = disabled.filter((d) => d.usable).map((d) => d.version);
+      if (incomplete.length > 0) lines.push(t('coreUpdateOverlayIncomplete', { versions: incomplete.join(', ') }));
+      if (failed.length > 0) lines.push(t('coreUpdateOverlayFailed', { versions: failed.join(', ') }));
+      if (pruned.length > 0) lines.push(t('coreUpdateOverlayPruned', { versions: pruned.join(', ') }));
+    }
+    if (lastRollback) lines.push(t('coreUpdateOverlayRollback', { reason: lastRollback }));
+    else if (disabled.length === 0) lines.push(t('coreUpdateOverlayNoRollback'));
+    else lines.push(t('coreUpdateOverlayNoRollbackRecord'));
     if (!active && (disabled.length > 0 || lastRollback)) lines.push(t('coreUpdateOverlayAction'));
     box.textContent = lines.join('\n');
   }).catch(() => { box.remove(); });
@@ -9230,18 +9286,26 @@ function buildCoreUpdateSection(container?: HTMLElement): void {
   info.className = 'update-info';
   coreUpdateVersion = '';
   info.textContent = t('coreUpdateCurrent', { version: '…' });
-  void window.nexusDesktop.getCoreVersion().then((v) => {
-    coreUpdateVersion = String(v || '?');
-    info.textContent = t('coreUpdateCurrent', { version: coreUpdateVersion });
-  }).catch(() => {});
-  void window.nexusDesktop.getCoreUpdateState().then((state) => {
-    const s = state as CoreUpdateStateType;
-    const active = (s as Record<string, unknown>).active;
-    if (typeof active === 'string' && active) {
+  void window.nexusDesktop.getCoreOverlayState().then((raw) => {
+    const s = raw as Record<string, unknown>;
+    const active = typeof s.activeCore === 'string' && s.activeCore ? s.activeCore : null;
+    const base = typeof s.activeCoreVersion === 'string' && s.activeCoreVersion ? s.activeCoreVersion : null;
+    if (active) {
       coreUpdateVersion = active;
-      info.textContent = t('coreUpdateCurrent', { version: coreUpdateVersion });
+      info.textContent = t('coreUpdateCurrent', { version: active });
+    } else if (base) {
+      // No overlay: the version shown is the copy bundled in app.asar. Say so,
+      // otherwise a same-numbered overlay in the disabled list below looks like
+      // "the current version was disabled".
+      coreUpdateVersion = base;
+      info.textContent = t('coreUpdateCurrentBundled', { version: base });
     }
-  }).catch(() => {});
+  }).catch(() => {
+    void window.nexusDesktop.getCoreVersion().then((v) => {
+      coreUpdateVersion = String(v || '?');
+      info.textContent = t('coreUpdateCurrent', { version: coreUpdateVersion });
+    }).catch(() => {});
+  });
   const btn = document.createElement('button');
   btn.className = 'btn ghost small';
   btn.textContent = t('coreUpdateCheck');

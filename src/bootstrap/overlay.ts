@@ -93,6 +93,34 @@ export function writeState(root: string, state: OverlayState): void {
   fs.renameSync(tmp, file);
 }
 
+/**
+ * Per-version diagnostics for the settings panel. `disabledCores` is a bare
+ * list of version strings, so the UI cannot tell why an entry is there:
+ *   - usable       → the overlay was installed but never became healthy;
+ *   - present only → the install is incomplete (no package.json; e.g. a copy
+ *                    interrupted mid-way) and was refused at boot;
+ *   - absent       → a historical record whose version dir has since been
+ *                    pruned, so it is no longer installable at all.
+ */
+export interface DisabledCoreStatus {
+  version: string;
+  /** Semver prerelease (e.g. `1.2.12-1`) → the core's beta build. */
+  prerelease: boolean;
+  /** The version directory still exists under `<root>/core/`. */
+  present: boolean;
+  /** The directory has a package.json, i.e. boot would accept it again. */
+  usable: boolean;
+}
+
+export function describeDisabledCores(root: string, state: OverlayState): DisabledCoreStatus[] {
+  return state.disabledCores.map((version) => {
+    const dir = coreDirFor(root, version);
+    const present = fs.existsSync(dir);
+    const usable = present && fs.existsSync(path.join(dir, 'package.json'));
+    return { version, prerelease: version.includes('-'), present, usable };
+  });
+}
+
 /** A version is usable when it is well-formed, not disabled, and has a package.json on disk. */
 export function isUsableCore(root: string, state: OverlayState, version: string | null): version is string {
   return version !== null

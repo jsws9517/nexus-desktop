@@ -60,7 +60,7 @@ import {
   getMessageWindow,
   getMessageLast,
 } from '../session-db.js';
-import { readState as readCoreOverlayState } from '../bootstrap/overlay.js';
+import { readState as readCoreOverlayState, describeDisabledCores } from '../bootstrap/overlay.js';
 import { recentLogLines } from '../shared/logger.js';
 import { isBoolean, isFiniteNumber, isNonEmptyString, isString, isValidPathList, validateAutomationParams, validateMainLocalParams, validateWorkerParams } from '../shared/ipc-validation.js';
 import { mergePermissionsIntoConfig } from '../shared/permissions-config.js';
@@ -1769,7 +1769,7 @@ export function registerIpc(ctx: IpcContext): void {
           }
         }
       } catch { /* no log yet */ }
-      return { ...state, overlayRoot: root, activeCoreVersion: ctx.getCoreVersion(), lastRollback };
+      return { ...state, overlayRoot: root, activeCoreVersion: ctx.getCoreVersion(), disabledDetails: describeDisabledCores(root, state), lastRollback };
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err), activeCoreVersion: ctx.getCoreVersion() };
     }
