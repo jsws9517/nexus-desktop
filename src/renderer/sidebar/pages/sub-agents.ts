@@ -195,6 +195,7 @@ export function mountSubAgentsPage(
           output: task?.output,
           durationMs: task?.durationMs,
           error: task?.error,
+          lang: getLang(),
         });
         const first = card.firstElementChild;
         if (first) section.appendChild(first);

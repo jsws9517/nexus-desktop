@@ -1,4 +1,5 @@
 import type { SubTaskStatus } from '../../agent/types.js';
+import { STR, getUiLang } from '../i18n.js';
 
 interface TaskStatusCardProps {
   taskId: string;
@@ -7,6 +8,8 @@ interface TaskStatusCardProps {
   output?: string;
   durationMs?: number;
   error?: string;
+  /** UI language for the card + tooltip labels; defaults to the running UI. */
+  lang?: string;
 }
 
 let tooltipElement: HTMLDivElement | null = null;
@@ -95,6 +98,20 @@ const statusIcons: Record<SubTaskStatus, string> = {
   cancelled: '🚫',
 };
 
+const statusKeys: Record<SubTaskStatus, string> = {
+  pending: 'taskPending',
+  queued: 'taskQueued',
+  running: 'taskRunning',
+  succeeded: 'taskSucceeded',
+  failed: 'taskFailed',
+  timeout: 'taskTimeout',
+  cancelled: 'taskCancelled',
+};
+
+function tr(key: string, lang: string): string {
+  return STR[key]?.[lang as 'zh-CN' | 'en'] ?? STR[key]?.['zh-CN'] ?? key;
+}
+
 const TERMINAL = new Set<SubTaskStatus>(['succeeded', 'failed', 'timeout', 'cancelled']);
 
 /**
@@ -142,8 +159,11 @@ function formatDuration(ms: number): string {
  * for what it shows (a task's status) rather than for one caller.
  */
 export function TaskStatusCard({
-  taskId, description, status, output, durationMs, error,
+  taskId, description, status, output, durationMs, error, lang,
 }: TaskStatusCardProps): string {
+  const uiLang = lang ?? getUiLang();
+  const tt = (key: string): string => tr(key, uiLang);
+  const statusLabel = tt(statusKeys[status]);
   const displayTitle = esc(description || taskId);
   const safeId = esc(taskId);
   const safeDescription = description ? esc(description) : '';
@@ -151,12 +171,12 @@ export function TaskStatusCard({
   const safeError = error ? esc(error) : '';
 
   const tooltipContent = `
-    <div class="tooltip-header"><strong>Task ID:</strong> ${safeId}</div>
-    ${safeDescription ? `<div class="tooltip-desc"><strong>Description:</strong> ${safeDescription}</div>` : ''}
-    <div class="tooltip-status"><strong>Status:</strong> ${statusIcons[status]} ${status}</div>
-    ${durationMs !== undefined ? `<div class="tooltip-duration"><strong>Duration:</strong> ${formatDuration(durationMs)}</div>` : ''}
-    ${safeOutput ? `<div class="tooltip-output"><strong>Output:</strong> <pre>${safeOutput}</pre></div>` : ''}
-    ${safeError ? `<div class="tooltip-error"><strong>Error:</strong> <pre>${safeError}</pre></div>` : ''}
+    <div class="tooltip-header"><strong>${esc(tt('taskFieldId'))}:</strong> ${safeId}</div>
+    ${safeDescription ? `<div class="tooltip-desc"><strong>${esc(tt('taskFieldDescription'))}:</strong> ${safeDescription}</div>` : ''}
+    <div class="tooltip-status"><strong>${esc(tt('taskFieldStatus'))}:</strong> ${statusIcons[status]} ${esc(statusLabel)}</div>
+    ${durationMs !== undefined ? `<div class="tooltip-duration"><strong>${esc(tt('taskFieldDuration'))}:</strong> ${formatDuration(durationMs)}</div>` : ''}
+    ${safeOutput ? `<div class="tooltip-output"><strong>${esc(tt('taskFieldOutput'))}:</strong> <pre>${safeOutput}</pre></div>` : ''}
+    ${safeError ? `<div class="tooltip-error"><strong>${esc(tt('taskFieldError'))}:</strong> <pre>${safeError}</pre></div>` : ''}
   `;
 
   return `
@@ -164,7 +184,7 @@ export function TaskStatusCard({
          data-tooltip="${attrEsc(tooltipContent)}">
       <div class="ptc-head">
         <span class="ptc-title">${displayTitle}</span>
-        <span class="ptc-status">${statusIcons[status]} ${status}</span>
+        <span class="ptc-status">${statusIcons[status]} ${esc(statusLabel)}</span>
         ${durationMs !== undefined && TERMINAL.has(status) ? `
           <span class="ptc-duration">${formatDuration(durationMs)}</span>
         ` : ''}

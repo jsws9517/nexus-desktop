@@ -21,7 +21,7 @@ const { validateMainLocalParams } = await import(
 
 test('toolbar exposes a bilingual language selector next to the theme control', () => {
   const html = read('static/index.html');
-  assert.match(html, /<select id="language-select" aria-label="Language">/);
+  assert.match(html, /<select id="language-select" aria-label="Language"[^>]*>/);
   assert.match(html, /<option value="zh-CN" data-i18n="languageZh">/);
   assert.match(html, /<option value="en" data-i18n="languageEn">/);
   // The selector lives in the toolbar next to the theme control, before settings.

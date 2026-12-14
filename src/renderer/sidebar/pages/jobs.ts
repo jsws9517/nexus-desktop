@@ -276,6 +276,7 @@ export function mountJobsPage(
         status: row.status,
         durationMs: row.durationMs,
         error: row.error,
+        lang: getLang(),
       });
       const first = card.firstElementChild as HTMLElement | null;
       const el = first ?? card;

@@ -6340,6 +6340,7 @@ function renderFanoutDock(): void {
       output: taskData.output,
       durationMs: taskData.durationMs,
       error: taskData.error,
+      lang: getUiLang(),
     });
     list.appendChild(card.firstElementChild!);
   }
