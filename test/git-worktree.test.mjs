@@ -10,7 +10,7 @@ import './sandbox-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -29,6 +29,12 @@ const {
 const git = (cwd, args) => execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8' });
 // git --porcelain reports paths with forward slashes on Windows.
 const norm = (p) => p.replace(/\\/g, '/').toLowerCase();
+// GitHub's Windows runner exports TEMP/TMP as the 8.3 short form
+// (C:\Users\RUNNER~1\...), while `git worktree list` canonicalises to the long
+// form — same directory, two spellings. Resolve before comparing.
+const real = (p) => {
+  try { return norm(realpathSync.native(p)); } catch { return norm(p); }
+};
 
 function hasGit() {
   try { git(tmpdir(), ['--version']); return true; } catch { return false; }
@@ -138,12 +144,15 @@ test('add/list/remove worktree via controlled wrappers', { skip: !hasGit() }, as
 
     const listed = await listWorktrees(repo);
     assert.equal(listed.ok, true);
-    assert.ok(listed.worktrees.some((w) => norm(w.path) === norm(target) && w.branch === 'refs/heads/task-1'));
+    assert.ok(
+      listed.worktrees.some((w) => real(w.path) === real(target) && w.branch === 'refs/heads/task-1'),
+      `worktree list missing target: ${JSON.stringify(listed.worktrees)} (target ${target})`,
+    );
 
     const removed = await removeWorktree(repo, target);
     assert.equal(removed.ok, true, removed.error);
     const after = await listWorktrees(repo);
-    assert.equal(after.worktrees.some((w) => norm(w.path) === norm(target)), false);
+    assert.equal(after.worktrees.some((w) => real(w.path) === real(target)), false);
   } finally {
     rmSync(parent, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });

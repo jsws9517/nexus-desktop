@@ -63,7 +63,9 @@ test('toolbar language change persists then repaints through the shared path', (
   assert.match(renderer, /notifyLanguageChanged\(\);/);
   // Both the toolbar and the settings window keep the selector in sync.
   assert.match(renderer, /document\.getElementById\('language-select'\)\?\.addEventListener\('change'/);
-  assert.match(renderer, /await loadLanguage\(\);\n  syncLanguageSelect\(\);/);
+  // `\r?\n`: Windows checkouts keep CRLF in the worktree (.gitattributes is
+  // absent, so core.autocrlf decides), and this run happens on Windows.
+  assert.match(renderer, /await loadLanguage\(\);\r?\n  syncLanguageSelect\(\);/);
 });
 
 test('setLanguage params accept only the two known languages', () => {
