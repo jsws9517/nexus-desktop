@@ -102,6 +102,7 @@ export const EARLY_METHODS = new Set<string>([
   'listSessions', 'getMessages', 'getConfig', 'getProviders', 'getStatus',
   'getPermissions', 'getSpeechVisionConfig', 'getSessionStats',
   'getMcpServers', 'getMcpStatus', 'startSession',
+  'getRateLimitStatus',
   'getSlashLog', 'getSlashLogPath',
   'setCwd', 'getDefaultProjectDir', 'getSessionMetadata',
   'sideChat',

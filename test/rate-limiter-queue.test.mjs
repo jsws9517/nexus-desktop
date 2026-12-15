@@ -101,3 +101,18 @@ test('registry merges backoff as the max and carries queuedMs', () => {
   assert.equal(agg.queuedMs, 60_000, 'the longest observed queue is surfaced');
   assert.equal(agg.status, 'throttled');
 });
+
+test('identical re-reports are no-op pushes (the 5s tick must not spam the UI)', () => {
+  const reg = new RateLimitRegistry();
+  const pushes = [];
+  reg.setOnChange((s) => pushes.push(s));
+
+  reg.report('tab-a', status('zhipu', { recentRequests: 3 }));
+  reg.report('tab-a', status('zhipu', { recentRequests: 3 })); // same tick re-ask
+  assert.equal(pushes.length, 1, 'an unchanged re-report does not re-push');
+
+  // The sliding window decayed — a changed status pushes exactly once.
+  reg.report('tab-a', status('zhipu', { recentRequests: 0 }));
+  assert.equal(pushes.length, 2, 'a changed status pushes');
+  assert.equal(pushes[1].providers[0].recentRequests, 0, 'the decayed count is what the UI renders');
+});

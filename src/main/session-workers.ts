@@ -24,6 +24,13 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
 const RESTART_RPC_TIMEOUT_MS = 20_000;
 
 /**
+ * M9 tick: the periodic rate-limit re-report must never pile up — a worker
+ * that misses its 2s tick deadline is simply skipped this round (the next
+ * tick retries; a permanently dead host is forgotten by its exit handler).
+ */
+const RATE_LIMIT_TICK_RPC_TIMEOUT_MS = 2_000;
+
+/**
  * P1: bound every normal open() RPC so a wedged worker cannot freeze the tab
  * click forever. The old restart-only `withTimeout` left the foreground path
  * unbounded — a hung `startSession` (e.g. a post-resume LLM compress) meant the
@@ -737,6 +744,36 @@ export class SessionWorkers {
     if (!b) throw new Error(`No open session worker for ${sessionId}`);
     if (!b.worker.alive) throw new Error(`Open session worker for ${sessionId} is not running`);
     return b.worker.request<T>(method, params);
+  }
+
+  /**
+   * M9 tick: re-ask every live session worker for its LIVE rate-limit status
+   * and re-report it to the aggregator. The per-worker 60s sliding window only
+   * shrinks when re-read, so without this the sidebar pool freezes at the
+   * last LLM call's count (or stays "—" after an app restart until the first
+   * call of each worker's lifetime). Each read is short-timed: a worker stuck
+   * mid-restart is skipped this round — its exit handler already forgets its
+   * registry entry, and the next tick catches it once it is live again.
+   */
+  async tickRateLimit(): Promise<void> {
+    if (!this.rateLimitRegistry) return;
+    const registry = this.rateLimitRegistry;
+    await Promise.allSettled(
+      [...this.map.entries()].map(async ([sessionId, bound]) => {
+        if (!bound.worker.alive) return;
+        try {
+          const status = await withTimeout(
+            bound.worker.request('getRateLimitStatus'),
+            RATE_LIMIT_TICK_RPC_TIMEOUT_MS,
+            `tickRateLimit(${sessionId})`,
+          );
+          const rl = status as import('../agent/types.js').RateLimitStatus | null;
+          if (rl) registry.report(sessionId, rl);
+        } catch {
+          /* wedged / restarting host — skip this round; exit handlers forget it */
+        }
+      }),
+    );
   }
 
   /** Best-effort async state refresh after a provider/model switch. */

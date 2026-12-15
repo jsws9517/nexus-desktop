@@ -245,6 +245,11 @@ export const DESKTOP_WORKER_METHODS = {
   // core RPC counterpart.
   resumeRun: { fields: {} },
   discardRunRecovery: { fields: {} },
+  // M9 tick: the main process's periodic rate-limit re-report asks each worker
+  // for its LIVE status (the worker recomputes the 60s sliding window at read
+  // time). Desktop-only — the aggregator lives in the desktop main process,
+  // not in the core.
+  getRateLimitStatus: { fields: {} },
 } satisfies Record<string, MethodSpec>;
 
 const ALL_WORKER_METHODS: Record<string, MethodSpec> = {

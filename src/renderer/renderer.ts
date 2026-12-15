@@ -5883,6 +5883,27 @@ function showSpendSuggest(ev: { provider: string; host?: string; suggested: stri
 // Dismissed spend-mode suggestions for this app run (provider:mode keys).
 const spendSuggestDismissed = new Set<string>();
 
+/** One aggregated pool as delivered by the main process. */
+type RateLimitPool = NonNullable<StatusInfo['rateLimit']>;
+
+/**
+ * Pick which aggregated pool the RPM row displays: the ACTIVE provider's
+ * pool (matched by normalized baseUrl), falling back to the first pool. The
+ * registry orders pools by Map insertion order, so `providers[0]` can be
+ * some OTHER tab's provider — with several providers open the row would
+ * then show a foreign pool's numbers instead of the one the user is running.
+ */
+function pickActiveRatePool(pools: readonly RateLimitPool[]): RateLimitPool | undefined {
+  if (pools.length <= 1) return pools[0];
+  const active = providers.find((p) => p.name === (status?.provider ?? ''));
+  if (active) {
+    const host = hostOfBaseUrl(active.baseUrl);
+    const hit = pools.find((s) => hostOfBaseUrl(s.baseUrl) === host);
+    if (hit) return hit;
+  }
+  return pools[0];
+}
+
 function renderRateLimit(rl: StatusInfo['rateLimit']): void {
   if (!rl) {
     rsideRateLimit.textContent = '—';
@@ -10741,20 +10762,24 @@ async function initResourcePanel(): Promise<void> {
     renderResourcePanel(s);
   } catch {}
   // Pull initial rate-limit state so the sidebar doesn't show "—" until the
-  // first LLM call reports (onRateLimitUpdate event only fires after a call).
+  // first LLM call reports (onRateLimitUpdate event only fires after a call;
+  // the main-process tick now re-seeds the pool with live 0-usage statuses,
+  // so this pull is just the pre-tick fallback).
   try {
     const rl = await window.nexusDesktop.getRateLimitStatus();
-    const primary = rl.providers[0];
-    if (primary) renderRateLimit(primary as StatusInfo['rateLimit']);
+    const primary = pickActiveRatePool(rl.providers as RateLimitPool[]);
+    if (primary) renderRateLimit(primary);
   } catch {}
 }
 
-// Cross-session rate-limit status: push-based refresh when any worker reports.
+// Cross-session rate-limit status: push-based refresh when any worker reports
+// (and on the main process's periodic tick, which keeps the pool decaying
+// between calls instead of freezing at the last call's count).
 window.nexusDesktop.onRateLimitUpdate((data) => {
-  const primary = data.providers[0];
+  const primary = pickActiveRatePool(data.providers as RateLimitPool[]);
   if (!primary) return;
   // Use aggregated data to re-render the sidebar rate-limit indicator.
-  renderRateLimit(primary as StatusInfo['rateLimit']);
+  renderRateLimit(primary);
   // M9: the queue cleared (cumulative wait reset to 0 after a success) — let
   // the next burst's 60s crossing fire the hint toast again.
   if ((primary.queuedMs ?? 0) === 0) rateQueuedLastMs = 0;

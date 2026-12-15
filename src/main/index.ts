@@ -102,6 +102,14 @@ let worker: WorkerHost | null = null;
 // the settings UI; each opened tab runs its own WorkerHost via this registry.
 const sessionWorkers = new SessionWorkers();
 const rateLimitRegistry = new RateLimitRegistry();
+/**
+ * M9: owner key under which the GLOBAL worker reports into the aggregator.
+ * Each startWorker() gets a FRESH key so the 3s-late exit of a replaced host
+ * can only forget ITS OWN pool entries — with one shared fixed key, the old
+ * host's exit would erase the replacement host's fresh reports.
+ */
+let globalRateOwnerKey = '';
+let globalRateOwnerSeq = 0;
 // Desktop-only settings store (~/.nexus/desktop.json). Single owner of the
 // read/write cache; IPC handlers and the bootstrap share this same instance.
 const desktopState = createDesktopState();
@@ -128,6 +136,32 @@ try {
 }
 sessionWorkers.rateLimitRegistry = rateLimitRegistry;
 rateLimitRegistry.setOnChange((snapshot) => send(CHANNELS.rateLimitUpdate, snapshot));
+/**
+ * M9 tick: the aggregator only ever heard from workers AFTER an LLM call,
+ * so (a) the sidebar's RPM pool froze at the last call's count — the 60s
+ * sliding window keeps decaying inside the worker but nobody re-asked, and
+ * (b) after an app restart every pool stayed "—" until the first call of
+ * each worker's lifetime. Re-asking every live worker for its LIVE status
+ * (recomputed at read time) every 5s keeps the pool honest. No-op pushes
+ * are suppressed by the registry's equality guard, so an idle app is quiet.
+ */
+const rateLimitTick = setInterval(() => {
+  void (async () => {
+    await sessionWorkers.tickRateLimit();
+    const host = worker;
+    if (host?.alive && globalRateOwnerKey) {
+      try {
+        const rl = await host.request('getRateLimitStatus') as
+          | import('../agent/types.js').RateLimitStatus
+          | null
+          | undefined;
+        if (rl) rateLimitRegistry.report(globalRateOwnerKey, rl);
+      } catch {
+        /* host mid-restart — onExit forgets its key; the next tick re-catches it */
+      }
+    }
+  })();
+}, 5_000);
 const updater = new Updater();
 const coreUpdater = new CoreUpdateManager(
   'https://github.com/jsws9517/nexus-desktop/releases/latest/download',
@@ -678,8 +712,24 @@ function startWorker(): void {
     send(CHANNELS.log, { level, message });
   };
   worker.onMcpRequest = (op, params) => mcpHub.handle(op, params);
+  // M9: the global worker reports into the SAME aggregator the session tabs
+  // do. Without this wiring its `rateLimitReport` messages hit worker-host's
+  // OPTIONAL onRateLimitReport hook and were silently dropped, so a session
+  // served by the global worker never pushed a sidebar update (and the main
+  // process pool for it stayed empty forever).
+  globalRateOwnerKey = `global-${++globalRateOwnerSeq}`;
+  const rateOwnerKey = globalRateOwnerKey;
+  worker.onRateLimitReport = (data: unknown) => {
+    const rl = data as import('../agent/types.js').RateLimitStatus | undefined;
+    if (rl) rateLimitRegistry.report(rateOwnerKey, rl);
+  };
   const host = worker;
   host.onExit = (code) => {
+    // M9: this host's pool entries are stale the moment its process is gone —
+    // forget them on EVERY exit (expected or crash). A replacement host, if
+    // any, already owns a FRESH key and re-reports within one tick, so the
+    // 3s-late old-exit can never erase the new host's entries.
+    rateLimitRegistry.forget(rateOwnerKey);
     // Expected exit (we stopped this host: hot restart / overlay rollback /
     // quit). The supervisor already skipped crash handling; just note it.
     if (restartSupervisor.recordExit(host, Date.now() - workerStartedAt)) {
@@ -1095,6 +1145,7 @@ app.on('before-quit', () => {
   isQuitting = true;
   restartSupervisor.markAppExiting();
   resourceMon.stop();
+  clearInterval(rateLimitTick);
   desktopState.setLastOpenTabs(sessionWorkers.tabs().map((t) => t.sessionId));
   sessionWorkers.closeAll();
   // T6: interrupt any in-flight automation run (mark it 'interrupted', kill its

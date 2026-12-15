@@ -22,12 +22,19 @@ export class RateLimitRegistry {
     this.onChange = fn;
   }
 
-  /** Called by each worker after callLlm() completes. */
+  /**
+   * Called by each worker after callLlm() completes, and by the main
+   * process's periodic tick (every ~5s) to re-ask every live worker for its
+   * freshly-pruned status. No-op when nothing about this family changed, so
+   * the tick never re-pushes an identical snapshot to the renderer.
+   */
   report(sessionId: string, status: RateLimitStatus): void {
     if (!this.snapshots.has(sessionId)) {
       this.snapshots.set(sessionId, new Map());
     }
     const familyMap = this.snapshots.get(sessionId)!;
+    const prev = familyMap.get(status.family);
+    if (prev && rateLimitStatusEqual(prev, status)) return;
     familyMap.set(status.family, status);
     this.onChange?.(this.buildSnapshot());
   }
@@ -96,4 +103,17 @@ function statusFromUsage(recent: number, rpm: number, backoffMs: number): RateLi
   if (rpm > 0 && recent >= rpm) return 'throttled';
   if (rpm > 0 && recent >= rpm * 0.7) return 'warning';
   return 'normal';
+}
+
+/** Field-wise equality of everything the UI can render from a status. */
+function rateLimitStatusEqual(a: RateLimitStatus, b: RateLimitStatus): boolean {
+  return (
+    a.family === b.family &&
+    a.baseUrl === b.baseUrl &&
+    a.rpm === b.rpm &&
+    a.recentRequests === b.recentRequests &&
+    a.backoffMs === b.backoffMs &&
+    (a.queuedMs ?? 0) === (b.queuedMs ?? 0) &&
+    a.status === b.status
+  );
 }

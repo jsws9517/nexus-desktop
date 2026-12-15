@@ -377,6 +377,11 @@ const HANDLERS: Record<DispatchMethod, DispatchHandler> = {
     strategyCounts: service.getStrategyCounts(),
     rateLimit: service.getRateLimitStatus(),
   }),
+  // M9 tick: lightweight read of the live rate-limit status (null until the
+  // Agent is constructed). The main process polls this every few seconds so
+  // the aggregated sidebar pool decays with the sliding window instead of
+  // freezing at the last LLM call.
+  getRateLimitStatus: () => service.getRateLimitStatus(),
   getPermissions: () => service.getPermissions(),
   getLanguage: () => service.getLanguage(),
   reloadConfig: () => service.reloadConfig(),

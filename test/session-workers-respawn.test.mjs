@@ -57,6 +57,7 @@ registerHooks({
 });
 
 const { SessionWorkers } = await import(pathToFileURL(join(dist, 'main', 'session-workers.js')));
+const { RateLimitRegistry } = await import(pathToFileURL(join(dist, 'main', 'rate-limit-registry.js')));
 
 /** Fake WorkerHost: only the surface wire() / open() touch is real. */
 function fakeWorker(bound) {
@@ -194,4 +195,57 @@ test('M13: an idle tab losing its worker to a restart emits nothing', () => {
   const { sw, events } = makeHarness({ busy: false });
   sw.noteRestartLoss({ sessionId: 'sess-h6', busy: false, fanout: false });
   assert.equal(events.length, 0, 'no turn to lose, no event');
+});
+
+// ---------------------------------------------------------------------------
+// M9 tick: the main process periodically re-asks every live worker for its
+// LIVE rate-limit status so the aggregated pool decays with the 60s sliding
+// window (and shows a synthesized 0-usage row after an app restart instead
+// of staying "—" until the first call).
+// ---------------------------------------------------------------------------
+
+const liveStatus = {
+  providerName: 'zhipu',
+  baseUrl: 'https://open.bigmodel.cn',
+  family: 'zhipu',
+  rpm: 30,
+  recentRequests: 2,
+  backoffMs: 0,
+  status: 'normal',
+};
+
+test('tickRateLimit re-asks every live worker and reports its live status', async () => {
+  const { sw, worker } = makeHarness();
+  const reg = new RateLimitRegistry();
+  sw.rateLimitRegistry = reg;
+  const methods = [];
+  worker.request = async (method) => {
+    methods.push(method);
+    return method === 'getRateLimitStatus' ? liveStatus : 'ok';
+  };
+
+  await sw.tickRateLimit();
+
+  assert.deepEqual(methods, ['getRateLimitStatus'], 'the tick asks for the lightweight read');
+  const agg = reg.getAggregated();
+  assert.equal(agg.length, 1);
+  assert.equal(agg[0].recentRequests, 2, 'the live count is what lands in the pool');
+  assert.equal(agg[0].rpm, 30);
+});
+
+test('tickRateLimit skips dead hosts and swallows wedged requests', async () => {
+  const { sw, worker } = makeHarness();
+  const reg = new RateLimitRegistry();
+  sw.rateLimitRegistry = reg;
+
+  worker.alive = false;
+  await sw.tickRateLimit(); // must not throw on a dead row
+  assert.equal(reg.getAggregated().length, 0, 'a dead host reports nothing');
+
+  worker.alive = true;
+  worker.request = async () => {
+    throw new Error('wedged mid-restart');
+  };
+  await sw.tickRateLimit(); // a 2s-deadline miss just skips the round
+  assert.equal(reg.getAggregated().length, 0, 'a failed request is skipped, not fatal');
 });
