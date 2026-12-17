@@ -941,11 +941,14 @@ function armSidebarAutoHide(): void {
   // tab strip) must never fold the panel — and dispose the page — while one is
   // open. This also covers older/optional page contexts that do not wire the
   // setAutoHidePaused hook at all.
-  if (document.body?.querySelector('.overlay[aria-modal="true"]')) return;
+  // NOTE: built-in modals (settings/confirm/perm/...) are always in the DOM
+  // with aria-modal="true" and toggled via the `hidden` class, so we must
+  // ignore hidden overlays or auto-collapse will be permanently suppressed.
+  if (document.body?.querySelector('.overlay[aria-modal="true"]:not(.hidden)')) return;
   sidebarAutoHideTimer = window.setTimeout(() => {
     sidebarAutoHideTimer = null;
     if (activeSidebarTabId === null) return;
-    if (sidebarAutoHidePaused() || document.body?.querySelector('.overlay[aria-modal="true"]')) {
+    if (sidebarAutoHidePaused() || document.body?.querySelector('.overlay[aria-modal="true"]:not(.hidden)')) {
       armSidebarAutoHide();
       return;
     }
