@@ -866,7 +866,19 @@ if (gotLock) {
       return out;
     },
   });
-  app.whenReady().then(async () => {
+  // Defense-in-depth: deny unexpected webview attachment / permission escalation.
+app.on('web-contents-created', (_event, contents) => {
+  contents.setWindowOpenHandler(({ url }) => {
+    logf(`blocked window.open from webContents(${contents.id}) to ${url}`);
+    return { action: 'deny' };
+  });
+  contents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+    logf(`blocked webview attachment from webContents(${contents.id})`);
+  });
+});
+
+app.whenReady().then(async () => {
     // No default Electron window menu bar on Windows/Linux (settings/config view
     // should not reuse the app's menu styling). On macOS a null menu removes the
     // whole menu bar, which breaks Cmd+Q/Cmd+C/Cmd+V 鈥?so darwin keeps a minimal

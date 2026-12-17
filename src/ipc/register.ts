@@ -289,7 +289,10 @@ export function registerIpc(ctx: IpcContext): void {
     );
   const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-  const call = (method: string) => async (_e: unknown, params?: Record<string, unknown>) => {
+  const call = (method: string) => async (event: unknown, params?: Record<string, unknown>) => {
+    if (!isTrustedSender(event)) {
+      throw new Error('untrusted sender');
+    }
     if (method === 'resolvePermission') log(`invoke resolvePermission params=${JSON.stringify(params)}`);
     // Read ctx.worker at call time, never destructure it: restartWorker()
     // replaces the host object, and a captured reference would route every
@@ -329,7 +332,10 @@ export function registerIpc(ctx: IpcContext): void {
   // Session-scoped variant: route to the tab's own worker when that session has
   // one open; otherwise fall back to the global worker (back-compat path).
   const callForSession = (method: string, sessionParam = 'sessionId') =>
-    async (_e: unknown, params?: Record<string, unknown>) => {
+    async (event: unknown, params?: Record<string, unknown>) => {
+      if (!isTrustedSender(event)) {
+        throw new Error('untrusted sender');
+      }
       const sid = params && typeof params[sessionParam] === 'string' ? params[sessionParam] : '';
       // isLive (not has): a tab row whose process died in a failed core restart
       // must fall back to the global worker rather than hang on a dead host.
@@ -342,13 +348,13 @@ export function registerIpc(ctx: IpcContext): void {
           // fall back to the global worker, which serves the same session store.
           if (diedError(err) && retryableOnRestart(method)) {
             log(`session invoke ${method} fallback to global: ${msg}`);
-            return call(method)(_e, params);
+            return call(method)(event, params);
           }
           log(`session invoke ${method} error: ${msg}`);
           throw err;
         }
       }
-      return call(method)(_e, params);
+      return call(method)(event, params);
     };
 
   /**

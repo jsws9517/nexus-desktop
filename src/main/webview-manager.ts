@@ -71,6 +71,27 @@ export interface WebviewManagerDeps {
 
 let deps: WebviewManagerDeps | null = null;
 
+function isTrustedSender(event: unknown): boolean {
+  const win = deps?.getWin();
+  if (!win || win.isDestroyed()) return false;
+  const frame = (event as Electron.IpcMainInvokeEvent | undefined)?.senderFrame;
+  return !!frame && frame === win.webContents.mainFrame;
+}
+
+let webviewPermissionHardened = false;
+function hardenWebviewSession(): void {
+  if (webviewPermissionHardened) return;
+  webviewPermissionHardened = true;
+  try {
+    const ses = session.fromPartition(PARTITION);
+    ses.setPermissionRequestHandler((_wc, _permission, callback) => {
+      callback(false);
+    });
+  } catch (err) {
+    logger.warn('webview session permission hardening failed: ' + ((err as Error).message || String(err)));
+  }
+}
+
 function store(): Map<string, LiveView> {
   if (!views) views = new Map();
   return views;
@@ -170,12 +191,10 @@ export function installWebviewHandlers(d: WebviewManagerDeps): void {
     const p = params as { url?: unknown; viewId?: unknown; bounds?: unknown; hidden?: unknown } | undefined;
     if (!p || typeof p.url !== 'string' || p.url.length > 4096) return { ok: false, error: 'missing url' };
     if (!isHttpUrl(p.url)) {
-      // Non-web scheme (ftp:, mailto:, …): hand off to the OS handler so the
-      // user still lands somewhere; the renderer drops the tab with a toast.
-      void shell.openExternal(p.url).catch(() => {});
-      return { ok: false, error: 'unsupported scheme — opened in system handler' };
+      // Only http(s) webviews are allowed. Do not hand off arbitrary schemes to OS handlers.
+      return { ok: false, error: 'unsupported scheme' };
     }
-    const win = d.getWin();
+        const win = d.getWin();
     if (!win || win.isDestroyed()) return { ok: false, error: 'window unavailable' };
 
     // Reuse an existing view (address-bar re-navigation) or create one.
@@ -254,14 +273,16 @@ export function installWebviewHandlers(d: WebviewManagerDeps): void {
     return { ok: true };
   });
 
-  ipcMain.handle(CHANNELS.webviewClose, async (_e, params: unknown) => {
+  ipcMain.handle(CHANNELS.webviewClose, async (event, params: unknown) => {
+    if (!isTrustedSender(event)) return { ok: false, error: 'untrusted sender' };
     const p = params as { viewId?: unknown } | undefined;
     if (!p || typeof p.viewId !== 'string') return { ok: false, error: 'missing viewId' };
     destroyView(p.viewId);
     return { ok: true };
   });
 
-  ipcMain.handle(CHANNELS.webviewBounds, async (_e, params: unknown) => {
+  ipcMain.handle(CHANNELS.webviewBounds, async (event, params: unknown) => {
+    if (!isTrustedSender(event)) return { ok: false, error: 'untrusted sender' };
     const p = params as { bounds?: unknown; hidden?: unknown } | undefined;
     const b = p?.bounds as WebviewBoundsLike | undefined;
     if (b && Number.isFinite(b.x) && Number.isFinite(b.y) && b.width >= 0 && b.height >= 0) {
