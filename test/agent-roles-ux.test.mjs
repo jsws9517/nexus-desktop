@@ -661,7 +661,13 @@ test('workbench idle collapse is suspended while a page-owned dialog is open', (
   assert.match(renderer, /function sidebarAutoHidePaused\(\): boolean \{/);
   assert.match(renderer, /if \(sidebarAutoHidePaused\(\) \|\| activeSidebarTabId === null\) return;/);
   // Re-arming from any stray activity listener cannot fold a page with a modal.
-  assert.match(renderer, /document\.body\?\.querySelector\('\.overlay\[aria-modal="true"\]'\)/);
+  // `:not(.hidden)` — built-in modals live in the DOM permanently and toggle
+  // via the `hidden` class; without it the auto-collapse is permanently
+  // suppressed (8cd1276).
+  assert.match(
+    renderer,
+    /document\.body\?\.querySelector\('\.overlay\[aria-modal="true"\]:not\(\.hidden\)'\)/,
+  );
   assert.match(renderer, /function setSidebarAutoHidePaused\(paused: boolean\): void \{/);
   assert.match(renderer, /setAutoHidePaused: setSidebarAutoHidePaused,/);
   assert.match(renderer, /hideSidebarPage\(\): void \{\s*sidebarAutoHideHolds = 0;/);
