@@ -398,28 +398,37 @@ export function attachMath(container: HTMLElement): void {
     return;
   }
 
-  // Lazy-load KaTeX on demand; render after load. Keep raw TeX as fallback.
-  void ensureKatexLoaded().then(() => {
-    const k = (window as unknown as typeof w).katex;
-    // nodes were marked done only after render; since we returned early, do now
-    // but we need to re-select (they may have been replaced) - use captured nodes.
-    for (const el of nodes) {
-      if (el.dataset.mathDone) continue;
-      el.dataset.mathDone = '1';
-      const tex = decodeURIComponent(el.getAttribute('data-math') ?? '');
-      if (k?.render) {
+  // No KaTeX yet: write the readable <code> fallback FIRST (the documented
+  // contract — content never goes blank while the bundle loads), then
+  // lazy-load the bundle and upgrade the fallback nodes in place.
+  for (const el of nodes) {
+    if (el.dataset.mathDone) continue;
+    el.dataset.mathDone = '1';
+    el.dataset.mathFallback = '1';
+    const tex = decodeURIComponent(el.getAttribute('data-math') ?? '');
+    const code = el.ownerDocument?.createElement('code') ?? document.createElement('code');
+    code.textContent = tex;
+    el.replaceChildren(code);
+  }
+
+  void ensureKatexLoaded()
+    .then(() => {
+      const k = (window as unknown as typeof w).katex;
+      if (!k?.render) return; // resolved without a renderer — keep the <code>
+      for (const el of nodes) {
+        if (!el.dataset.mathFallback) continue;
+        const tex = decodeURIComponent(el.getAttribute('data-math') ?? '');
         try {
           k.render(tex, el, { displayMode: el.classList.contains('math-block'), throwOnError: false });
-          continue;
-        } catch { /* fall through */ }
+          delete el.dataset.mathFallback;
+        } catch {
+          /* keep the readable <code> fallback */
+        }
       }
-      const code = el.ownerDocument?.createElement('code') ?? document.createElement('code');
-      code.textContent = tex;
-      el.replaceChildren(code);
-    }
-  }).catch(() => {
-    renderNodes(undefined); // fallback to plain text
-  });
+    })
+    .catch(() => {
+      /* bundle unavailable: the <code> fallback written above stays in place */
+    });
   return;
 }
 
