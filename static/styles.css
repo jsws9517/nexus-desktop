@@ -5252,3 +5252,59 @@ html[data-theme='matcha'] .preview-doc-viewer {
 .preview-text-content { margin: 0; padding: 8px 10px; white-space: pre; color: var(--text); flex: 1; }
 .preview-text-line { display: block; }
 .preview-text-content mark.preview-text-match { background: var(--warn); color: #1a1b1e; border-radius: 2px; }
+
+
+
+/* Scroll-to-bottom affordance (shown when user scrolls up during streaming) */
+.scroll-bottom-btn {
+  position: absolute;
+  right: 18px;
+  bottom: 118px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+  color: var(--text);
+  box-shadow: 0 8px 24px rgba(0,0,0,.22);
+  cursor: pointer;
+}
+.scroll-bottom-btn:hover { background: var(--bg-hover); border-color: var(--accent); }
+.scroll-bottom-btn.hidden { display: none !important; }
+.scroll-bottom-count { font-size: 11px; color: var(--accent); min-width: 14px; text-align: center; }
+.scroll-bottom-count.hidden { display: none !important; }
+/* Avoid expensive transition storms during theme switch. */
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+}
+
+/* Performance mode: reduce expensive visual effects while preserving layout. */
+html[data-perf="low"] #fx-bg { display: none !important; }
+html[data-perf="low"] *,
+html[data-perf="low"] *::before,
+html[data-perf="low"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+html[data-perf="low"] .tab-menu,
+html[data-perf="low"] .slash-menu-panel,
+html[data-perf="low"] .at-mention-panel,
+html[data-perf="low"] .voice-popover,
+html[data-perf="low"] .mcp-popover,
+html[data-perf="low"] .perm-popover,
+html[data-perf="low"] .modal,
+html[data-perf="low"] .scroll-bottom-btn {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+}

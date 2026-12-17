@@ -64,6 +64,8 @@ interface DesktopStateData {
   // Linux-style clipboard affordances (select-to-copy / middle-click copy /
   // right-click paste in the composer). Defaults to true.
   linuxClipboard?: boolean;
+  // Reduce visual effects for performance/accessibility. Defaults to false.
+  reduceEffects?: boolean;
   // Resource/session governance (desktop-only; the core schema strips unknowns).
   maxTabs?: number;
   memThresholdPct?: number;
@@ -145,6 +147,9 @@ export interface DesktopStateAccess {
   /** Linux-style clipboard affordances; defaults to enabled. */
   getLinuxClipboard(): boolean;
   setLinuxClipboard(enabled: boolean): void;
+  /** Reduce visual effects for performance/accessibility; defaults to false. */
+  getReduceEffects(): boolean;
+  setReduceEffects(enabled: boolean): void;
   /** Model capability blacklist (absorbed from model-blacklist.json). */
   getModelBlacklist(): Record<string, Record<string, string>>;
   setModelBlacklist(data: Record<string, Record<string, string>>): void;
@@ -312,6 +317,11 @@ export function createDesktopState(): DesktopStateStore {
     const v = read().linuxClipboard;
     return typeof v === 'boolean' ? v : true;
   };
+  /** Reduce visual effects is opt-in: absent means disabled. */
+  const getReduceEffects = (): boolean => {
+    const v = read().reduceEffects;
+    return typeof v === 'boolean' ? v : false;
+  };
   /** Beta channel is opt-out: absent means enabled (betas surface in update checks). */
   const getAllowBetaUpdates = (): boolean => {
     const v = read().allowBetaUpdates;
@@ -425,6 +435,10 @@ export function createDesktopState(): DesktopStateStore {
     getLinuxClipboard,
     setLinuxClipboard(enabled: boolean): void {
       write({ linuxClipboard: enabled });
+    },
+    getReduceEffects,
+    setReduceEffects(enabled: boolean): void {
+      write({ reduceEffects: enabled });
     },
     getAllowBetaUpdates,
     setAllowBetaUpdates(enabled: boolean): void {

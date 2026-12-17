@@ -322,8 +322,44 @@ export function attachCodeCopy(
  * shipped without the vendored bundle — the TeX source is shown as plain
  * `<code>` so the content stays readable instead of blank.
  */
+let katexLoadPromise: Promise<void> | null = null;
+async function ensureKatexLoaded(): Promise<void> {
+  const w = window as unknown as { katex?: unknown };
+  if (w.katex) return;
+  if (katexLoadPromise) return katexLoadPromise;
+  katexLoadPromise = new Promise<void>((resolve, reject) => {
+    // CSS
+    if (!document.querySelector('link[data-katex]')) {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = './katex.min.css';
+      link.setAttribute('data-katex', '1');
+      document.head.appendChild(link);
+    }
+    // JS
+    const existing = document.querySelector('script[data-katex]') as HTMLScriptElement | null;
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => reject(new Error('KaTeX load failed')), { once: true });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = './katex.min.js';
+    script.async = true;
+    script.setAttribute('data-katex', '1');
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('KaTeX load failed'));
+    document.head.appendChild(script);
+  }).catch((err) => {
+    // allow retry on next attempt
+    katexLoadPromise = null;
+    throw err;
+  });
+  return katexLoadPromise;
+}
+
 export function attachMath(container: HTMLElement): void {
-  const katex = (window as unknown as {
+  const w = window as unknown as {
     katex?: {
       render?(
         tex: string,
@@ -331,26 +367,60 @@ export function attachMath(container: HTMLElement): void {
         opts?: { displayMode?: boolean; throwOnError?: boolean },
       ): void;
     };
-  }).katex;
-  container.querySelectorAll<HTMLElement>('[data-math]').forEach((el) => {
-    if (el.dataset.mathDone) return;
-    el.dataset.mathDone = '1';
-    const tex = decodeURIComponent(el.getAttribute('data-math') ?? '');
-    if (katex?.render) {
-      try {
-        katex.render(tex, el, {
-          displayMode: el.classList.contains('math-block'),
-          throwOnError: false,
-        });
-        return;
-      } catch {
-        /* fall through to the raw-TeX fallback */
+  };
+  const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-math]')).filter((el) => !el.dataset.mathDone);
+  if (nodes.length === 0) return;
+
+  const renderNodes = (katex: NonNullable<typeof w.katex> | undefined) => {
+    for (const el of nodes) {
+      if (el.dataset.mathDone) continue;
+      el.dataset.mathDone = '1';
+      const tex = decodeURIComponent(el.getAttribute('data-math') ?? '');
+      if (katex?.render) {
+        try {
+          katex.render(tex, el, {
+            displayMode: el.classList.contains('math-block'),
+            throwOnError: false,
+          });
+          continue;
+        } catch {
+          /* fall through */
+        }
       }
+      const code = el.ownerDocument?.createElement('code') ?? document.createElement('code');
+      code.textContent = tex;
+      el.replaceChildren(code);
     }
-    const code = el.ownerDocument?.createElement('code') ?? document.createElement('code');
-    code.textContent = tex;
-    el.appendChild(code);
+  };
+
+  if (w.katex?.render) {
+    renderNodes(w.katex);
+    return;
+  }
+
+  // Lazy-load KaTeX on demand; render after load. Keep raw TeX as fallback.
+  void ensureKatexLoaded().then(() => {
+    const k = (window as unknown as typeof w).katex;
+    // nodes were marked done only after render; since we returned early, do now
+    // but we need to re-select (they may have been replaced) - use captured nodes.
+    for (const el of nodes) {
+      if (el.dataset.mathDone) continue;
+      el.dataset.mathDone = '1';
+      const tex = decodeURIComponent(el.getAttribute('data-math') ?? '');
+      if (k?.render) {
+        try {
+          k.render(tex, el, { displayMode: el.classList.contains('math-block'), throwOnError: false });
+          continue;
+        } catch { /* fall through */ }
+      }
+      const code = el.ownerDocument?.createElement('code') ?? document.createElement('code');
+      code.textContent = tex;
+      el.replaceChildren(code);
+    }
+  }).catch(() => {
+    renderNodes(undefined); // fallback to plain text
   });
+  return;
 }
 
 /**

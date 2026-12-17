@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { initFx } from './fx.js';
+import { initFx, setFxManualDisabled, startFx, stopFx } from './fx.js';
 import { isModelUnavailableError, RemediationLedger } from './model-remediation.js';
 import {
   clampSidebarWidth,
@@ -477,6 +477,7 @@ declare global {
       revealFile(path: string): Promise<{ ok: boolean }>;
       getFileInfos(paths: string[]): Promise<Array<{ path: string; name: string; size: number; isImage: boolean; preview?: string }>>;
       listDirectory(root: string, path: string): Promise<{ ok: boolean; entries?: Array<{ name: string; type: 'file' | 'directory'; size: number }>; truncated?: boolean; error?: string }>;
+      openExternalUrl(url: string): Promise<{ ok: boolean; error?: string }>;
       openExternalFile(path: string, trustedArtifact?: boolean): Promise<{ ok: boolean; error?: string }>;
       listProjectRules(cwd: string): Promise<{
         ok: boolean;
@@ -655,6 +656,8 @@ declare global {
       setPanelIdleMs(ms: number): Promise<{ ok: boolean }>;
       getLinuxClipboard(): Promise<boolean>;
       setLinuxClipboard(enabled: boolean): Promise<{ ok: boolean }>;
+      getReduceEffects(): Promise<boolean>;
+      setReduceEffects(enabled: boolean): Promise<{ ok: boolean }>;
       getAllowBetaUpdates(): Promise<boolean>;
       setAllowBetaUpdates(enabled: boolean): Promise<{ ok: boolean }>;
       getPermissionTimeoutMs(): Promise<number>;
@@ -1061,6 +1064,8 @@ const taskListEl = $('#task-list');
 const taskEmptyEl = $('#task-empty');
 const btnCompact = $('#btn-compact') as HTMLButtonElement | null;
 const tabBarEl = $('#tab-bar') as HTMLElement;
+const scrollBottomBtn = $('#btn-scroll-bottom') as HTMLButtonElement | null;
+const scrollBottomCountEl = $('#scroll-bottom-count') as HTMLElement | null;
 
 // ---------- state ----------
 let currentSessionId = '';
@@ -1098,6 +1103,12 @@ let jobsStatusShown = false;
 // session-scoped: it persists across turns/messages until the user unfreezes,
 // and resets when switching to another session (see resetViewState).
 let frozen = false;
+// Stick-to-bottom: auto-scroll only when the user is near the bottom.
+let stickToBottom = true;
+let unseenBottomCount = 0;
+// Visual/perf mode (persisted via desktop settings).
+let reduceEffects = false;
+let reduceEffectsMql: MediaQueryList | null = null;
 // Prompts accepted by the composer but not yet persisted, keyed by session.
 // Replaces the old single `pendingQueue: string[]`, which leaked prompts across
 // tabs and vanished on tab switch.
@@ -1929,14 +1940,36 @@ function resolveTheme(
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
+let _themeSwitchRaf = 0;
+function finishThemeSwitch(): void {
+  _themeSwitchRaf = 0;
+  document.documentElement.classList.remove('theme-switching');
+}
+function scheduleThemeSwitchEnd(): void {
+  if (_themeSwitchRaf) cancelAnimationFrame(_themeSwitchRaf);
+  // Two rAFs: first queues after style calc, second runs after the switch paint.
+  _themeSwitchRaf = requestAnimationFrame(() => {
+    _themeSwitchRaf = requestAnimationFrame(finishThemeSwitch);
+  });
+}
 function applyTheme(theme: ThemeName): void {
   const effective = resolveTheme(theme);
-  document.documentElement.dataset.theme = effective;
+  const root = document.documentElement;
+  const prev = root.dataset.theme;
   themeSelect.value = theme;
   try {
     localStorage.setItem(THEME_KEY, theme);
   } catch {}
   syncSystemThemeListener(theme);
+  if (prev === effective) {
+    // Still ensure no stale switching class.
+    root.classList.remove('theme-switching');
+    return;
+  }
+  // Suppress transitions/expensive paints during the variable swap to avoid jank.
+  root.classList.add('theme-switching');
+  root.dataset.theme = effective;
+  scheduleThemeSwitchEnd();
 }
 
 function loadTheme(): ThemeName {
@@ -1962,8 +1995,12 @@ function syncSystemThemeListener(theme: ThemeName): void {
     if (systemMql) return; // already listening
     systemMql = window.matchMedia('(prefers-color-scheme: dark)');
     systemMqlHandler = () => {
-      const effective = resolveTheme('system');
-      document.documentElement.dataset.theme = effective;
+      const root = document.documentElement;
+      const next = resolveTheme('system');
+      if (root.dataset.theme === next) return;
+      root.classList.add('theme-switching');
+      root.dataset.theme = next;
+      scheduleThemeSwitchEnd();
     };
     systemMql.addEventListener('change', systemMqlHandler);
   } else if (systemMql && systemMqlHandler) {
@@ -2121,6 +2158,8 @@ async function resyncAfterTranscriptChange(): Promise<void> {
   toolCards.clear();
   curAssistant = null;
   curThinking = null;
+  _lastStreamRenderLen = 0;
+  _lastStreamRenderAt = 0;
   clearStreamRender();
   await syncMsgCache(currentSessionId);
   renderMessageWindow();
@@ -2194,7 +2233,9 @@ function addUser(text: string, mid?: number, opts?: AddUserOpts): void {
   }
   if (opts?.actions !== false) appendUserActions(wrap, text);
   messagesEl.appendChild(wrap);
-  scrollToBottom();
+  stickToBottom = true;
+  unseenBottomCount = 0;
+  scrollToBottom(true);
 }
 
 /** Plain-language status for an outbox bubble. */
@@ -2928,7 +2969,7 @@ function handleEvent(event: AgentEvent): void {
       // finalize markdown rendering of accumulated text
       if (curAssistant && curAssistant.buffer) {
         curAssistant.buffer = curAssistant.buffer.replace(/^[\s\u00a0]+/, '');
-        renderAssistantStream(curAssistant);
+        renderAssistantStream(curAssistant, true);
         curAssistant.stream.classList.remove('streaming');
       }
       if (curThinking) {
@@ -3347,14 +3388,63 @@ function appendTextDelta(el: HTMLElement, delta: string): void {
   }
 }
 
+const SCROLL_STICKY_THRESHOLD = 120;
+function isNearBottom(el: HTMLElement = messagesEl): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < SCROLL_STICKY_THRESHOLD;
+}
+function updateScrollBottomBtn(): void {
+  if (!scrollBottomBtn) return;
+  const show = !stickToBottom && !frozen && messagesEl.scrollHeight > messagesEl.clientHeight + 40;
+  scrollBottomBtn.classList.toggle('hidden', !show);
+  if (scrollBottomCountEl) {
+    scrollBottomCountEl.textContent = unseenBottomCount > 99 ? '99+' : String(unseenBottomCount);
+    scrollBottomCountEl.classList.toggle('hidden', unseenBottomCount <= 0);
+  }
+}
 let _scrollRafPending = false;
-function scrollToBottom(): void {
+function scrollToBottom(force = false): void {
   if (frozen) return;
+  if (!force && !stickToBottom) {
+    if (unseenBottomCount < 999) unseenBottomCount++;
+    updateScrollBottomBtn();
+    return;
+  }
+  unseenBottomCount = 0;
   if (_scrollRafPending) return;
   _scrollRafPending = true;
   requestAnimationFrame(() => {
     _scrollRafPending = false;
     messagesEl.scrollTop = messagesEl.scrollHeight;
+    stickToBottom = true;
+    updateScrollBottomBtn();
+  });
+}
+function bindScrollBottom(): void {
+  scrollBottomBtn?.addEventListener('click', () => {
+    stickToBottom = true;
+    unseenBottomCount = 0;
+    scrollToBottom(true);
+  });
+  messagesEl.addEventListener('scroll', () => {
+    const near = isNearBottom();
+    if (near) { stickToBottom = true; unseenBottomCount = 0; }
+    else { stickToBottom = false; }
+    updateScrollBottomBtn();
+  }, { passive: true });
+}
+function bindExternalLinks(): void {
+  messagesEl.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null;
+    const a = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+    if (!a) return;
+    const href = a.getAttribute('href') || '';
+    if (!/^https?:|^mailto:/i.test(href)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void window.nexusDesktop.openExternalUrl(href).catch((err) => {
+      console.warn('[openExternalUrl] failed', err);
+      showToast(errText(err), 'warning');
+    });
   });
 }
 
@@ -3571,7 +3661,11 @@ function linkifyPreviewPaths(container: HTMLElement): void {
   if (toRegister.length > 0) registerPreviewPaths(toRegister);
 }
 
-function renderAssistantStream(asst: { stream: HTMLElement; buffer: string }): void {
+let __streamRenderCount = 0;
+let __streamRenderMs = 0;
+function renderAssistantStream(asst: { stream: HTMLElement; buffer: string }, force = false): void {
+  if (frozen && !force) return;
+  const __t0 = (import.meta as any).env?.DEV ? performance.now() : 0;
   try {
     asst.stream.innerHTML = renderBlocks(asst.buffer);
     attachCodeCopy(asst.stream, (text) => window.nexusDesktop.writeClipboard(text));
@@ -3582,15 +3676,35 @@ function renderAssistantStream(asst: { stream: HTMLElement; buffer: string }): v
     console.error('Markdown render error:', err);
     asst.stream.textContent = asst.buffer;
     showToast('渲染出错，已切换到纯文本模式', 'warning');
+  } finally {
+    if ((import.meta as any).env?.DEV) {
+      __streamRenderCount++;
+      __streamRenderMs += performance.now() - __t0;
+      if (__streamRenderCount % 20 === 0) {
+        console.debug('[perf] stream markdown renders', { count: __streamRenderCount, totalMs: Math.round(__streamRenderMs), avgMs: +(__streamRenderMs / __streamRenderCount).toFixed(2), buf: asst.buffer.length });
+      }
+    }
   }
 }
+let _lastStreamRenderLen = 0;
+let _lastStreamRenderAt = 0;
 function scheduleStreamRender(asst: { stream: HTMLElement; buffer: string }): void {
   if (streamRenderTimer) return;
   if (asst.buffer.length > STREAM_MD_MAX) return;
+  if (frozen) return; // render on unfreeze/turn_end
+  const now = Date.now();
+  const deltaChars = asst.buffer.length - _lastStreamRenderLen;
+  const deltaMs = now - _lastStreamRenderAt;
+  if (_lastStreamRenderLen > 0 && deltaChars < 120 && deltaMs < 500) return;
+  const delay = asst.buffer.length > 6000 ? 800 : asst.buffer.length > 2000 ? 450 : 250;
   streamRenderTimer = setTimeout(() => {
     streamRenderTimer = null;
-    if (curAssistant === asst && asst.buffer) renderAssistantStream(asst);
-  }, 300);
+    if (curAssistant === asst && asst.buffer && !frozen) {
+      _lastStreamRenderLen = asst.buffer.length;
+      _lastStreamRenderAt = Date.now();
+      renderAssistantStream(asst);
+    }
+  }, delay);
 }
 function clearStreamRender(): void {
   if (streamRenderTimer) {
@@ -4324,6 +4438,9 @@ async function refreshSlashLog(sessionId: string): Promise<void> {
 function renderMessageWindow(scroll = true): void {
   disposeAllInlineCards();
   messagesEl.innerHTML = '';
+  stickToBottom = !!scroll;
+  unseenBottomCount = 0;
+  updateScrollBottomBtn();
   toolCards.clear();
   tasks.clear();
   renderTasks();
@@ -4360,7 +4477,7 @@ function renderMessageWindow(scroll = true): void {
     }
   }
   for (let i = msgWindowStart; i < msgItems.length; i++) renderHistoryRow(msgItems[i], toolCallInfoMap);
-  if (scroll) scrollToBottom();
+  if (scroll) scrollToBottom(true);
 }
 
 /** Load the previous window of history above the currently visible region. */
@@ -8843,6 +8960,27 @@ function applyInputRows(rows: number): void {
   requestAnimationFrame(autoGrowInput);
 }
 
+function applyReduceEffects(enabled: boolean, persist = false): void {
+  reduceEffects = !!enabled;
+  document.documentElement.dataset.perf = reduceEffects ? 'low' : 'normal';
+  // Use manualDisabled so the choice survives visibility/theme changes.
+  setFxManualDisabled(reduceEffects);
+  if (persist) void window.nexusDesktop.setReduceEffects(reduceEffects).catch(() => {});
+}
+async function initReduceEffects(): Promise<void> {
+  let stored = false;
+  try { stored = await window.nexusDesktop.getReduceEffects(); } catch { stored = false; }
+  // Only the explicit user setting controls the global perf mode (data-perf / heavy CSS reductions).
+  // OS reduced-motion is respected independently by fx.ts for canvas animation.
+  applyReduceEffects(stored, false);
+  try { reduceEffectsMql = window.matchMedia('(prefers-reduced-motion: reduce)'); } catch { reduceEffectsMql = null; }
+  if (reduceEffectsMql) {
+    reduceEffectsMql.addEventListener('change', () => {
+      // No-op for global perf mode; explicit toggle owns it. FX follows OS setting internally.
+    });
+  }
+}
+
 function buildAppearanceSection(container?: HTMLElement): void {
   const target = container || settingsBody;
   const title = document.createElement('div');
@@ -8891,6 +9029,17 @@ function buildAppearanceSection(container?: HTMLElement): void {
   row.appendChild(label);
   row.appendChild(hint);
   target.appendChild(row);
+
+  buildToggle(
+    t('reduceEffectsLabel'),
+    t('reduceEffectsHint'),
+    window.nexusDesktop.getReduceEffects().catch(() => false),
+    (v) => {
+      applyReduceEffects(v, false);
+      return window.nexusDesktop.setReduceEffects(v);
+    },
+    target,
+  );
 
   // Root-sidebar initial widths (desktop.json). Values are clamped to the safe
   // fallback range so a too-small setting can never squash a panel; the
@@ -10911,6 +11060,7 @@ window.nexusDesktop.onTabsChanged((open) => {
     hydrateIcons();
     loadTheme();
     initFx();
+    void initReduceEffects();
     addSkipLink();
     initTaskStatusCardTooltips();
     await loadLanguage();
@@ -10933,6 +11083,8 @@ window.nexusDesktop.onTabsChanged((open) => {
     refreshProviderSelect();
     refreshModelSelect();
     bindWorkbench();
+    bindScrollBottom();
+    bindExternalLinks();
     void refreshActiveRole().catch(() => {});
     cwdLabel.textContent = status.cwd || t('noProject');
     cwdLabel.title = status.cwd;

@@ -196,10 +196,17 @@ function tick(t: number): void {
   raf = requestAnimationFrame(tick);
 }
 
-function start(): void {
-  if (running || reducedMotion || !ctx) return;
+let manualDisabled = false;
+export function startFx(): void {
+  if (manualDisabled || running || reducedMotion || !ctx) return;
   running = true;
   raf = requestAnimationFrame(tick);
+}
+export function stopFx(): void { stop(); }
+export function setFxManualDisabled(disabled: boolean): void {
+  manualDisabled = disabled;
+  if (disabled) stop();
+  else startFx();
 }
 
 function stop(): void {
@@ -212,7 +219,7 @@ function stop(): void {
 
 function onVisibility(): void {
   if (document.hidden) stop();
-  else start();
+  else startFx();
 }
 
 export function initFx(): void {
@@ -234,12 +241,19 @@ export function initFx(): void {
   // users; live animation already picks up the new palette each frame).
   const mo = new MutationObserver(() => {
     updatePalette(); // Update palette cache on theme change
-    if (reducedMotion) draw(performance.now());
+    if (reducedMotion) {
+      // Defer one frame so we don't paint mid-switch; palette is already updated.
+      requestAnimationFrame(() => draw(performance.now()));
+    }
   });
   mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  if (manualDisabled) {
+    stop();
+    return;
+  }
   if (reducedMotion) {
     draw(performance.now());
   } else {
-    start();
+    startFx();
   }
 }

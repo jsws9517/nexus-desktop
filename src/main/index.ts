@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, Notification, Tray } from 'electron';
+﻿import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, Notification, Tray } from 'electron';
 import { createRequire } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -43,7 +43,7 @@ import { installWebviewHandlers, destroyAllWebviews } from '../main/webview-mana
 // Windows UTF-8 child stdio contract (same as nexus-core's
 // bootstrapProcessEncoding in src/utils/child-env.ts): on Chinese Windows a
 // Python child with piped stdio encodes text as GBK and dies on the first
-// non-GBK character (emoji…). Set it BEFORE any child spawn; user-set values
+// non-GBK character (emoji鈥?. Set it BEFORE any child spawn; user-set values
 // always win.
 if (process.platform === 'win32' && process.env.PYTHONIOENCODING === undefined) {
   process.env.PYTHONIOENCODING = 'utf-8';
@@ -55,8 +55,7 @@ const __dirname = fileURLToPath(new URL('.', import.meta.url));
 // GPU / forced switches) and configure `app` accordingly BEFORE
 // app.whenReady(). This is the actual fix for the non-fatal Chromium notice
 // "ContextResult::kTransientFailure: Failed to send GpuControl.
-// CreateCommandBuffer" that Chromium's C++ layer writes straight to fd 2 —
-// that line bypasses the Node `process.stderr.write` wrapper, so the only way
+// CreateCommandBuffer" that Chromium's C++ layer writes straight to fd 2 鈥?// that line bypasses the Node `process.stderr.write` wrapper, so the only way
 // to make it stop firing is to stop creating the GPU command buffer
 // (software rendering). See gpu-guard.ts for the detection + switches.
 configureGpuForEnvironment(app);
@@ -68,7 +67,7 @@ function logf(msg: string): void {
 // Single-instance lock: regenerate() truncates the session DB directly, so two
 // windows on the same data dir must never run concurrently (context + DB would
 // desync). A second launch focuses the existing window instead. It MUST NOT
-// start the automation runner — only the primary instance owns it, so the
+// start the automation runner 鈥?only the primary instance owns it, so the
 // lock also guarantees automations are not double-triggered.
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -76,20 +75,20 @@ if (!gotLock) {
   // `npm run start` dev build share this same userData dir, so they contend for
   // ONE single-instance lock. A tray-resident installed instance used to swallow
   // every dev launch with exit code 0 and zero output (logging starts later),
-  // which reads as "编译后打不开了". Say what happened, and hand focus to the
+  // which reads as "缂栬瘧鍚庢墦涓嶅紑浜?. Say what happened, and hand focus to the
   // instance that owns the lock (it gets `second-instance`).
   const msg =
-    '另一个 nexus-desktop 实例占用了同一份数据目录，本次启动已退出。\n' +
+    '鍙︿竴涓?nexus-desktop 瀹炰緥鍗犵敤浜嗗悓涓€浠芥暟鎹洰褰曪紝鏈鍚姩宸查€€鍑恒€俓n' +
     'Another nexus-desktop instance already owns this data directory, so this launch exited.\n\n' +
-    `数据目录 / data dir: ${app.getPath('userData')}\n` +
-    '请切换到已在运行的窗口；或先退出它（含托盘图标），再重新启动。\n' +
+    `鏁版嵁鐩綍 / data dir: ${app.getPath('userData')}\n` +
+    '璇峰垏鎹㈠埌宸插湪杩愯鐨勭獥鍙ｏ紱鎴栧厛閫€鍑哄畠锛堝惈鎵樼洏鍥炬爣锛夛紝鍐嶉噸鏂板惎鍔ㄣ€俓n' +
     'Switch to the running window, or quit it first (including the tray icon) and launch again.';
   logger.warn('single-instance lock busy; handing off to the existing instance');
-  dialog.showErrorBox('nexus-desktop 已在运行 / already running', msg);
+  dialog.showErrorBox('nexus-desktop 宸插湪杩愯 / already running', msg);
   app.quit();
 } else {
   app.on('second-instance', () => {
-    // Focus the window; do NOT call startAutomationRunner() here — the primary
+    // Focus the window; do NOT call startAutomationRunner() here 鈥?the primary
     // instance already owns the runner (single-process invariant).
     showMainWindow();
   });
@@ -105,7 +104,7 @@ const rateLimitRegistry = new RateLimitRegistry();
 /**
  * M9: owner key under which the GLOBAL worker reports into the aggregator.
  * Each startWorker() gets a FRESH key so the 3s-late exit of a replaced host
- * can only forget ITS OWN pool entries — with one shared fixed key, the old
+ * can only forget ITS OWN pool entries 鈥?with one shared fixed key, the old
  * host's exit would erase the replacement host's fresh reports.
  */
 let globalRateOwnerKey = '';
@@ -117,7 +116,7 @@ const desktopState = createDesktopState();
 // dirs used to live at the root of the data dir; the path registry now
 // namespaces them under desktop/ (desktop/{state,spill,voice,render}). The
 // migrator is idempotent and crash-safe (destination wins, failed passes
-// retry on next start) — it must run BEFORE the reaper below, which already
+// retry on next start) 鈥?it must run BEFORE the reaper below, which already
 // targets the new location, and before any feature reads desktop/*.
 try {
   const mig = migrateDesktopDirs();
@@ -127,7 +126,7 @@ try {
   /* best-effort: a filesystem hiccup must never block app startup */
 }
 // L3: reap spilled tool-result files older than 7 days (a few statSync calls;
-// best-effort — a failure here must not block the app).
+// best-effort 鈥?a failure here must not block the app).
 try {
   const removed = cleanupStaleToolResultSpills();
   if (removed > 0) logf(`reaped ${removed} stale spilled tool result(s)`);
@@ -138,9 +137,9 @@ sessionWorkers.rateLimitRegistry = rateLimitRegistry;
 rateLimitRegistry.setOnChange((snapshot) => send(CHANNELS.rateLimitUpdate, snapshot));
 /**
  * M9 tick: the aggregator only ever heard from workers AFTER an LLM call,
- * so (a) the sidebar's RPM pool froze at the last call's count — the 60s
+ * so (a) the sidebar's RPM pool froze at the last call's count 鈥?the 60s
  * sliding window keeps decaying inside the worker but nobody re-asked, and
- * (b) after an app restart every pool stayed "—" until the first call of
+ * (b) after an app restart every pool stayed "鈥? until the first call of
  * each worker's lifetime. Re-asking every live worker for its LIVE status
  * (recomputed at read time) every 5s keeps the pool honest. No-op pushes
  * are suppressed by the registry's equality guard, so an idle app is quiet.
@@ -157,7 +156,7 @@ const rateLimitTick = setInterval(() => {
           | undefined;
         if (rl) rateLimitRegistry.report(globalRateOwnerKey, rl);
       } catch {
-        /* host mid-restart — onExit forgets its key; the next tick re-catches it */
+        /* host mid-restart 鈥?onExit forgets its key; the next tick re-catches it */
       }
     }
   })();
@@ -188,8 +187,7 @@ let initOkPromise: Promise<boolean> = Promise.resolve(true);
 // The supervisor owns the "expected exit vs. crash" state machine, the
 // backoff counter, and the breaker. Key property: a host we stopped
 // intentionally (hot restart, overlay rollback, quit) is tagged, so its
-// exit — which arrives seconds later because of the 3 s graceful shutdown —
-// is EXPECTED and never schedules another restart. That expectation is what
+// exit 鈥?which arrives seconds later because of the 3 s graceful shutdown 鈥?// is EXPECTED and never schedules another restart. That expectation is what
 // used to break: the dying old host's exit looked like a crash, stopped the
 // healthy replacement, cascaded into the breaker, and left no worker at
 // all (hot restart failed, only a full app restart recovered).
@@ -320,12 +318,12 @@ function createTray(): void {
   try {
     tray = new Tray(trayImage());
     tray.setToolTip('Nexus Desktop');
-    tray.setContextMenu(
+                    tray.setContextMenu(
       Menu.buildFromTemplate([
-        { label: '打开 Nexus', click: () => showMainWindow() },
+        { label: 'Open Nexus', click: () => showMainWindow() },
         { type: 'separator' },
         {
-          label: '退出',
+          label: 'Quit',
           click: () => {
             isQuitting = true;
             app.quit();
@@ -420,11 +418,11 @@ function send(channel: string, payload: unknown): void {
 }
 
 // Coalesce the chatty streaming events (text/thinking) into periodic batches.
-// The worker emits one JSON per token; forwarding each across the main→renderer
+// The worker emits one JSON per token; forwarding each across the main鈫抮enderer
 // IPC hop dominates the visible stream latency. Non-stream events (tool calls,
-// turn_end, session_end, …) still pass through immediately so ordering and
-// busy-state transitions stay exact — a batch is flushed first.
-// 16ms ≈ 60 batches/s: snappy first paint with negligible IPC volume.
+// turn_end, session_end, 鈥? still pass through immediately so ordering and
+// busy-state transitions stay exact 鈥?a batch is flushed first.
+// 16ms 鈮?60 batches/s: snappy first paint with negligible IPC volume.
 // Shared by main-agent and sub-agent streaming alike.
 const STREAM_BATCH_MS = 16;
 let eventBatch: Array<{ type: string } & Record<string, unknown>> = [];
@@ -516,7 +514,7 @@ async function openConfigWindow(): Promise<void> {
     configWin = new BrowserWindow({
       width: 1080,
       height: 760,
-      title: readConfigLanguage() === 'zh-CN' ? 'Nexus 设置' : 'Nexus Settings',
+      title: readConfigLanguage() === 'zh-CN' ? 'Nexus 璁剧疆' : 'Nexus Settings',
       backgroundColor: '#fafafa',
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
@@ -616,7 +614,7 @@ function startWorker(): void {
   // Integrity gate (boot-time): this desktop imports the core through the
   // `desktop-api` facade. The resolve-hook falls back to the base copy for
   // any file the overlay lacks, so an overlay without the facade would
-  // silently run the base core — the overlay dies without an error ever
+  // silently run the base core 鈥?the overlay dies without an error ever
   // surfacing. (Undeclared-protocol overlays pass the range gate as legacy;
   // this check is what stops them from quietly degrading a protocol-4 app.)
   if (launch.version && !existsSync(join(coreDirFor(coreOverlayRoot(), launch.version), 'dist', 'src', 'desktop-api.js'))) {
@@ -634,7 +632,7 @@ function startWorker(): void {
   // True while the overlay is loaded but not yet proven good. Cleared once the
   // core initializes successfully, or when the overlay is rolled back.
   let overlayPending = overlayActive;
-  // Birth of THIS worker process — the crash-loop breaker measures its
+  // Birth of THIS worker process 鈥?the crash-loop breaker measures its
   // lifetime on exit to decide whether the retry budget resets.
   workerStartedAt = Date.now();
   if (overlayActive) {
@@ -647,7 +645,7 @@ function startWorker(): void {
   /**
    * Settle the overlay exactly once: mark it healthy on success, or disable it
    * on failure so the next boot (and an immediate reload) uses the base copy.
-   * Driven by the core's own init result, not by a mere process message — a
+   * Driven by the core's own init result, not by a mere process message 鈥?a
    * broken overlay can answer RPCs while failing to construct the Agent.
    */
   const settleOverlay = (healthy: boolean, reason: string): void => {
@@ -694,8 +692,8 @@ function startWorker(): void {
   // blobs decryptable regardless of which instance minted them. Random per
   // launch, never persisted.
   // Trade-off (documented in the core): the value inherits into processes the
-  // worker spawns. Acceptable here — `mem:` blobs live only in worker memory
-  // and are only ever minted/decrypted in-process — while without it the
+  // worker spawns. Acceptable here 鈥?`mem:` blobs live only in worker memory
+  // and are only ever minted/decrypted in-process 鈥?while without it the
   // overlay leaves provider switching completely broken.
   launch.env._NEXUS_ENCRYPT_KEY = randomBytes(32).toString('hex');
 
@@ -725,8 +723,7 @@ function startWorker(): void {
   };
   const host = worker;
   host.onExit = (code) => {
-    // M9: this host's pool entries are stale the moment its process is gone —
-    // forget them on EVERY exit (expected or crash). A replacement host, if
+    // M9: this host's pool entries are stale the moment its process is gone 鈥?    // forget them on EVERY exit (expected or crash). A replacement host, if
     // any, already owns a FRESH key and re-reports within one tick, so the
     // 3s-late old-exit can never erase the new host's entries.
     rateLimitRegistry.forget(rateOwnerKey);
@@ -739,7 +736,7 @@ function startWorker(): void {
     }
     // recordExit handled the crash side: lifetime-based budget refresh and
     // the backoff schedule (or the breaker). Settle the overlay if THIS
-    // worker was still proving it — a crash before init means the overlay
+    // worker was still proving it 鈥?a crash before init means the overlay
     // is suspect, and the next startWorker re-reads the cleared state.
     if (overlayPending) {
       settleOverlay(false, 'crashed before initializing');
@@ -764,7 +761,7 @@ function startWorker(): void {
   const earlyParams = savedCwd ? { cwd: savedCwd } : undefined;
   // Phase 1 (fast): construct the Agent so session list + message reads respond
   // immediately. Phase 2 (slow): MCP/skills. Read-only IPC gates on phase 1,
-  // mutations on phase 2 — see EARLY_METHODS above.
+  // mutations on phase 2 鈥?see EARLY_METHODS above.
   const earlyWorker = worker;
   sessionReadyPromise = Promise.race([
     worker
@@ -849,7 +846,7 @@ function startWorker(): void {
 if (gotLock) {
   // Preview context reads the live `win` ref at request time; call early so any
   // handler closure captures the right variable. Protocol itself is registered
-  // after app.whenReady() — Electron rejects scheme registration before ready.
+  // after app.whenReady() 鈥?Electron rejects scheme registration before ready.
   setPreviewCtx({
     getWin: () => win,
     getAllowedRoots: async () => {
@@ -872,7 +869,7 @@ if (gotLock) {
   app.whenReady().then(async () => {
     // No default Electron window menu bar on Windows/Linux (settings/config view
     // should not reuse the app's menu styling). On macOS a null menu removes the
-    // whole menu bar, which breaks Cmd+Q/Cmd+C/Cmd+V — so darwin keeps a minimal
+    // whole menu bar, which breaks Cmd+Q/Cmd+C/Cmd+V 鈥?so darwin keeps a minimal
     // app + Edit + Window menu with system roles.
     if (process.platform === 'darwin') {
       Menu.setApplicationMenu(
@@ -942,13 +939,13 @@ if (gotLock) {
     logger.info(`core version: ${currentCoreVersion()}`);
     createTray();
     // Seed the render tools into the permission allowlist (append-only) BEFORE
-    // the first worker's Agent constructor reads config.json — unattended
+    // the first worker's Agent constructor reads config.json 鈥?unattended
     // visual-QA loops must not dead-end on a prompt.
     seedRenderPermissions();
     startWorker();
     wireSessionWorkers();
     // T6 automation control plane: start the in-process runner (tick timer
-    // unref'd → zero-resident invariant). Tray notification + click-to-jump.
+    // unref'd 鈫?zero-resident invariant). Tray notification + click-to-jump.
     void startAutomationRunner().then((host) => {
       if (!host) return;
       onAutomationRunCompleted((run, aut) => {
@@ -1065,6 +1062,8 @@ if (gotLock) {
       setPanelIdleMs: desktopState.setPanelIdleMs,
       getLinuxClipboard: desktopState.getLinuxClipboard,
       setLinuxClipboard: desktopState.setLinuxClipboard,
+      getReduceEffects: desktopState.getReduceEffects,
+      setReduceEffects: desktopState.setReduceEffects,
       getAllowBetaUpdates: desktopState.getAllowBetaUpdates,
       setAllowBetaUpdates: desktopState.setAllowBetaUpdates,
       getPermissionTimeoutMs: desktopState.getPermissionTimeoutMs,
@@ -1085,7 +1084,7 @@ if (gotLock) {
         // custom protocol doesn't 403 on files under the new dir.
         notifyCwdChanged: (cwd: string) => { setPreviewCwd(cwd); },
       });
-      // Register AFTER app.whenReady() — Electron rejects scheme registration
+      // Register AFTER app.whenReady() 鈥?Electron rejects scheme registration
       // before ready. This MUST be awaited before createWindow(): the handler
       // installation is what makes `nexus-preview://` resolvable in the browser
       // process, and the renderer requests transcript images as soon as the
@@ -1099,7 +1098,7 @@ if (gotLock) {
       // `nexus:previewDocument`, with a path+mtime+size LRU cache.
       void installPreviewDocumentHandlers();
       // PR2 browser tab: WebContentsView manager for external URLs in the
-      // 浏览器 panel. Events (progress/title/fallback) push over the
+      // 娴忚鍣?panel. Events (progress/title/fallback) push over the
       // webviewEvent channel; bounds follow the renderer-synced panel rect.
       installWebviewHandlers({
         getWin: () => win,
@@ -1160,3 +1159,5 @@ app.on('before-quit', () => {
     worker?.stop();
   } catch {}
 });
+
+

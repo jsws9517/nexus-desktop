@@ -89,6 +89,8 @@ const api = {
     ipcRenderer.invoke('nexus:openExternalFile', path, trustedArtifact) as Promise<{ ok: boolean; error?: string }>,
   openInEditor: (path: string) =>
     ipcRenderer.invoke('nexus:openInEditor', path) as Promise<{ ok: boolean; error?: string }>,
+  openExternalUrl: (url: string) =>
+    ipcRenderer.invoke('nexus:openExternalUrl', url) as Promise<{ ok: boolean; error?: string }>,
   // T1-2: @Rule mention candidates (metadata only; no rule body crosses IPC).
   listProjectRules: (cwd: string) =>
     ipcRenderer.invoke('nexus:listProjectRules', { cwd }) as Promise<{
@@ -316,6 +318,9 @@ const api = {
   getLinuxClipboard: () => ipcRenderer.invoke('nexus:getLinuxClipboard') as Promise<boolean>,
   setLinuxClipboard: (enabled: boolean) =>
     ipcRenderer.invoke('nexus:setLinuxClipboard', enabled) as Promise<{ ok: boolean }>,
+  getReduceEffects: () => ipcRenderer.invoke('nexus:getReduceEffects') as Promise<boolean>,
+  setReduceEffects: (enabled: boolean) =>
+    ipcRenderer.invoke('nexus:setReduceEffects', enabled) as Promise<{ ok: boolean }>,
   getAllowBetaUpdates: () => ipcRenderer.invoke('nexus:getAllowBetaUpdates') as Promise<boolean>,
   setAllowBetaUpdates: (enabled: boolean) =>
     ipcRenderer.invoke('nexus:setAllowBetaUpdates', enabled) as Promise<{ ok: boolean }>,
