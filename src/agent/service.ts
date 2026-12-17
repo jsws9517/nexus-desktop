@@ -100,6 +100,7 @@ import type { AgentEvent, PermissionRequest, ProviderInfo, RateLimitStatus } fro
 import { RateLimiter, inferProviderFamily } from './rate-limiter.js';
 import {
   resolveSpendPolicy,
+  resolveIdleThinking,
   SPEND_MODE_LABEL,
   describeSpendPolicy,
   type SpendMode,
@@ -133,7 +134,12 @@ import {
   readRunContinuitySection,
   writeRunContinuity,
 } from './spend-mode-store.js';
-import { readPermissionTimeoutMs, readRunContinuity, readSpendModeOverride } from './desktop-config.js';
+import {
+  readPermissionTimeoutMs,
+  readRunContinuity,
+  readSpendModeOverride,
+  readIdleThinkingOverride,
+} from './desktop-config.js';
 import type { SubTask } from './types.js';
 import { extractTopic } from './topic.js';
 import { planFanoutClauses, shouldUseFanout } from './fanout.js';
@@ -4631,6 +4637,19 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         `Policy: ${describeSpendPolicy(spend.mode, override?.relax)}`,
         `Run: ${describeRunPolicy(runPolicy)}`,
       ];
+      // Surface the effective idle-thinking override (per-tier value / master
+      // off-switch) so the /billing status card stays truthful about why an
+      // idle reminder does (or does not) fire.
+      const idleOvr = readIdleThinkingOverride();
+      if (
+        idleOvr.enabled === false ||
+        (idleOvr.perTier && idleOvr.perTier[spend.mode] !== undefined)
+      ) {
+        const effIdle = resolveIdleThinking(spend.mode, idleOvr.perTier, idleOvr.enabled);
+        lines.push(
+          `Idle warning: ${effIdle === 0 ? 'off' : `threshold ${effIdle}t`} (${spend.mode}).`,
+        );
+      }
       if (spend.hostChanged) {
         lines.push(
           'Note: this provider\'s baseUrl changed; its saved mode was ignored. Re-confirm with /billing <mode>.',
@@ -6102,13 +6121,25 @@ private resetAttachmentRagRoundCache(): void {
     }
     const host = hostOf(baseUrl) || provider;
     const resolved = resolveSpendMode(readSpendModeState(), provider, host);
+    const basePolicy = resolveSpendPolicy(resolved.mode);
+    // Idle-thinking override (desktop.json `spendMode`): a per-tier threshold
+    // and/or a master off-switch. `resolveIdleThinking` folds both into one
+    // effective number (0 = the idle warning is off for this tier); the loop
+    // guard is untouched and always stays on. Keep the base policy object
+    // when nothing changed so the no-override path is allocation-free.
+    const { perTier, enabled } = readIdleThinkingOverride();
+    const idleThinkingTokens = resolveIdleThinking(resolved.mode, perTier, enabled);
+    const policy =
+      idleThinkingTokens === basePolicy.idleThinkingTokens
+        ? basePolicy
+        : { ...basePolicy, idleThinkingTokens };
     return {
       provider,
       host,
       mode: resolved.mode,
       source: resolved.source,
       hostChanged: resolved.hostChanged,
-      policy: resolveSpendPolicy(resolved.mode),
+      policy,
     };
   }
 

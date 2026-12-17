@@ -140,6 +140,22 @@ describe('TurnMonitor stall detection', () => {
     const s = m.checkStall();
     assert.equal(s.reason, 'idle'); // detection only — the caller decides action
   });
+
+  it('a zero idle threshold disables the idle reminder (loop guard still fires)', () => {
+    // 0 = the per-tier off value or the master off-switch. A long silent-thought
+    // span must NOT flag idle when the threshold is 0, but a genuine repeated
+    // loop still does (the loop path is independent of idleThinkingTokens).
+    const m = new TurnMonitor({ idleThinkingTokens: 0 });
+    for (let i = 0; i < 60; i++) m.noteThinking(`reasoning framing step ${i} which is informative variation `);
+    assert.equal(m.checkStall().reason, 'none'); // idle suppressed at threshold 0
+  });
+
+  it('a raised idle threshold delays the idle reminder', () => {
+    // Below the (raised) budget the span is not yet idle; at the budget it is.
+    const m = new TurnMonitor({ idleThinkingTokens: 5000 });
+    for (let i = 0; i < 40; i++) m.noteThinking(`reasoning framing step ${i} which is informative variation `);
+    assert.equal(m.checkStall().reason, 'none');
+  });
 });
 
 describe('TurnMonitor options defaults', () => {

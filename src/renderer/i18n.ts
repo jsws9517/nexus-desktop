@@ -1205,6 +1205,22 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   spendClear: { 'zh-CN': '清除', en: 'clear' },
   spendNoProviders: { 'zh-CN': '（尚无已记忆的 provider）', en: '(no providers remembered yet)' },
 
+  // Idle-thinking warning override (spend section): master off-switch + per-tier
+  // threshold. A per-tier value of 0 (or the master switch off) suppresses the
+  // idle reminder; the loop guard is independent and always stays on.
+  idleThinkingSection: { 'zh-CN': '空闲思考预警', en: 'Idle thinking warning' },
+  idleThinkingMaster: { 'zh-CN': '总开关', en: 'Master switch' },
+  idleThinkingMasterHint: {
+    'zh-CN': '关闭后跨所有档位不再提示空闲思考；循环（loop）检测仍然生效。',
+    en: 'When off, the idle-thinking reminder is suppressed for every tier; the loop guard still fires.',
+  },
+  idleThinkingTier: { 'zh-CN': '空闲阈值', en: 'Idle threshold' },
+  idleThinkingTierHint: {
+    'zh-CN': '该档空闲思考阈值（token）；0 = 该档关闭。缺省：token 2500 / coding·free 4000。',
+    en: 'This tier\'s idle-thinking threshold (tokens); 0 = off for the tier. Defaults: token 2500 / coding·free 4000.',
+  },
+  idleThinkingReset: { 'zh-CN': '恢复默认', en: 'Reset' },
+
   // Rate-limit status chips in the session-info panel (RPM row + toast).
   rateBackoff: { 'zh-CN': '退避中', en: 'Backoff' },
   rateQueued: { 'zh-CN': '排队', en: 'Queued' },

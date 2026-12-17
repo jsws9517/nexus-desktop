@@ -14,6 +14,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, extname, isAbsolute, join, normalize, sep } from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { MAX_IDLE_THINKING } from '../shared/spend-policy.js';
 import type { WorkerHost } from '../main/worker-host.js';
 import type { SessionWorkers, OpenTabInfo } from '../main/session-workers.js';
 import type { RateLimitRegistry } from '../main/rate-limit-registry.js';
@@ -941,6 +942,47 @@ export function registerIpc(ctx: IpcContext): void {
       }
       if (!patch.turns && !patch.subAgentTurns) return { ok: false };
       ctx.setSpendModeRelax(patch);
+      return { ok: true };
+    },
+  );
+  // Idle-thinking override (desktop.json `spendMode`): per-tier thresholds
+  // (0 = that tier off) + master off-switch. Persisted by the settings page;
+  // the worker applies it in getSpendContext mtime-cached, so a write takes
+  // effect on the NEXT turn with no worker restart.
+  ipcMain.handle(
+    CHANNELS.getIdleThinkingConfig,
+    (): { ok: boolean; perTier: Partial<Record<string, number>>; enabled: boolean } => {
+      return {
+        ok: true,
+        perTier: ctx.getIdleThinkingPerTier(),
+        enabled: ctx.getIdleWarningEnabled(),
+      };
+    },
+  );
+  ipcMain.handle(
+    CHANNELS.setIdleThinkingPerTier,
+    (_e, p: { mode?: unknown; tokens?: unknown }): { ok: boolean } => {
+      if (typeof p?.mode !== 'string' || !p.mode) return { ok: false };
+      const tokens = p.tokens; // number or null (clear the tier override)
+      if (tokens !== null && tokens !== undefined) {
+        if (
+          typeof tokens !== 'number' ||
+          !Number.isFinite(tokens) ||
+          tokens < 0 ||
+          tokens > MAX_IDLE_THINKING
+        ) {
+          return { ok: false };
+        }
+      }
+      ctx.setIdleThinkingPerTier(p.mode, tokens === undefined ? null : (tokens as number));
+      return { ok: true };
+    },
+  );
+  ipcMain.handle(
+    CHANNELS.setIdleWarningEnabled,
+    (_e, enabled: unknown): { ok: boolean } => {
+      if (typeof enabled !== 'boolean') return { ok: false };
+      ctx.setIdleWarningEnabled(enabled);
       return { ok: true };
     },
   );

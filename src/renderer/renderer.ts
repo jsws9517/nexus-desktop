@@ -687,6 +687,11 @@ declare global {
       getSpendMode(): Promise<{ default: string; providers: Record<string, { mode: string; host?: string; updatedAt?: string }> }>;
       setSpendModeDefault(mode: string): Promise<{ ok: boolean }>;
       setProviderSpendMode(provider: string, host: string, mode: string | null): Promise<{ ok: boolean }>;
+      // Idle-thinking override (desktop.json `spendMode`): per-tier thresholds
+      // (0 = that tier off) + master off-switch.
+      getIdleThinkingConfig(): Promise<{ ok: boolean; perTier: Partial<Record<string, number>>; enabled: boolean }>;
+      setIdleThinkingPerTier(mode: string, tokens: number | null): Promise<{ ok: boolean }>;
+      setIdleWarningEnabled(enabled: boolean): Promise<{ ok: boolean }>;
       blacklistRead(): Promise<Record<string, Record<string, string>>>;
       blacklistWrite(data: Record<string, Record<string, string>>): Promise<void>;
       // T6 automation control plane (main-process owned).
@@ -8815,6 +8820,11 @@ function buildSpendModeSection(container: HTMLElement): void {
   list.className = 'spend-providers';
   block.appendChild(list);
 
+  // Idle-thinking warning override: a per-tier threshold + a master
+  // off-switch, persisted to desktop.json `spendMode` and applied on the next
+  // turn. Lives in the spend section because it is a spend-policy knob.
+  buildIdleThinkingBlock(block);
+
   container.appendChild(block);
 
   void window.nexusDesktop.getSpendMode().then((st) => {
@@ -8851,6 +8861,85 @@ function buildSpendModeSection(container: HTMLElement): void {
       list.appendChild(prow);
     }
   }).catch(() => {});
+}
+
+/**
+ * Idle-thinking warning override (desktop.json `spendMode`): a master off-switch
+ * plus a per-tier threshold. Persisted via the idle-thinking IPC channels and
+ * applied on the next turn by the worker's `getSpendContext`. The three tier
+ * inputs are greyed (but keep their values) whenever the master switch is off,
+ * so the user can re-enable without losing what they typed.
+ */
+function buildIdleThinkingBlock(container: HTMLElement): void {
+  container.querySelector('#idle-thinking-block')?.remove();
+  const block = document.createElement('div');
+  block.id = 'idle-thinking-block';
+
+  // One input row per tier; a stored value is used, otherwise the tier default
+  // is shown (an unset tier has no override key yet, so the display is a hint
+  // only — the key is written only when the user actually changes the value).
+  const TIERS: Array<{ value: string; label: string; def: number }> = [
+    { value: 'token', label: t('spendModeToken'), def: 2500 },
+    { value: 'coding', label: t('spendModeCoding'), def: 4000 },
+    { value: 'free', label: t('spendModeFree'), def: 4000 },
+  ];
+  // Keep in sync with shared/spend-policy MAX_IDLE_THINKING (the authoritative
+  // clamp lives server-side; this is only the input's display ceiling).
+  const MAX = 1_000_000;
+
+  const cfgPromise = window.nexusDesktop.getIdleThinkingConfig();
+
+  const sub = document.createElement('div');
+  sub.className = 'settings-section-title';
+  sub.style.marginTop = '14px';
+  sub.textContent = t('idleThinkingSection');
+  block.appendChild(sub);
+
+  const tierInputs: Array<HTMLInputElement> = [];
+  const setInputsDisabled = (off: boolean): void => {
+    for (const el of tierInputs) el.disabled = off;
+  };
+  void cfgPromise.then((c) => setInputsDisabled(!c.enabled));
+
+  buildToggle(
+    t('idleThinkingMaster'),
+    t('idleThinkingMasterHint'),
+    cfgPromise.then((c) => c.enabled),
+    (v) =>
+      window.nexusDesktop
+        .setIdleWarningEnabled(v)
+        .then(() => {
+          setInputsDisabled(!v);
+        }),
+    block,
+  );
+
+  for (const tier of TIERS) {
+    const row = buildNumberRow(
+      `${t('idleThinkingTier')}（${tier.label}）`,
+      t('idleThinkingTierHint'),
+      0,
+      MAX,
+      cfgPromise.then((c) => c.perTier[tier.value] ?? tier.def),
+      (v) => window.nexusDesktop.setIdleThinkingPerTier(tier.value, v),
+    );
+    const input = row.querySelector('input') as HTMLInputElement | null;
+    if (input) tierInputs.push(input);
+    // "Reset to default" clears this tier's override key (back to the tier
+    // default) and re-seeds the input to that default.
+    const reset = document.createElement('button');
+    reset.className = 'spend-clear-btn';
+    reset.textContent = t('idleThinkingReset');
+    reset.addEventListener('click', () => {
+      void window.nexusDesktop.setIdleThinkingPerTier(tier.value, null).then(() => {
+        if (input) input.value = String(tier.def);
+      });
+    });
+    row.appendChild(reset);
+    block.appendChild(row);
+  }
+
+  container.appendChild(block);
 }
 
 /**

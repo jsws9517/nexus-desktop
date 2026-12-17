@@ -352,6 +352,18 @@ const api = {
     }>,
   setSpendModeRelax: (r: { turns?: number; subAgentTurns?: number }) =>
     ipcRenderer.invoke('nexus:setSpendModeRelax', r) as Promise<{ ok: boolean }>,
+  // Idle-thinking override (desktop.json `spendMode`): per-tier thresholds
+  // (0 = that tier off) + master off-switch.
+  getIdleThinkingConfig: () =>
+    ipcRenderer.invoke('nexus:getIdleThinkingConfig') as Promise<{
+      ok: boolean;
+      perTier: Partial<Record<string, number>>;
+      enabled: boolean;
+    }>,
+  setIdleThinkingPerTier: (mode: string, tokens: number | null) =>
+    ipcRenderer.invoke('nexus:setIdleThinkingPerTier', { mode, tokens }) as Promise<{ ok: boolean }>,
+  setIdleWarningEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke('nexus:setIdleWarningEnabled', enabled) as Promise<{ ok: boolean }>,
 
   // Multi-tab: per-session worker lifecycle.
   openSession: (sessionId: string, cwd?: string) =>

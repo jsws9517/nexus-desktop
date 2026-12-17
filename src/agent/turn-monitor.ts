@@ -208,8 +208,15 @@ export class TurnMonitor {
       prefixLoop = share >= this.opts.loopHeadDominance;
     }
     const loop = exactLoop || prefixLoop;
+    // An idle threshold of 0 (the per-tier off value or the master off-switch)
+    // disables the idle reminder for this turn: `0` would otherwise match
+    // `thinkingTokens >= 0` on the very first token. The loop guard above is
+    // independent and stays on regardless.
     const idle =
-      !loop && this.sinceProgressChars > 0 && thinkingTokens >= this.opts.idleThinkingTokens;
+      !loop &&
+      this.opts.idleThinkingTokens > 0 &&
+      this.sinceProgressChars > 0 &&
+      thinkingTokens >= this.opts.idleThinkingTokens;
     const stalled = (loop || idle) && !this.stallFired;
     const verdict: ThinkingStall = {
       stalled,

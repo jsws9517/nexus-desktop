@@ -27,6 +27,10 @@ import { join } from 'node:path';
 import type { ResourceMonitor } from './resource-monitor.js';
 import { clampPermissionTimeoutMs } from '../shared/permission-timeout.js';
 import {
+  clampIdleThinking,
+  normalizeIdleThinkingPerTier,
+} from '../shared/spend-policy.js';
+import {
   clampSidebarWidth,
   clampWorkbenchShare,
   WORKBENCH_SHARE_DEFAULT,
@@ -86,6 +90,10 @@ interface DesktopStateData {
     providers?: Record<string, { mode?: string; host?: string; updatedAt?: string }>;
     /** Unattended-coding relaxation floors (optional override). */
     relax?: { turns?: number; subAgentTurns?: number };
+    /** Per-tier idle-thinking threshold override; a value of 0 = that tier off. */
+    idleThinkingTokens?: Partial<Record<string, number>>;
+    /** Master switch for the idle-thinking warning; absent = on (true). */
+    idleWarningEnabled?: boolean;
   };
   // H2: how long an unanswered permission card may wait (ms) before it
   // auto-denies. Read by the worker (src/agent/desktop-config.ts) with an
@@ -164,6 +172,14 @@ export interface DesktopStateAccess {
   setProviderSpendMode(provider: string, host: string, mode: string | null): void;
   /** Unattended-coding relaxation floors (desktop.json `spendMode.relax`). */
   setSpendModeRelax(r: { turns?: number; subAgentTurns?: number }): void;
+  /** Per-tier idle-thinking threshold override (desktop.json
+   *  `spendMode.idleThinkingTokens`); `{}` when none configured. */
+  getIdleThinkingPerTier(): Partial<Record<string, number>>;
+  /** Set or clear one tier's idle-thinking threshold (`null` clears it). */
+  setIdleThinkingPerTier(mode: string, tokens: number | null): void;
+  /** Master switch for the idle-thinking warning; absent = on (true). */
+  getIdleWarningEnabled(): boolean;
+  setIdleWarningEnabled(enabled: boolean): void;
   /** H2: permission-card timeout (ms); absent/invalid → 10-minute default. */
   getPermissionTimeoutMs(): number;
   setPermissionTimeoutMs(ms: number): void;
@@ -243,6 +259,24 @@ export function createDesktopState(): DesktopStateStore {
       finally { try { rmSync(tmp, { force: true }); } catch { /* ignore */ } }
     }
     cachedMtime = fileMtime();
+  };
+
+  /**
+   * The optional spendMode sub-keys that must survive EVERY spendMode write:
+   * a rebuild that omits one silently loses the override (the same lost-field
+   * class the `relax` preserve-guards already cover). Only fields actually
+   * present on `s` are returned, so a fresh record writes a minimal section.
+   */
+  const pickSpendOverrideFields = (
+    s: DesktopStateData['spendMode'],
+  ): Partial<NonNullable<DesktopStateData['spendMode']>> => {
+    const out: Partial<NonNullable<DesktopStateData['spendMode']>> = {};
+    if (s?.relax) out.relax = s.relax;
+    if (s?.idleThinkingTokens && Object.keys(s.idleThinkingTokens).length > 0) {
+      out.idleThinkingTokens = s.idleThinkingTokens;
+    }
+    if (typeof s?.idleWarningEnabled === 'boolean') out.idleWarningEnabled = s.idleWarningEnabled;
+    return out;
   };
 
   const load = (): DesktopStateData => {
@@ -497,8 +531,8 @@ export function createDesktopState(): DesktopStateStore {
           v: 1,
           default: typeof mode === 'string' && mode ? mode : 'token',
           providers: s?.providers ?? {},
-          // Preserve the optional relax override across a default write.
-          ...(s?.relax ? { relax: s.relax } : {}),
+          // Preserve the optional override sub-keys across a default write.
+          ...pickSpendOverrideFields(s),
         },
       });
     },
@@ -517,8 +551,8 @@ export function createDesktopState(): DesktopStateStore {
           v: 1,
           default: typeof s?.default === 'string' ? s.default : 'token',
           providers,
-          // Preserve the optional relax override across a provider-mode write.
-          ...(s?.relax ? { relax: s.relax } : {}),
+          // Preserve the optional override sub-keys across a provider-mode write.
+          ...pickSpendOverrideFields(s),
         },
       });
     },
@@ -533,7 +567,59 @@ export function createDesktopState(): DesktopStateStore {
           v: 1,
           default: typeof s?.default === 'string' ? s.default : 'token',
           providers: s?.providers ?? {},
+          // Preserve the other override sub-keys; this write's relax wins.
+          ...pickSpendOverrideFields(s),
           relax: next,
+        },
+      });
+    },
+    getIdleThinkingPerTier(): Partial<Record<string, number>> {
+      // Normalize through the shared helper so a hand-edited desktop.json can
+      // never smuggle an out-of-range threshold into the worker.
+      return normalizeIdleThinkingPerTier(read().spendMode?.idleThinkingTokens) ?? {};
+    },
+    setIdleThinkingPerTier(mode: string, tokens: number | null): void {
+      if (typeof mode !== 'string' || !mode) return;
+      const s = read().spendMode;
+      // Copy only well-formed numeric entries (the field is a Partial index
+      // signature, so individual values may be undefined).
+      const perTier: Record<string, number> = {};
+      for (const [k, v] of Object.entries(s?.idleThinkingTokens ?? {})) {
+        if (typeof v === 'number' && Number.isFinite(v)) perTier[k] = v;
+      }
+      if (tokens === null || tokens === undefined) {
+        delete perTier[mode];
+      } else {
+        const clamped = clampIdleThinking(tokens);
+        if (clamped === undefined) return; // invalid -> leave the record untouched
+        perTier[mode] = clamped;
+      }
+      const cleaned = Object.keys(perTier).length > 0 ? perTier : undefined;
+      write({
+        spendMode: {
+          v: 1,
+          default: typeof s?.default === 'string' ? s.default : 'token',
+          providers: s?.providers ?? {},
+          // Preserve the other sub-keys; this write's per-tier map wins.
+          ...pickSpendOverrideFields(s),
+          idleThinkingTokens: cleaned,
+        },
+      });
+    },
+    getIdleWarningEnabled(): boolean {
+      // Opt-out: absent means the warning is enabled; only an explicit false
+      // turns it off (mirrors renderPdfQa / linuxClipboard).
+      return read().spendMode?.idleWarningEnabled !== false;
+    },
+    setIdleWarningEnabled(enabled: boolean): void {
+      const s = read().spendMode;
+      write({
+        spendMode: {
+          v: 1,
+          default: typeof s?.default === 'string' ? s.default : 'token',
+          providers: s?.providers ?? {},
+          ...pickSpendOverrideFields(s),
+          idleWarningEnabled: enabled,
         },
       });
     },

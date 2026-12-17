@@ -158,6 +158,12 @@ export const CHANNELS = {
   getSpendMode: 'nexus:getSpendMode',
   setSpendModeDefault: 'nexus:setSpendModeDefault',
   setProviderSpendMode: 'nexus:setProviderSpendMode',
+  // Idle-thinking override (desktop.json `spendMode`): per-tier thresholds +
+  // master off-switch. The worker applies them in getSpendContext; the
+  // settings page persists via these channels.
+  getIdleThinkingConfig: 'nexus:getIdleThinkingConfig',
+  setIdleThinkingPerTier: 'nexus:setIdleThinkingPerTier',
+  setIdleWarningEnabled: 'nexus:setIdleWarningEnabled',
 
   // Native packages (desktop-owned installers, e.g. pdf-qa). Status + install
   // + the pdf-qa feature switch (persisted in desktop.json).

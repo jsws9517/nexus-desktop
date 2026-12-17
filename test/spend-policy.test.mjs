@@ -26,6 +26,11 @@ const {
   isSpendMode,
   resolveSpendPolicy,
   describeSpendPolicy,
+  clampIdleThinking,
+  normalizeIdleThinkingPerTier,
+  resolveIdleThinking,
+  MAX_IDLE_THINKING,
+  IDLE_THINKING_DISABLED,
 } = await import(pathToFileURL(join(dist, 'shared', 'spend-policy.js')));
 
 const store = await import(pathToFileURL(join(dist, 'agent', 'spend-mode-store.js')));
@@ -285,4 +290,46 @@ test('applySpendScale: a zero base budget stays zero; bad scale falls back to 1'
 // ---------------------------------------------------------------------------
 test('store: seeded sandbox desktop.json present (sanity)', () => {
   assert.ok(existsSync(desktopPath()));
+});
+
+// ---------------------------------------------------------------------------
+// Idle-thinking override knobs (per-tier threshold + master off-switch)
+// ---------------------------------------------------------------------------
+
+test('clampIdleThinking: finite non-negative values clamp; garbage -> undefined', () => {
+  assert.equal(clampIdleThinking(0), 0); // 0 is a meaningful value (off)
+  assert.equal(clampIdleThinking(4000), 4000);
+  assert.equal(clampIdleThinking(4000.4), 4000);
+  assert.equal(clampIdleThinking(9_999_999), MAX_IDLE_THINKING); // capped
+  assert.equal(clampIdleThinking(-1), undefined);
+  assert.equal(clampIdleThinking(NaN), undefined);
+  assert.equal(clampIdleThinking('4000'), undefined);
+  assert.equal(clampIdleThinking(undefined), undefined);
+});
+
+test('normalizeIdleThinkingPerTier: keeps valid tiers, drops garbage + unknown keys', () => {
+  assert.deepEqual(normalizeIdleThinkingPerTier(undefined), undefined);
+  assert.deepEqual(normalizeIdleThinkingPerTier({}), undefined);
+  assert.deepEqual(normalizeIdleThinkingPerTier({ token: 8000, coding: 0, free: 16000 }), {
+    token: 8000,
+    coding: 0,
+    free: 16000,
+  });
+  // Unknown tier keys are dropped; an invalid value omits that tier only.
+  assert.deepEqual(normalizeIdleThinkingPerTier({ token: 8000, bogus: 1, free: -3 }), {
+    token: 8000,
+  });
+  // All garbage -> undefined (nothing configured).
+  assert.deepEqual(normalizeIdleThinkingPerTier({ free: -3, bogus: 1 }), undefined);
+});
+
+test('resolveIdleThinking: master off > per-tier value > tier default', () => {
+  // master off always wins, even when a per-tier value is set
+  assert.equal(resolveIdleThinking('coding', { coding: 16000 }, false), IDLE_THINKING_DISABLED);
+  // per-tier value wins over the default (incl. the 0 off value)
+  assert.equal(resolveIdleThinking('coding', { coding: 16000 }, true), 16000);
+  assert.equal(resolveIdleThinking('coding', { coding: 0 }, true), 0);
+  // absent per-tier -> the tier default
+  assert.equal(resolveIdleThinking('token', {}, true), SPEND_POLICIES.token.idleThinkingTokens);
+  assert.equal(resolveIdleThinking('free', undefined, undefined), SPEND_POLICIES.free.idleThinkingTokens);
 });

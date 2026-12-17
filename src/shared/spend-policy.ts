@@ -164,6 +164,88 @@ export function resolveRelaxedSubAgentTurns(policy: SpendPolicy, override?: numb
   return typeof override === 'number' && Number.isFinite(override) && override > 0 ? override : base;
 }
 
+// ---------------------------------------------------------------------------
+// Idle-thinking threshold overrides (desktop.json `spendMode`).
+//
+// Two independent knobs let the user quiet the WARN-ONLY idle-thinking
+// reminder without touching the loop guard (which stays on for every tier):
+//
+//   1. Per-tier threshold `idleThinkingTokens` (Partial<Record<SpendMode, number>>):
+//      raise a tier's threshold above its default so a longer-but-legitimate
+//      silent-thought span no longer warns. A value of `0` on a tier is the
+//      IMPLICIT off-switch for that tier (the value class doubles as "stop the
+//      reminder"), falling through to `resolveSpendPolicy(tier)` when absent.
+//   2. Master switch `idleWarningEnabled` (boolean, absent = true): a global
+//      kill-switch that turns the idle warning off across ALL tiers at once,
+//      taking precedence over the per-tier values.
+//
+// Both are resolved to a single effective number in `resolveIdleThinking`:
+//   master off -> 0 (off); else the tier's per-tier override (0 -> off);
+//   else the tier default. The TurnMonitor treats 0 as "never flag idle"
+//   (see the `> 0` guard in its checkStall), so every off-path funnels to 0.
+//
+// Pure, no Node APIs: shared by the main process (settings accessor), the
+// worker (spend-context resolver) and the renderer (settings UI).
+// ---------------------------------------------------------------------------
+
+/** Sentinel: a value of `0` (or the master switch off) disables the idle warning. */
+export const IDLE_THINKING_DISABLED = 0;
+/** Loose ceiling: ~1M tokens of silent thinking; anything larger is a misconfiguration. */
+export const MAX_IDLE_THINKING = 1_000_000;
+
+/**
+ * Clamp a single idle-thinking threshold. `0` is a meaningful value (off);
+ * a finite positive number is rounded and capped at MAX_IDLE_THINKING;
+ * anything else (absent / NaN / negative / non-number) yields `undefined`
+ * so the caller falls back to the tier default.
+ */
+export function clampIdleThinking(v: unknown): number | undefined {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+  if (v < 0) return undefined;
+  return Math.min(MAX_IDLE_THINKING, Math.round(v));
+}
+
+/**
+ * Normalize a per-tier override block from desktop.json
+ * (`spendMode.idleThinkingTokens`). Unknown tier keys are dropped, each
+ * present tier is clamped via {@link clampIdleThinking}; invalid values are
+ * omitted so they fall through to the tier default. Returns `undefined`
+ * when no tier survives normalization.
+ */
+export function normalizeIdleThinkingPerTier(
+  raw: unknown,
+): Partial<Record<SpendMode, number>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Partial<Record<SpendMode, number>> = {};
+  for (const mode of SPEND_MODES) {
+    const clamped = clampIdleThinking((raw as Record<string, unknown>)[mode]);
+    if (clamped !== undefined) out[mode] = clamped;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Resolve the EFFECTIVE idle-thinking threshold for a tier, applying the two
+ * knobs in precedence order:
+ *   1. master switch off (`enabled === false`) -> `IDLE_THINKING_DISABLED`;
+ *   2. the tier's per-tier override (`perTier[mode]`, `0` -> off);
+ *   3. the tier's built-in default.
+ *
+ * The TurnMonitor's `checkStall` treats the returned `0` as "never flag
+ * idle" (the loop guard is independent and unaffected).
+ */
+export function resolveIdleThinking(
+  mode: SpendMode,
+  perTier?: Partial<Record<SpendMode, number>>,
+  enabled?: boolean,
+): number {
+  const base = SPEND_POLICIES[mode]?.idleThinkingTokens ?? SPEND_POLICIES[DEFAULT_SPEND_MODE].idleThinkingTokens;
+  if (enabled === false) return IDLE_THINKING_DISABLED;
+  const tier = perTier?.[mode];
+  if (typeof tier === 'number' && Number.isFinite(tier)) return tier; // 0 -> disabled for this tier
+  return base;
+}
+
 /** Human-readable short label per tier (renderer chip). */
 export const SPEND_MODE_LABEL: Record<SpendMode, string> = {
   token: 'Token',

@@ -37,6 +37,12 @@ export interface SpendModeState {
   v?: number;
   default?: SpendMode;
   providers?: Record<string, SpendModeEntry>;
+  /** Unattended-coding relaxation floors (optional override). */
+  relax?: { turns?: number; subAgentTurns?: number };
+  /** Per-tier idle-thinking threshold override; 0 = that tier off. */
+  idleThinkingTokens?: Partial<Record<SpendMode, number>>;
+  /** Master switch for the idle-thinking warning; absent = on. */
+  idleWarningEnabled?: boolean;
 }
 
 export type SpendSource = 'manual' | 'default';
@@ -101,6 +107,21 @@ function sectionOf(file: Record<string, unknown>): SpendModeState {
   const v = file.spendMode;
   if (v && typeof v === 'object' && !Array.isArray(v)) return v as SpendModeState;
   return {};
+}
+
+/**
+ * The optional spendMode sub-keys that must survive a section REBUILD: a
+ * write that reconstructs the section from scratch and drops one of these
+ * silently loses the override (the same lost-field class the main-process
+ * `desktop-state.ts` guards with `pickSpendOverrideFields`). `writeProviderMode`
+ * preserves them via a full spread; `writeDefaultMode` rebuilds and needs this.
+ */
+function pickSpendOverrideSubKeys(section: SpendModeState): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (section.relax !== undefined) out.relax = section.relax;
+  if (section.idleThinkingTokens !== undefined) out.idleThinkingTokens = section.idleThinkingTokens;
+  if (section.idleWarningEnabled !== undefined) out.idleWarningEnabled = section.idleWarningEnabled;
+  return out;
 }
 
 export function readSpendModeState(): SpendModeState {
@@ -205,6 +226,8 @@ export function writeDefaultMode(mode: SpendMode): WriteResult {
     v: 1,
     default: mode,
     providers: section.providers ?? {},
+    // Preserve the optional override sub-keys across a default write.
+    ...pickSpendOverrideSubKeys(section),
   };
   try {
     atomicWrite(file);

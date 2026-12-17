@@ -16,7 +16,8 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { clampPermissionTimeoutMs } from '../shared/permission-timeout.js';
-import type { SpendModeOverride } from '../shared/spend-policy.js';
+import type { SpendMode, SpendModeOverride } from '../shared/spend-policy.js';
+import { normalizeIdleThinkingPerTier } from '../shared/spend-policy.js';
 import { normalizeRunContinuity, type RunContinuitySettings } from '../shared/run-policy.js';
 
 // Resolved at call time so tests can point NEXUS_CONFIG_DIR at a temp dir.
@@ -106,6 +107,30 @@ export function readSpendModeOverride(): { relax?: SpendModeOverride } {
     out.subAgentTurns = Math.round(r.subAgentTurns);
   }
   return { relax: out.turns !== undefined || out.subAgentTurns !== undefined ? out : undefined };
+}
+
+/**
+ * Idle-thinking override knobs: desktop.json `spendMode.idleThinkingTokens`
+ * (per-tier thresholds, a value of 0 = that tier off) +
+ * `spendMode.idleWarningEnabled` (master off-switch, absent = on).
+ *
+ * Applied in `getSpendContext` (service.ts); both are normalized through the
+ * shared spend-policy helpers so a hand-edited desktop.json can never smuggle
+ * an out-of-range threshold into the worker. `enabled` is `true|false|
+ * undefined`; only an explicit `false` turns the warning off globally.
+ */
+export function readIdleThinkingOverride(): {
+  perTier?: Partial<Record<SpendMode, number>>;
+  enabled?: boolean;
+} {
+  const spendMode = readCached().spendMode;
+  if (!spendMode || typeof spendMode !== 'object' || Array.isArray(spendMode)) {
+    return {};
+  }
+  const s = spendMode as Record<string, unknown>;
+  const perTier = normalizeIdleThinkingPerTier(s.idleThinkingTokens);
+  const enabled = typeof s.idleWarningEnabled === 'boolean' ? s.idleWarningEnabled : undefined;
+  return { perTier, enabled };
 }
 
 /**
