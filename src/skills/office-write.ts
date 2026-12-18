@@ -233,6 +233,9 @@ export const OFFICE_WRITE_TOOL_DEFS: ToolDef[] = [
     name: 'pptx.write',
     description:
       'Write a .pptx presentation (title slide + content slides with bullets) to a file. ' +
+      'Use this for NEW decks or for regenerating a deck from a slide list. To beautify, re-layout, or ' +
+      'edit an EXISTING .pptx in place (slide 2 of a report, tighter typography, card spacing, aligned ' +
+      'shapes), load the office-tools skill first and run its pptx-layout workflow against the current file. ' +
       'Requires the office-write native package. ' +
       'Returns a ppt artifact with the written file path for preview.',
     inputSchema: PPTX_WRITE_SCHEMA,
@@ -312,7 +315,16 @@ export async function callOfficeWriteTool(
       await mod.writePptx(slides, output);
       const pptSize = statSync(output).size;
       if (pptSize === 0) throw new Error('pptx.write produced a 0-byte file');
-      return officeArtifact('ppt', 'Presentation written', 'pptx.write', { path: output, slideCount: slides.length, size: pptSize }, output);
+      return officeArtifact('ppt', 'Presentation written', 'pptx.write', {
+        path: output,
+        slideCount: slides.length,
+        size: pptSize,
+        qaHint:
+          'Visual QA: render_inspect({ source:"file", path:<this .pptx>, kind:"pptx" }) — the deck is ' +
+          'measured slide-by-slide through its paged .pptx__slide preview (slide rule pack: out-of-bounds, ' +
+          'overlap, tiny fonts, missing titles). For beautifying or re-laying out an EXISTING .pptx, load ' +
+          'the office-tools skill and run its pptx-layout workflow, then re-inspect the saved file.',
+      }, output);
     }
     if (name === 'pdf.write') {
       await mod.writePdf(a.content, output);

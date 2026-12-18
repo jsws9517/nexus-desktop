@@ -561,12 +561,33 @@ test('the data tools are surfaced by routing keywords alone', () => {
     ['分析一下 data.csv 的销售额', ['sheet.read', 'sheet.analyze']],
     ['把这个 excel 做个图表', ['sheet.read', 'bi.chart']],
     ['算一下 csv 的平均值', ['sheet.analyze']],
+    ['帮我美化这个 PPT 的排版', ['pptx.write', 'slides.write', 'skills_search']],
+    ['完善一页 PPT 内容呈现与排版', ['pptx.write', 'skills_search']],
+    ['编辑现有 pptx 文件并调整版式', ['pptx.write', 'skills_search']],
   ];
   for (const [prompt, expected] of cases) {
     const sel = names(selectTools(pool, { input: prompt, used: new Set() }));
     for (const tool of expected) {
       assert.ok(sel.includes(tool), `"${tool}" must surface for "${prompt}" without any prompt injection`);
     }
+  }
+});
+
+test('PPT layout prompts surface the MCP-injected render tool', () => {
+  // render_inspect ships through the hub's injected tool cache, not the
+  // worker registries, so the real pool is ALL_TOOL_DEFS + the hub's defs.
+  // `applyRouting` on the raw def mirrors service.ts's routing pass over the
+  // merged pool: the PPT keywords must carry the tool without prompt injection.
+  const renderDef = applyRouting([def('render_inspect')])[0];
+  const cases = [
+    '帮我美化这个 PPT 的排版',
+    '完善一页 PPT 内容呈现与排版',
+    '检查这个 pptx 幻灯片的排版溢出',
+  ];
+  for (const prompt of cases) {
+    const pool = [renderDef, ...deadFiller(20)];
+    const sel = names(selectTools(pool, { input: prompt, used: new Set() }));
+    assert.ok(sel.includes('render_inspect'), `"render_inspect" must surface for "${prompt}"`);
   }
 });
 

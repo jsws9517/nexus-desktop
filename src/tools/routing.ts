@@ -202,8 +202,23 @@ const DESKTOP_ROUTING: Record<string, ToolRouting> = {
 
   // T7 office write family
   'docx.write': { group: 'data', keywords: ['写word', '生成word', '写文档', '导出文档', 'word文档', 'docx', '写报告', '生成报告', 'office.write'] },
-  'pptx.write': { group: 'data', keywords: ['写ppt', '生成ppt', '写演示文稿', '导出ppt', 'powerpoint', 'pptx', '幻灯片', '生成幻灯片', 'office.write'] },
-  'slides.write': { group: 'data', keywords: ['写幻灯片', '生成幻灯片html', 'html幻灯片', '演示文稿html', 'slide', 'deck', 'presentation', 'slides', 'html ppt', 'office.write'] },
+  'pptx.write': {
+    group: 'data',
+    keywords: [
+      '写ppt', '生成ppt', '写演示文稿', '导出ppt', 'powerpoint', 'pptx', '幻灯片', '生成幻灯片',
+      '美化ppt', '美化幻灯片', '完善ppt', '完善幻灯片', '改ppt', '修改ppt', '编辑ppt', '编辑pptx',
+      '优化ppt', '优化幻灯片', '调整版式', '调整排版', '重排', '排版', '美化', 'presentation edit',
+      'edit ppt', 'edit pptx', 'beautify', 'layout', 'office.write',
+    ],
+  },
+  'slides.write': {
+    group: 'data',
+    keywords: [
+      '写幻灯片', '生成幻灯片html', 'html幻灯片', '演示文稿html', 'slide', 'deck', 'presentation',
+      'slides', 'html ppt', '美化html', '排版html', '优化html', '调整html排版', 'beautify', 'layout',
+      'office.write',
+    ],
+  },
   'pdf.write': { group: 'data', keywords: ['写pdf', '生成pdf', '导出pdf', 'pdf文档', 'pdf写入', 'office.write'] },
 
   // T7 office read family (doc-extract extractor; closes the "no docx reader"
@@ -224,7 +239,7 @@ const DESKTOP_ROUTING: Record<string, ToolRouting> = {
   render_inspect: {
     group: 'media',
     readOnly: true,
-    keywords: ['渲染', '布局', '溢出', '截断', '视觉验收', '美化', '对比度', '渲染检查', '截图验收', 'render', 'inspect', 'layout', 'overflow', 'visual qa'],
+    keywords: ['渲染', '布局', '溢出', '截断', '视觉验收', '美化', '对比度', '渲染检查', '截图验收', '排版', 'pptx', '幻灯片', '演示文稿', 'render', 'inspect', 'layout', 'overflow', 'visual qa'],
   },
   render_compare: {
     group: 'media',

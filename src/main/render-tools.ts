@@ -46,23 +46,26 @@ export interface RenderToolDef {
 }
 
 const PACK_ENUM = ['page', 'slide', 'chart', 'docx', 'pdf'];
+const KIND_ENUM = [...PACK_ENUM, 'pptx'];
 
 export const RENDER_TOOL_DEFS: RenderToolDef[] = [
   {
     name: 'render_inspect',
     description:
-      'Visually QA a rendered surface: HTML pages, slide decks, charts, .docx documents, ' +
-      'docx previews, and .pdf files (via the pdf-qa native package: the pdfjs text layer, ' +
-      'no pixels). ' +
+      'Visually QA a rendered surface: HTML pages, slide decks, .pptx presentations, charts, ' +
+      '.docx documents, docx previews, and .pdf files (via the pdf-qa native package: the pdfjs text ' +
+      'layer, no pixels). ' +
       'Renders it in an isolated offscreen window (except .pdf), runs the deterministic design-lint ' +
       'rule pack (overflow / contrast / tiny font / failed media / out-of-bounds / empty pages), ' +
       'captures a PNG screenshot, and returns a structured render artifact whose body holds ' +
       'ok/blocking/summary (error + warning counts with the top findings) / screenshotPath / ' +
       'ahash / fonts (injected @font-face families) / a repair hint. ' +
       'Use it to check layout (溢出/截断), readability (对比度/字号), and visual acceptance ' +
-      '(视觉验收) of generated HTML/decks. source=file accepts .html/.htm/.xhtml AND .docx ' +
+      '(视觉验收) of generated HTML/decks. source=file accepts .html/.htm/.xhtml, .docx, AND .pptx ' +
       '(inside an allowed root): a .docx is measured through its paged .docx__page preview ' +
-      '(sectPr page box + margins, explicit page breaks honored, docx rule pack by default). ' +
+      '(sectPr page box + margins, explicit page breaks honored, docx rule pack by default); a .pptx ' +
+      'is measured through its paged .pptx__slide preview (OOXML shape geometry, slide rule pack ' +
+      'by default), so beautification/typography fixes in an existing deck can be visually accepted. ' +
       'source=html takes the markup inline. capture defaults to true (screenshotPath in the result). ' +
       'fonts: pass absolute paths to woff2/ttf/otf files to inject as @font-face rules, ensuring ' +
       'deterministic text layout regardless of installed system fonts. ' +
@@ -82,22 +85,23 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
         source: {
           type: 'string',
           enum: ['file', 'html'],
-          description: "'file' renders a local .html/.htm, .docx, or .pdf path; 'html' renders an inline markup string.",
+          description: "'file' renders a local .html/.htm, .docx, .pptx, or .pdf path; 'html' renders an inline markup string.",
         },
         path: {
           type: 'string',
           description:
-            'Absolute .html/.htm/.xhtml, .docx, or .pdf file path (required when source=file). ' +
+            'Absolute .html/.htm/.xhtml, .docx, .pptx, or .pdf file path (required when source=file). ' +
             '.docx is measured through its paged preview (docx pack, sectPr page box). ' +
+            '.pptx is measured through its paged .pptx__slide preview (slide pack, OOXML shape geometry). ' +
             '.pdf is measured from its pdfjs text layer (pdf pack) when the pdf-qa package is installed.',
         },
         html: { type: 'string', description: 'Inline HTML markup (required when source=html).' },
         kind: {
           type: 'string',
-          enum: PACK_ENUM,
+          enum: KIND_ENUM,
           description:
-            'Content kind that picks the default rule pack and viewport (slide/pptx → 960×540; ' +
-            'docx → the .docx sectPr page box, A4 for inline HTML).',
+            'Content kind that picks the default rule pack and viewport (slide/pptx → the deck canvas; ' +
+            'docx → the .docx sectPr page box, A4 for inline HTML). `pptx` files default to this kind.',
         },
         pack: { type: 'string', enum: PACK_ENUM, description: 'Explicit rule pack override, wins over kind.' },
         width: { type: 'number', description: 'Measurement viewport width in CSS px (defaults per kind).' },

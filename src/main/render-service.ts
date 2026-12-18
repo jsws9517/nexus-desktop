@@ -192,6 +192,8 @@ interface ResolvedTarget {
   cacheIdentity?: string;
   /** True when the target was converted to a .docx__page paged preview. */
   docxPreview?: boolean;
+  /** True when the target was converted to a paged .pptx__slide QA preview. */
+  pptxPreview?: boolean;
   /**
    * PDF geometry mode: the .pdf is measured from its pdfjs text layer, not the
    * offscreen window. 'ready' = installed+enabled, run runPdfGeometry; 'fail'
@@ -332,11 +334,12 @@ class RenderServiceImpl {
     let resolved: ResolvedTarget | null = null;
     try {
       resolved = await this.resolveTarget(spec);
-      // A .docx preview / .pdf geometry target governs its own pack; default
-      // the kind so the docx / pdf rule pack applies unless the caller set one.
+      // A .docx / .pptx preview or .pdf geometry target governs its own pack;
+      // default the kind so the docx / pptx / pdf rule pack applies unless the
+      // caller set one.
       const run: RenderInspectSpec =
-        (resolved.docxPreview || resolved.geometryMode) && !spec.kind
-          ? { ...spec, kind: resolved.geometryMode ? 'pdf' : 'docx' }
+        (resolved.docxPreview || resolved.pptxPreview || resolved.geometryMode) && !spec.kind
+          ? { ...spec, kind: resolved.geometryMode ? 'pdf' : resolved.pptxPreview ? 'pptx' : 'docx' }
           : spec;
       // LRU cache hit: same content + params already rendered — skip work.
       // For pixels the screenshot from the original render is still valid
@@ -466,12 +469,37 @@ class RenderServiceImpl {
         }
         return target;
       }
+      if (ext === '.pptx') {
+        // Pptx QA path: parse the real .pptx (the preview pane's OOXML
+        // walker), build the paged .pptx__slide preview, and measure THAT —
+        // so the verdict is about the deliverable, not a re-interpretation.
+        const fs = await import('node:fs/promises');
+        const buf = await fs.readFile(real);
+        const { parsePptx } = await import('./preview-docs.js');
+        const { pptxPreviewHtml, PPTX_PAGE_SELECTOR } = await import('../shared/pptx-html.js');
+        const doc = await parsePptx(buf, real);
+        const preview = pptxPreviewHtml(doc);
+        const dir = INLINE_DIR();
+        await fs.mkdir(dir, { recursive: true });
+        const tempPath = join(dir, `pptx-${Date.now()}-${randomUUID().slice(0, 8)}.html`);
+        await fs.writeFile(tempPath, preview.html, 'utf-8');
+        return {
+          loadPath: tempPath,
+          tempPath,
+          result,
+          fileStat: { mtimeMs: st.mtimeMs, size: st.size },
+          cacheIdentity: real,
+          pptxPreview: true,
+          pageSelector: PPTX_PAGE_SELECTOR,
+          viewport: { width: preview.width, height: preview.height },
+        };
+      }
       if (!['.html', '.htm', '.xhtml'].includes(ext)) {
         throw new Error(
-          `only .html/.htm/.xhtml, .docx, and .pdf files can be rendered directly (got "${ext}"); ` +
+          `only .html/.htm/.xhtml, .docx, .pptx, and .pdf files can be rendered directly (got "${ext}"); ` +
           `pass html content with source=html. For .pdf install the pdf-qa native package ` +
           `(Settings → Native Packages → PDF QA); for other office deliverables QA the ` +
-          `inspectable side instead (docx.write / slides.write).`,
+          `inspectable side instead (docx.write / pptx.write / slides.write).`,
         );
       }
       return {
