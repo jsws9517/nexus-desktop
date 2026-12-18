@@ -10,6 +10,7 @@ import {
   PROVIDER_CATEGORIES,
   SIDEBAR_WIDTH_FALLBACK,
   SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_RATIO_MAX,
   stripProtocolXml,
   WORKBENCH_SHARE_DEFAULT,
 } from '../shared/constants.js';
@@ -633,6 +634,8 @@ declare global {
       setInputRows(rows: number): Promise<{ ok: boolean }>;
       getSidebarWidths(): Promise<{ left: number | null; right: number | null }>;
       setSidebarWidths(widths: { left?: number; right?: number }): Promise<{ ok: boolean }>;
+      getSidebarWidthMaxRatio(): Promise<number>;
+      setSidebarWidthMaxRatio(ratio: number): Promise<{ ok: boolean }>;
       getWorkbenchShare(): Promise<number>;
       setWorkbenchShare(pct: number): Promise<{ ok: boolean }>;
       readRecentLogs(maxLines?: number): Promise<string[]>;
@@ -9149,9 +9152,9 @@ function buildAppearanceSection(container?: HTMLElement): void {
     const widthInput = document.createElement('input');
     widthInput.type = 'number';
     widthInput.min = String(SIDEBAR_WIDTH_FALLBACK);
-    widthInput.max = String(SIDEBAR_WIDTH_MAX);
+    widthInput.max = String(sidebarMaxPx());
     widthInput.step = '1';
-    widthInput.value = String(SIDEBAR_WIDTH_FALLBACK);
+    widthInput.value = String(clampSidebarWidth(SIDEBAR_WIDTH_FALLBACK, sidebarMaxPx()));
     const widthText = document.createElement('span');
     widthText.textContent = labelText;
     widthLabel.appendChild(widthInput);
@@ -9168,7 +9171,7 @@ function buildAppearanceSection(container?: HTMLElement): void {
       .catch(() => { /* keep the fallback preview */ });
 
     widthInput.addEventListener('change', () => {
-      const val = clampSidebarWidth(parseInt(widthInput.value, 10));
+      const val = clampSidebarWidth(parseInt(widthInput.value, 10), sidebarMaxPx());
       widthInput.value = String(val);
       try { localStorage.setItem(key, String(val)); } catch { /* storage unavailable */ }
       apply();
@@ -9181,6 +9184,51 @@ function buildAppearanceSection(container?: HTMLElement): void {
   };
   buildWidthRow(t('leftPanelWidthLabel'), 'left', applyLsideWidth, LSIDE_W_KEY);
   buildWidthRow(t('rightPanelWidthLabel'), 'right', applyRsideWidth, RSIDE_W_KEY);
+
+  // Sidebar max-width ratio (percentage of viewport width).
+  const ratioRow = document.createElement('div');
+  ratioRow.className = 'startup-row';
+  const ratioLabel = document.createElement('label');
+  ratioLabel.className = 'startup-toggle';
+  const ratioInput = document.createElement('input');
+  ratioInput.type = 'range';
+  ratioInput.min = '2.5';
+  ratioInput.max = '9.0';
+  ratioInput.step = '0.1';
+  ratioInput.value = String(sidebarMaxRatio * 10);
+  const ratioText = document.createElement('span');
+  ratioText.textContent = t('sidebarMaxWidthRatioLabel');
+  ratioLabel.appendChild(ratioInput);
+  ratioLabel.appendChild(ratioText);
+  ratioRow.appendChild(ratioLabel);
+  target.appendChild(ratioRow);
+
+  void window.nexusDesktop
+    .getSidebarWidthMaxRatio()
+    .then((r) => {
+      sidebarMaxRatio = r;
+      ratioInput.value = String(r * 10);
+      applyLsideWidth();
+      applyRsideWidth();
+    })
+    .catch(() => {});
+
+  ratioInput.addEventListener('input', () => {
+    const val = parseInt(ratioInput.value, 10) / 10;
+    sidebarMaxRatio = Math.max(0.25, Math.min(0.9, val));
+    applyLsideWidth();
+    applyRsideWidth();
+  });
+  ratioInput.addEventListener('change', () => {
+    const val = parseInt(ratioInput.value, 10) / 10;
+    sidebarMaxRatio = Math.max(0.25, Math.min(0.9, val));
+    applyLsideWidth();
+    applyRsideWidth();
+    void window.nexusDesktop
+      .setSidebarWidthMaxRatio(sidebarMaxRatio)
+      .then(() => { settingsMsg.textContent = t('panelWidthsSaved'); })
+      .catch((err: unknown) => { settingsMsg.textContent = `⚠️ ${errText(err)}`; });
+  });
 
   // Lower-left workbench panel height share. Only the free vertical space is
   // divided, so the fixed header/search/pager rows keep their height; 100%
@@ -10385,6 +10433,10 @@ async function openPreviewPath(path: string): Promise<boolean> {
 // pointer, and the value persists to localStorage across restarts.
 const RSIDE_W_KEY = 'nexus.right-sidebar.width';
 const RSIDE_W_MIN = SIDEBAR_WIDTH_FALLBACK;
+let sidebarMaxRatio = SIDEBAR_WIDTH_RATIO_MAX;
+function sidebarMaxPx(): number {
+  return Math.floor(window.innerWidth * sidebarMaxRatio);
+}
 const RSIDE_W_MAX = SIDEBAR_WIDTH_MAX;
 
 /** Responsive cap on --rside-w, mirroring the CSS media rules: ≤1239 → 300
@@ -10392,7 +10444,8 @@ const RSIDE_W_MAX = SIDEBAR_WIDTH_MAX;
  *  preference is clamped down to it while the window stays narrow and
  *  restored when it widens again. */
 function rsideWidthCap(): number {
-  return window.innerWidth <= 1239 ? 300 : window.innerWidth <= 1440 ? 250 : RSIDE_W_MAX;
+  const maxPx = sidebarMaxPx();
+  return window.innerWidth <= 1239 ? Math.min(300, maxPx) : window.innerWidth <= 1440 ? Math.min(250, maxPx) : maxPx;
 }
 
 function applyRsideWidth(): void {
@@ -10464,7 +10517,8 @@ const LSIDE_W_MAX = SIDEBAR_WIDTH_MAX;
 
 /** Responsive cap on --sidebar-w (mirrors the right sidebar: ≤1440 → 250). */
 function lsideWidthCap(): number {
-  return window.innerWidth <= 1440 ? 250 : LSIDE_W_MAX;
+  const maxPx = sidebarMaxPx();
+  return window.innerWidth <= 1440 ? Math.min(250, maxPx) : maxPx;
 }
 
 function applyLsideWidth(): void {
@@ -10550,11 +10604,15 @@ applyWorkbenchShare();
 // starts from. On the first run after this setting was introduced (null), the
 // localStorage seed is migrated into desktop.json instead of being lost.
 void window.nexusDesktop
-  .getSidebarWidths()
+  .getSidebarWidthMaxRatio()
+  .then((ratio) => {
+    sidebarMaxRatio = ratio;
+    return window.nexusDesktop.getSidebarWidths();
+  })
   .then((w) => {
     const seed = (key: string): number => {
       try {
-        return clampSidebarWidth(parseInt(localStorage.getItem(key) ?? '', 10));
+        return clampSidebarWidth(parseInt(localStorage.getItem(key) ?? '', 10), sidebarMaxPx());
       } catch {
         return SIDEBAR_WIDTH_FALLBACK;
       }
@@ -10563,12 +10621,12 @@ void window.nexusDesktop
     if (w.left === null) {
       patch.left = seed(LSIDE_W_KEY);
     } else {
-      try { localStorage.setItem(LSIDE_W_KEY, String(clampSidebarWidth(w.left))); } catch { /* storage unavailable */ }
+      try { localStorage.setItem(LSIDE_W_KEY, String(clampSidebarWidth(w.left, sidebarMaxPx()))); } catch { /* storage unavailable */ }
     }
     if (w.right === null) {
       patch.right = seed(RSIDE_W_KEY);
     } else {
-      try { localStorage.setItem(RSIDE_W_KEY, String(clampSidebarWidth(w.right))); } catch { /* storage unavailable */ }
+      try { localStorage.setItem(RSIDE_W_KEY, String(clampSidebarWidth(w.right, sidebarMaxPx()))); } catch { /* storage unavailable */ }
     }
     if (patch.left !== undefined || patch.right !== undefined) {
       void window.nexusDesktop.setSidebarWidths(patch).catch(() => {});

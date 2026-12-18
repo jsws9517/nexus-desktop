@@ -58,6 +58,8 @@ interface DesktopStateData {
   // hand-edited file can never squash a panel.
   leftSidebarWidth?: number;
   rightSidebarWidth?: number;
+  // Maximum sidebar width as a fraction of the viewport width (0.25-0.9, default 0.66).
+  sidebarWidthMaxRatio?: number;
   // Lower-left workbench panel's share of the sidebar's free vertical space
   // (percent). Defaults to 75; reads clamp to 50–100.
   workbenchShare?: number;
@@ -132,6 +134,8 @@ export interface DesktopStateAccess {
    *  fallback range. */
   getSidebarWidths(): { left: number | null; right: number | null };
   setSidebarWidths(widths: { left?: number; right?: number }): void;
+  getSidebarWidthMaxRatio(): number;
+  setSidebarWidthMaxRatio(ratio: number): void;
   /** Workbench panel height share (50–100%, default 75). */
   getWorkbenchShare(): number;
   setWorkbenchShare(pct: number): void;
@@ -414,6 +418,14 @@ export function createDesktopState(): DesktopStateStore {
     setInputRows(rows: number): void {
       const clamped = Math.max(1, Math.min(20, Math.round(rows)));
       write({ inputRows: clamped });
+    },
+    getSidebarWidthMaxRatio(): number {
+      const v = read().sidebarWidthMaxRatio;
+      return typeof v === 'number' && v >= 0.25 && v <= 0.9 ? Math.round(v * 1000) / 1000 : 0.66;
+    },
+    setSidebarWidthMaxRatio(ratio: number): void {
+      const clamped = typeof ratio === 'number' && Number.isFinite(ratio) ? Math.max(0.25, Math.min(0.9, ratio)) : 0.66;
+      write({ sidebarWidthMaxRatio: clamped });
     },
     getSidebarWidths(): { left: number | null; right: number | null } {
       const data = read();

@@ -16,11 +16,14 @@ export const KEY_MASK = '••••••••••••';
  *  drag/typing ceiling. Both sidebars share the contract. */
 export const SIDEBAR_WIDTH_FALLBACK = 274;
 export const SIDEBAR_WIDTH_MAX = 720;
+/** Maximum sidebar width as a fraction of the viewport width. */
+export const SIDEBAR_WIDTH_RATIO_MAX = 0.66;
 
 /** Clamp a sidebar width to the safe range; non-finite input → fallback. */
-export function clampSidebarWidth(px: unknown): number {
+export function clampSidebarWidth(px: unknown, maxOverride?: number): number {
+  const max = typeof maxOverride === 'number' && Number.isFinite(maxOverride) ? maxOverride : SIDEBAR_WIDTH_MAX;
   const n = typeof px === 'number' && Number.isFinite(px) ? px : SIDEBAR_WIDTH_FALLBACK;
-  return Math.max(SIDEBAR_WIDTH_FALLBACK, Math.min(SIDEBAR_WIDTH_MAX, Math.round(n)));
+  return Math.max(SIDEBAR_WIDTH_FALLBACK, Math.min(max, Math.round(n)));
 }
 
 /** Lower-left workbench panel height share (percent of the sidebar's free

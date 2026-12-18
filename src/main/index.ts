@@ -1058,6 +1058,8 @@ app.whenReady().then(async () => {
       setInputRows: desktopState.setInputRows,
       getSidebarWidths: desktopState.getSidebarWidths,
       setSidebarWidths: desktopState.setSidebarWidths,
+      getSidebarWidthMaxRatio: desktopState.getSidebarWidthMaxRatio,
+      setSidebarWidthMaxRatio: desktopState.setSidebarWidthMaxRatio,
       getWorkbenchShare: desktopState.getWorkbenchShare,
       setWorkbenchShare: desktopState.setWorkbenchShare,
       getMaxTabs: desktopState.getMaxTabs,

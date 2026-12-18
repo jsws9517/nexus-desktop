@@ -777,6 +777,14 @@ export function registerIpc(ctx: IpcContext): void {
     return { ok: true };
   });
 
+  // Appearance: sidebar width max ratio (fraction of viewport width).
+  ipcMain.handle(CHANNELS.getSidebarWidthMaxRatio, (): number => ctx.getSidebarWidthMaxRatio());
+  ipcMain.handle(CHANNELS.setSidebarWidthMaxRatio, (_e, ratio: unknown): { ok: boolean } => {
+    if (!isFiniteNumber(ratio)) return { ok: false };
+    ctx.setSidebarWidthMaxRatio(ratio);
+    return { ok: true };
+  });
+
   // Appearance: initial left/right sidebar widths (desktop.json). The store
   // clamps to the safe fallback range; only finite numbers cross this channel.
   ipcMain.handle(CHANNELS.getSidebarWidths, (): { left: number | null; right: number | null } =>
