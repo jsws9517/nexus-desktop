@@ -27,14 +27,19 @@ import {
   type DocxPageBox,
   type ParsedDocument,
   type PptxDoc,
+  type PptxParagraph,
+  type PptxRun,
   type PptxShape,
+  type PptxShapeStyle,
   type PptxSlide,
+  type PptxTheme,
   type XlsxDoc,
   type XlsxSheet,
   DOCX_DEFAULT_PAGE,
   isDocKind,
   MAX_PPTX_IMAGE_BYTES,
   MAX_PPTX_IMAGE_BUDGET_BYTES,
+  MAX_PPTX_LIB_HTML_BYTES,
   MAX_PPTX_SHAPES,
   MAX_PPTX_SLIDES,
   MAX_XLSX_COLS,
@@ -44,6 +49,7 @@ import {
   PPTX_DEFAULT_SLIDE_W,
 } from '../shared/preview-docs.js';
 import { logger } from '../shared/logger.js';
+import { detectOfficeHd, exportPptxToPdf, type OfficeHdInfo } from './office-pdf.js';
 
 // ── XML helpers ─────────────────────────────────────────────────────────────
 
@@ -435,37 +441,207 @@ function xfrmGeometry(block: string): { x: number; y: number; cx: number; cy: nu
   return { x, y, cx, cy };
 }
 
-/** Paragraph text + the shape's dominant font size (pt; 0 = unknown). */
-function shapeParagraphs(block: string): { paragraphs: string[]; fontPt: number } {
-  const paras: string[] = [];
-  let fontPt = 0;
-  for (const pm of block.matchAll(/<a:p(?:\s[^>]*)?>[\s\S]*?<\/a:p>/g)) {
-    const p = pm[0];
-    const text = [...p.matchAll(/<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g)]
-      .map((m) => unescapeXml(m[1])).join('').trim();
-    if (text) paras.push(text);
-    if (!fontPt) {
-      // sz is in 1/100 pt units.
-      const sz = /<a:(?:rPr|defRPr|endParaRPr)\b[^>]*\bsz="(\d+)"/.exec(p)?.[1];
-      if (sz) fontPt = Math.round(Number(sz) / 10) / 10;
-    }
-  }
-  return { paragraphs: paras, fontPt };
+/** `a:solidFill` (or a fragment of one) → `#RRGGBB`, a sysClr fallback, or
+ *  a scheme-color name. `undefined` when no usable color is present. */
+function solidFillColor(fillXml: string | undefined): string | undefined {
+  if (!fillXml) return undefined;
+  const srgb = /<a:srgbClr val="([0-9a-fA-F]{6})"/.exec(fillXml)?.[1];
+  if (srgb) return `#${srgb.toUpperCase()}`;
+  const sys = /<a:sysClr val="[^"]+" lastClr="([0-9a-fA-F]{6})"/.exec(fillXml)?.[1];
+  if (sys) return `#${sys.toUpperCase()}`;
+  const scheme = /<a:schemeClr val="([a-zA-Z0-9]+)"/.exec(fillXml)?.[1];
+  if (scheme) return scheme === 'tx1' ? 'dk1' : scheme === 'tx2' ? 'lt1' : scheme;
+  return undefined;
 }
 
-/** Row-major cell text of a graphicFrame table; null for non-table frames
- *  (charts / diagrams). Multi-paragraph cells join with '\n'. */
-function tableRows(block: string): string[][] | null {
+/** One run's `a:rPr` (opening tag + body) → run-level formatting: size,
+ *  flags, color, latin typeface (falling back to the shape's defRPr /
+ *  endParaRPr font when the run does not set one). */
+function parseRunFormat(run: string, fallbackFont: string | undefined): Omit<PptxRun, 'text'> {
+  const m = /<a:rPr\b[^>]*>/.exec(run);
+  const attrs = m?.[0] ?? '';
+  const body = m ? run.slice(m.index + m[0].length).split('</a:rPr>')[0] : '';
+  const attr = (name: string): string | undefined =>
+    new RegExp(`\\b${name}="([^"]*)"`).exec(attrs)?.[1];
+  const out: Omit<PptxRun, 'text'> = {};
+  const sz = attr('sz');
+  if (sz && Number(sz) > 0) out.szPt = Math.round(Number(sz) / 10) / 10;
+  const b = attr('b');
+  if (b !== undefined && b !== '0') out.bold = true;
+  const i = attr('i');
+  if (i !== undefined && i !== '0') out.italic = true;
+  const u = attr('u');
+  if (u && u !== 'none') out.underline = true;
+  const strike = attr('strike');
+  if (strike && strike !== 'noStrike') out.strike = true;
+  const color = solidFillColor(
+    /<a:solidFill>[\s\S]*?<\/a:solidFill>|<a:solidFill\/>/.exec(body)?.[0],
+  );
+  if (color) out.color = color;
+  const font = /<a:latin typeface="([^"]+)"/.exec(body)?.[1] ?? fallbackFont;
+  if (font) out.font = font;
+  return out;
+}
+
+/** Paragraphs of a shape text body (`a:txBody`). `paragraphs` is the
+ *  legacy plain-text list; `paras` (rich runs + alignment / bullets) is
+ *  only emitted when the XML actually carries that information. */
+function shapeRichParas(
+  block: string,
+  cxEmu: number,
+): { paragraphs: string[]; fontPt: number; paras?: PptxParagraph[] } {
+  const paragraphs: string[] = [];
+  const rich: PptxParagraph[] = [];
+  const fallbackFont =
+    /<a:defRPr\b[^>]*>[\s\S]*?<a:latin typeface="([^"]+)"/.exec(block)?.[1]
+    ?? /<a:endParaRPr\b[^>]*>[\s\S]*?<a:latin typeface="([^"]+)"/.exec(block)?.[1];
+  for (const pm of block.matchAll(/<a:p(?:\s[^>]*)?>[\s\S]*?<\/a:p>/g)) {
+    const p = pm[0];
+    const runs: PptxRun[] = [];
+    for (const rm of p.matchAll(/<a:r\b[^>]*>[\s\S]*?<\/a:r>/g)) {
+      const text = [...rm[0].matchAll(/<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g)]
+        .map((tm) => unescapeXml(tm[1] ?? '')).join('');
+      if (text) runs.push({ text, ...parseRunFormat(rm[0], fallbackFont) });
+    }
+    const pText = runs.map((r) => r.text).join('').trim();
+    if (!pText) continue;
+    paragraphs.push(pText);
+    const pprM = /<a:pPr\b[^>]*>/.exec(p);
+    const pprAttrs = pprM?.[0] ?? '';
+    const pprBody = pprM ? p.slice(pprM.index + pprM[0].length).split('</a:pPr>')[0] : '';
+    const align = /\balgn="([a-z]+)"/.exec(pprAttrs)?.[1];
+    const lsPct = /<a:lnSpc>[\s\S]*?<a:spcPct val="(\d+)"/.exec(pprBody)?.[1];
+    const marL = /\bmarL="(-?\d+)"/.exec(pprAttrs)?.[1];
+    const buNone = /<a:buNone\s*\/>/.test(pprBody);
+    const buC = buNone ? undefined : /<a:buChar(?:\schar="([^"]*)")?\s*\/>/.exec(pprBody)?.[1];
+    const lineSpacingPct = lsPct ? Math.round(Number(lsPct) / 100) / 10 : undefined;
+    const bulletChar = buC === undefined ? undefined : buC === '' ? '•' : buC;
+    const bulletIndent = marL && cxEmu > 0 ? Number(marL) / cxEmu : undefined;
+    const anyRunFormat = runs.some((r) =>
+      r.font || r.bold || r.italic || r.underline || r.strike || r.color || r.szPt);
+    if (
+      anyRunFormat
+      || align !== undefined
+      || lineSpacingPct !== undefined
+      || bulletChar !== undefined
+      || bulletIndent !== undefined
+    ) {
+      rich.push({
+        runs,
+        text: pText,
+        ...(align ? { align } : {}),
+        ...(lineSpacingPct !== undefined ? { lineSpacingPct } : {}),
+        ...(bulletChar !== undefined ? { bulletChar } : {}),
+        ...(bulletIndent !== undefined ? { bulletIndent } : {}),
+      });
+    }
+  }
+  const szRaw = /<a:(?:rPr|defRPr|endParaRPr)\b[^>]*\bsz="(\d+)"/.exec(block)?.[1];
+  const fontPt = szRaw ? Math.round(Number(szRaw) / 10) / 10 : 0;
+  return { paragraphs, fontPt: fontPt || 0, ...(rich.length ? { paras: rich } : {}) };
+}
+
+/** Shape-level styling from `p:spPr` / `a:xfrm` / `a:bodyPr` / `a:srcRect`.
+ *  `undefined` when the block carries no recognizable styling at all. */
+function shapeStyle(block: string): PptxShapeStyle | undefined {
+  const s: PptxShapeStyle = {};
+  const spPr = /<p:spPr\b[^>]*>[\s\S]*?<\/p:spPr>|<p:spPr\b[^>]*\/>/.exec(block)?.[0];
+  if (spPr) {
+    const fillTag = /<a:solidFill>[\s\S]*?<\/a:solidFill>|<a:solidFill\/>/.exec(spPr);
+    const fill = solidFillColor(fillTag?.[0]);
+    if (fill) s.fill = fill;
+    const grad = /<a:gradFill(?:\s[^>]*)?>([\s\S]*?)<\/a:gradFill>/.exec(spPr);
+    if (grad && !s.fill) {
+      const stops: PptxShapeStyle['gradStops'] = [];
+      for (const gs of grad[1].matchAll(/<a:gs\b[^>]*>[\s\S]*?<\/a:gs>/g)) {
+        const pos = /pos="(\d+)"/.exec(gs[0])?.[1];
+        const color = solidFillColor(gs[0]);
+        if (pos !== undefined && color) stops.push({ pos: Number(pos) / 1000, color });
+      }
+      if (stops.length) s.gradStops = stops;
+    }
+    const ln = /<a:ln\b([^>]*)>[\s\S]*?<\/a:ln>|<a:ln\b([^>]*)\/>/.exec(spPr);
+    if (ln && !/<a:noFill\s*\/>/.test(ln[0])) {
+      const w = /w="(\d+)"/.exec(ln[1] ?? ln[2] ?? '')?.[1];
+      if (w && Number(w) > 0) s.strokeWpt = Math.round((Number(w) / 12700) * 10) / 10;
+      s.strokeColor = solidFillColor(
+        /<a:solidFill>[\s\S]*?<\/a:solidFill>/.exec(ln[0])?.[0],
+      );
+    }
+    const shdw = /<a:outerShdw\b([^>]*)>([\s\S]*?)<\/a:outerShdw>/.exec(spPr);
+    if (shdw) {
+      const num = (name: string): number =>
+        Number(new RegExp(`${name}="(-?\\d+)"`).exec(shdw[1] ?? '')?.[1] ?? NaN) || 0;
+      s.shadow = {
+        blurPt: num('blurRad') / 12700,
+        distPt: num('dist') / 12700,
+        color: solidFillColor(shdw[2]) ?? '#000000',
+      };
+    }
+    const geom = /<a:prstGeom prst="([^"]+)"/.exec(spPr)?.[1];
+    if (geom) s.presetGeom = geom;
+  }
+  const rot = /<a:xfrm\b[^>]*\srot="(-?\d+)"/.exec(block)?.[1];
+  if (rot !== undefined && Number(rot) !== 0) s.rot = Number(rot);
+  const bodyPr = /<a:bodyPr\b([^>]*)(?:\/>|>([\s\S]*?)<\/a:bodyPr>)/.exec(block);
+  if (bodyPr) {
+    const wrap = /\bwrap="([a-z]+)"/.exec(bodyPr[1])?.[1];
+    const anchor = /\banchor="([a-z]+)"/.exec(bodyPr[1])?.[1];
+    if (wrap) s.wrap = wrap;
+    if (anchor) s.anchor = anchor;
+  }
+  const srcRect = /<a:srcRect([^>]*)\/>/.exec(block)?.[1];
+  if (srcRect !== undefined) {
+    const num = (name: string): number =>
+      Number(new RegExp(`\\b${name}="(-?\\d+)"`).exec(srcRect)?.[1] ?? NaN) || 0;
+    const l = num('l'); const t = num('t'); const r = num('r'); const b = num('b');
+    if (l || t || r || b) s.crop = { l: l / 1000, t: t / 1000, r: r / 1000, b: b / 1000 };
+  }
+  return Object.keys(s).length ? s : undefined;
+}
+
+/** Row-major cell text + optional per-cell solid fill of a graphicFrame
+ *  table; null for non-table frames (charts / diagrams). Multi-paragraph
+ *  cells join with '\n'. */
+function tableCells(block: string): { rows: string[][]; fills?: string[][] } | null {
   if (!block.includes('<a:tbl>')) return null;
   const rows: string[][] = [];
+  const fills: string[][] = [];
+  let hasFill = false;
   for (const tr of block.matchAll(/<a:tr\b[^>]*>[\s\S]*?<\/a:tr>/g)) {
     const cells: string[] = [];
+    const rowFills: string[] = [];
     for (const tc of tr[0].matchAll(/<a:tc\b[^>]*>[\s\S]*?<\/a:tc>/g)) {
-      cells.push(shapeParagraphs(tc[0]).paragraphs.join('\n'));
+      const cellXml = tc[0];
+      cells.push(shapeRichParas(cellXml, 0).paragraphs.join('\n'));
+      const tcPr = /<a:tcPr\b[^>]*>[\s\S]*?<\/a:tcPr>/.exec(cellXml)?.[0];
+      const fill = solidFillColor(
+        tcPr ? /<a:solidFill>[\s\S]*?<\/a:solidFill>|<a:solidFill\/>/.exec(tcPr)?.[0] : undefined,
+      );
+      if (fill) { hasFill = true; rowFills.push(fill); } else rowFills.push('');
     }
-    if (cells.length) rows.push(cells);
+    if (cells.length) { rows.push(cells); fills.push(rowFills); }
   }
-  return rows.length ? rows : null;
+  if (!rows.length) return null;
+  return { rows, ...(hasFill ? { fills } : {}) };
+}
+
+/** Deck color scheme + default fonts from `ppt/theme/theme1.xml` (pure;
+ *  `undefined` when the theme part is missing or carries no usable data). */
+export function parsePptxTheme(xml: string | null | undefined): PptxTheme | undefined {
+  if (!xml) return undefined;
+  const colors: Record<string, string> = {};
+  for (const m of xml.matchAll(
+    /<a:(dk1|lt1|dk2|lt2|accent[1-6]|hlink|folHlink)>([\s\S]*?)<\/a:\1>/g,
+  )) {
+    const c = solidFillColor(m[2]);
+    if (c) colors[m[1]] = c;
+  }
+  const theme: PptxTheme = { colors };
+  theme.majorFont = /<a:majorFont>[\s\S]*?<a:latin typeface="([^"]+)"/.exec(xml)?.[1];
+  theme.minorFont = /<a:minorFont>[\s\S]*?<a:latin typeface="([^"]+)"/.exec(xml)?.[1];
+  if (!Object.keys(colors).length && !theme.majorFont && !theme.minorFont) return undefined;
+  return theme;
 }
 
 /** Placed shapes of one slide: text boxes (p:sp), pictures (p:pic),
@@ -498,30 +674,53 @@ async function slideShapes(
       const rid = /<a:blip[^>]*\br:embed="([^"]+)"/.exec(block)?.[1]
         ?? /r:embed="([^"]+)"/.exec(block)?.[1];
       const img = await mediaDataUrl(zip, rels, rid, budget);
-      out.push({ ...pos, kind: 'image', image: img.url, imageMime: img.mime });
+      const style = shapeStyle(block);
+      out.push({
+        ...pos,
+        kind: 'image',
+        image: img.url,
+        imageMime: img.mime,
+        ...(style ? { style } : {}),
+      });
     } else if (block.startsWith('<p:graphicFrame')) {
-      const rows = tableRows(block);
-      if (!rows) continue;
-      out.push({ ...pos, kind: 'table', rows });
+      const cells = tableCells(block);
+      if (!cells) continue;
+      const style = shapeStyle(block);
+      const st: PptxShapeStyle = { ...(style ?? {}) };
+      if (cells.fills) st.cellFills = cells.fills;
+      out.push({ ...pos, kind: 'table', rows: cells.rows, ...(Object.keys(st).length ? { style: st } : {}) });
     } else {
-      const { paragraphs, fontPt } = shapeParagraphs(block);
-      if (!paragraphs.length) continue;
-      out.push({ ...pos, kind: 'text', paragraphs, fontPt: fontPt || undefined });
+      const rich = shapeRichParas(block, geo.cx);
+      if (!rich.paragraphs.length) continue;
+      const style = shapeStyle(block);
+      out.push({
+        ...pos,
+        kind: 'text',
+        paragraphs: rich.paragraphs,
+        ...(rich.paras ? { paras: rich.paras } : {}),
+        fontPt: rich.fontPt || undefined,
+        ...(style ? { style } : {}),
+      });
     }
   }
   return out;
 }
 
-/** Slide-level `p:bg` image background (when the slide sets one). */
+/** Slide-level `p:bg` — image background (data URL) and/or a solid/gradient
+ *  color fill (when the slide sets a colored background). */
 async function slideBackground(
   slideXml: string,
   rels: Map<string, string>,
   zip: JSZip,
   budget: { left: number },
-): Promise<{ url?: string; mime?: string }> {
+): Promise<{ url?: string; mime?: string; fill?: string }> {
   const bg = /<p:bg>[\s\S]*?<\/p:bg>/.exec(slideXml)?.[0];
   if (!bg) return {};
-  return mediaDataUrl(zip, rels, /r:embed="([^"]+)"/.exec(bg)?.[1], budget);
+  const img = await mediaDataUrl(zip, rels, /r:embed="([^"]+)"/.exec(bg)?.[1], budget);
+  const fill = solidFillColor(
+    /<a:solidFill>[\s\S]*?<\/a:solidFill>|<a:gradFill[\s\S]*?<\/a:gradFill>/.exec(bg)?.[0],
+  );
+  return { ...img, ...(fill ? { fill } : {}) };
 }
 
 /** Parse a .pptx (OOXML zip) into the normalized slide model. */
@@ -532,6 +731,8 @@ export async function parsePptx(buf: Buffer, name: string): Promise<PptxDoc> {
     .sort((a, b) => slideNumber(a) - slideNumber(b));
   if (!slideNames.length) throw new Error('not a pptx: no slides found');
   const size = slideSize(await zip.file('ppt/presentation.xml')?.async('string'));
+  const themeName = Object.keys(zip.files).find((n) => /^ppt\/theme\/theme\d+\.xml$/.test(n));
+  const theme = themeName ? parsePptxTheme(await zip.file(themeName)!.async('string')) : undefined;
   const budget = { left: MAX_PPTX_IMAGE_BUDGET_BYTES };
   const slides: PptxSlide[] = [];
   const total = slideNames.length;
@@ -553,17 +754,59 @@ export async function parsePptx(buf: Buffer, name: string): Promise<PptxDoc> {
       imageMime: img.imageMime,
       ...(shapes.length ? { shapes } : {}),
       ...(bg.url ? { background: bg.url, backgroundMime: bg.mime } : {}),
+      ...(bg.fill ? { bgFill: bg.fill } : {}),
     });
   }
-  return {
+  const doc: PptxDoc = {
     kind: 'pptx',
     name,
     slides,
     truncated: total > MAX_PPTX_SLIDES || undefined,
     sizeW: size.w,
     sizeH: size.h,
+    ...(theme ? { theme } : {}),
   };
+  // High-fidelity path (A): render every slide through the pptx2html library
+  // and ship the per-slide HTML + shared CSS to the viewer. Best-effort: any
+  // parse hiccup or an over-cap payload leaves the fields absent and the
+  // viewer falls back to the hand-parsed shapes.
+  await attachPptxLibHtml(doc, buf, limit);
+  // High-fidelity path (D): surface a locally installed Office provider so
+  // the viewer can offer a pixel-accurate "Office → PDF" toggle. Detection is
+  // a cheap fs probe, cached for the process lifetime.
+  if (!officeHdCache.hit) officeHdCache = { hit: true, info: await detectOfficeHd() };
+  if (officeHdCache.info) doc.officeHd = officeHdCache.info;
+  return doc;
 }
+
+/** Run the pptx2html library over the raw bytes and, when the payload stays
+ *  under the cap, attach its per-slide HTML + shared CSS to the doc.
+ *  Best-effort — failures are logged and swallowed so the hand-parsed model
+ *  (already on the doc) remains the source of truth. */
+async function attachPptxLibHtml(doc: PptxDoc, buf: Buffer, limit: number): Promise<void> {
+  try {
+    const lib = await import('pptx2html');
+    // Build only the slides we actually keep (0-based, capped to `limit`).
+    const idx = Array.from({ length: limit }, (_, i) => i);
+    const pres = lib.loadPresentation(buf, { strict: false, slides: idx });
+    const { slides: html, css } = lib.renderSlides(pres);
+    const payload = css.length + html.reduce((a, s) => a + s.length, 0);
+    if (payload > MAX_PPTX_LIB_HTML_BYTES) {
+      logger.debug(`preview-docs: pptx2html payload ${payload}B exceeds cap — skipping lib HTML`);
+      return;
+    }
+    doc.slideHtml = html;
+    doc.slideCss = css;
+    doc.slideHtmlW = pres.width;
+    doc.slideHtmlH = pres.height;
+  } catch (err) {
+    logger.debug(`preview-docs: pptx2html render skipped: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/** Process-level cache of the Office-provider probe (a couple of fs checks,
+ *  run at most once per main process). */
+let officeHdCache: { hit: boolean; info?: OfficeHdInfo } = { hit: false };
 
 // ── dispatch ────────────────────────────────────────────────────────────────
 
@@ -723,5 +966,33 @@ export async function installPreviewDocumentHandlers(): Promise<void> {
     if (!doc) return { ok: false, error: 'parse failed' };
     docCache.set(key, doc);
     return { ok: true, doc, source: 'parse' };
+  });
+
+  // PPTX "high-fidelity" mode: export the deck to a temp PDF through a locally
+  // installed Office provider (PowerPoint / WPS COM automation). The renderer
+  // feeds the result to the built-in PDF viewer. Containment + size policy
+  // mirror the previewDocument handler above.
+  ipcMain.handle(CHANNELS.officePdf, async (_event, params: unknown): Promise<{
+    ok: boolean; pdfPath?: string; provider?: 'powerpoint' | 'wps'; error?: string;
+  }> => {
+    const p = params as { path?: unknown; provider?: unknown } | undefined;
+    if (!p || typeof p.path !== 'string' || p.path.length > 4096) {
+      return { ok: false, error: 'missing path' };
+    }
+    let real: string;
+    try { real = await realpath(p.path); } catch { return { ok: false, error: 'invalid path' }; }
+    if (!(await isInsideAllowed(real))) return { ok: false, error: 'path outside allowed roots' };
+    let st: Awaited<ReturnType<typeof stat>>;
+    try { st = await stat(real); } catch { return { ok: false, error: 'stat failed' }; }
+    if (exceedsPreviewCap(st.size)) return { ok: false, error: 'document too large for Office export' };
+
+    const want = p.provider === 'powerpoint' || p.provider === 'wps' ? p.provider : undefined;
+    const detected = await detectOfficeHd();
+    if (!detected) return { ok: false, error: 'no Office provider found (install PowerPoint or WPS)' };
+    const provider = want && want === detected.provider ? want : detected.provider;
+
+    const res = await exportPptxToPdf(real, provider);
+    if (!res.ok) return { ok: false, error: res.error ?? 'export failed' };
+    return { ok: true, pdfPath: res.pdfPath, provider };
   });
 }

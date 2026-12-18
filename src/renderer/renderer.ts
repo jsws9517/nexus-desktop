@@ -547,6 +547,11 @@ declare global {
       previewDocument(path: string, body?: string): Promise<{
         ok: boolean; source?: 'parse' | 'cache' | 'artifact'; doc?: ParsedDocument; error?: string;
       }>;
+      // PPTX high-fidelity mode: export to a temp PDF via a local Office
+      // provider (PowerPoint / WPS COM automation) for the PDF viewer.
+      officePdf(path: string, provider?: 'powerpoint' | 'wps'): Promise<{
+        ok: boolean; pdfPath?: string; provider?: 'powerpoint' | 'wps'; error?: string;
+      }>;
       // Widen the preview containment list with user-reached directories
       // (attached files / agent-generated outputs). No-op when already known.
       previewAllowPaths(paths: string[]): Promise<{ ok: boolean; added: number; error?: string }>;

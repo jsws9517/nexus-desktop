@@ -42,7 +42,11 @@ for (const { file, kind } of CASES) {
     // thumbnail) which JSON.stringify drops — the committed snapshots are
     // JSON, so compare the canonical forms.
     const actual = JSON.parse(JSON.stringify(doc));
+    // `officeHd` depends on the test host's Office install (PowerPoint/WPS),
+    // so it is never part of the committed snapshot — strip it on both sides.
+    delete actual.officeHd;
     const expected = JSON.parse(readFileSync(join(fixtures, `${file}.expected.json`), 'utf8'));
+    delete expected.officeHd;
     assert.deepEqual(actual, expected, 'parsed model diverges from the committed snapshot');
   });
 }

@@ -84,6 +84,10 @@ export const CHANNELS = {
   previewRead: 'nexus:previewRead',
   // PR3 document parsing (docx/xlsx/pptx → normalized model, main-side LRU).
   previewDocument: 'nexus:previewDocument',
+  // PPTX "high-fidelity" mode: export the deck to PDF via a locally installed
+  // Office provider (PowerPoint / WPS COM automation) for the Chromium PDF
+  // viewer. Opt-in from the viewer's HD toggle; returns a temp PDF path.
+  officePdf: 'nexus:officePdf',
   // Widen the preview containment list with user-reached directories
   // (attached files / agent-generated outputs, registered by the renderer).
   previewAllowPaths: 'nexus:previewAllowPaths',

@@ -256,6 +256,12 @@ const api = {
     ipcRenderer.invoke('nexus:previewDocument', { path, body }) as Promise<{
       ok: boolean; source?: string; doc?: unknown; error?: string;
     }>,
+  // PPTX high-fidelity mode: main process exports the deck to a temp PDF via a
+  // locally installed Office provider (PowerPoint / WPS COM automation).
+  officePdf: (path: string, provider?: 'powerpoint' | 'wps') =>
+    ipcRenderer.invoke('nexus:officePdf', { path, provider }) as Promise<{
+      ok: boolean; pdfPath?: string; provider?: 'powerpoint' | 'wps'; error?: string;
+    }>,
   // Widen the preview containment list with user-reached directories: pass
   // attached-file paths or agent-generated output paths; the main process
   // registers their containing directories (bounded, in-memory only).

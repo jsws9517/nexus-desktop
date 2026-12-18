@@ -5109,6 +5109,13 @@ textarea:focus-visible,
   font-size: calc(var(--doc-pptx-pt, 20) * var(--doc-pptx-cqw-per-pt, 0.10417) * 1cqw);
 }
 .doc-canvas .doc-pptx-text p { margin: 0; }
+/* Rich runs + bullets (enhanced layout): bullet glyph via ::before so multi-
+   line text wraps under the bullet; runs inherit the paragraph's font. */
+.doc-canvas .doc-pptx-text p[data-bullet] { position: relative; padding-left: 1.4em; }
+.doc-canvas .doc-pptx-text p[data-bullet]::before { content: attr(data-bullet); position: absolute; left: 0; }
+/* Preset geometry approximations (roundRect → ~1/6 corner, ellipse). */
+.doc-canvas .doc-pptx-shape.doc-pptx-geom-round { border-radius: 16%; }
+.doc-canvas .doc-pptx-shape.doc-pptx-geom-ellipse { border-radius: 50%; }
 .doc-canvas .doc-pptx-img img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .doc-canvas .doc-pptx-img.empty {
   border: 1px dashed rgba(0, 0, 0, 0.22);
@@ -5130,6 +5137,27 @@ textarea:focus-visible,
   word-break: break-word;
   vertical-align: top;
 }
+/* PPTX high-fidelity library stage: the pptx2html renderer lays each slide in
+   a fixed 96-dpi px box (--lib-w × --lib-h px, set on .doc-pptx-lib). The
+   stage already has container-type: inline-size and an aspect-ratio matching
+   that box, so the inner box scales to the stage width in cqw (length
+   division, Chromium 122+). The transform keeps sub-pixel text sharp. */
+.doc-canvas .doc-pptx-stage-lib .doc-pptx-lib {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(var(--lib-w) * 1px);
+  height: calc(var(--lib-h) * 1px);
+  transform: scale(calc(100cqw / (var(--lib-w) * 1px)));
+  transform-origin: top left;
+}
+.doc-canvas .doc-pptx-stage-lib .doc-pptx-lib section { position: static; }
+/* Office HD mode: the exported deck-PDF fills the slide view via the
+   built-in PDF iframe (nexus-preview:// token URL, CSP-allowed). 16:9 keeps
+   the PDF's deck ratio without a fixed-height parent to fill. */
+.doc-canvas .doc-pptx-hd-frame { width: 100%; aspect-ratio: 16 / 9; border: none; display: block; }
+.doc-canvas .doc-pptx-hd-note { font-size: 12px; color: var(--text-dim, #888); padding: 6px 2px; }
+.doc-canvas .doc-slide-pager .doc-pptx-hd-btn { font-size: 11px; padding: 2px 8px; }
 
 /* Paper-white canvas on the light themes. */
 html[data-theme='light'] .preview-doc-viewer,

@@ -252,6 +252,143 @@ test('parsePptx: placed shapes (text/pic/table) normalized to slide fractions', 
   assert.ok(slide.bullets.includes('Body line'));
 });
 
+// ── pptx rich layout (runs, shape styling, theme, crop, cell fills) ───────
+
+const THEME_XML = `<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<a:themeElements>
+  <a:clrScheme name="Office">
+    <a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1>
+    <a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>
+    <a:accent1><a:srgbClr val="1F497D"/></a:accent1>
+    <a:accent2><a:srgbClr val="ED7D31"/></a:accent2>
+  </a:clrScheme>
+  <a:fontScheme name="Default">
+    <a:majorFont><a:latin typeface="Calibri Light" panose="020F030202020203"/></a:majorFont>
+    <a:minorFont><a:latin typeface="Calibri" panose="020F050202020403"/></a:minorFont>
+  </a:fontScheme>
+</a:themeElements></a:theme>`;
+
+async function richPptxFixture() {
+  const slide1 = `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:cSld>
+<p:bg><p:bgPr><a:solidFill><a:srgbClr val="F0F0F0"/></a:solidFill></p:bgPr></p:bg>
+<p:spTree>
+<p:sp>
+  <p:txBody>
+    <a:bodyPr wrap="none" anchor="t"/>
+    <a:p><a:pPr marL="457200" algn="ctr"><a:lnSpc><a:spcPct val="150000"/></a:lnSpc><a:buChar char="★"/></a:pPr>
+      <a:r><a:rPr lang="en-US" sz="2400" b="1"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:latin typeface="Arial"/></a:rPr><a:t>Bold red</a:t></a:r>
+      <a:r><a:rPr lang="en-US" sz="1800" i="1"><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:rPr><a:t>italic</a:t></a:r>
+    </a:p>
+  </p:txBody>
+  <p:spPr>
+    <a:xfrm rot="5400000"><a:off x="457200" y="274638"/><a:ext cx="4572000" cy="1371672"/></a:xfrm>
+    <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+    <a:solidFill><a:srgbClr val="FFCC00"/></a:solidFill>
+    <a:ln w="19050"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>
+    <a:effectLst><a:outerShdw blurRad="40000" dist="23000" dir="5400000"><a:srgbClr val="000000"/></a:outerShdw></a:effectLst>
+  </p:spPr>
+</p:sp>
+<p:sp>
+  <p:txBody><a:bodyPr/><a:p><a:r><a:rPr sz="1400"/><a:t>grad</a:t></a:r></a:p></p:txBody>
+  <p:spPr>
+    <a:xfrm><a:off x="457200" y="2000000"/><a:ext cx="2000000" cy="1000000"/></a:xfrm>
+    <a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst></a:gradFill>
+  </p:spPr>
+</p:sp>
+<p:pic>
+  <p:blipFill><a:blip r:embed="rId2"/><a:srcRect l="10000" t="0" r="10000" b="0"/></p:blipFill>
+  <p:spPr><a:xfrm><a:off x="6000000" y="1828800"/><a:ext cx="2000000" cy="1500000"/></a:xfrm></p:spPr>
+</p:pic>
+<p:graphicFrame>
+  <p:xfrm><a:off x="457200" y="4572000"/><a:ext cx="3000000" cy="914400"/></p:xfrm>
+  <a:graphic><a:graphicData><a:tbl>
+    <a:tr h="457200">
+      <a:tc><a:txBody><a:p><a:r><a:t>H1</a:t></a:r></a:p></a:txBody><a:tcPr><a:solidFill><a:srgbClr val="EEEEEE"/></a:solidFill></a:tcPr></a:tc>
+      <a:tc><a:txBody><a:p><a:r><a:t>H2</a:t></a:r></a:p></a:txBody></a:tc>
+    </a:tr>
+  </a:tbl></a:graphicData></a:graphic>
+</p:graphicFrame>
+</p:spTree></p:cSld></p:sld>`;
+  const zip = new JSZip();
+  zip.file('ppt/presentation.xml', '<p:presentation xmlns:p="x"><p:sldSz cx="9144000" cy="6858000" type="custom"/></p:presentation>');
+  zip.file('ppt/slides/slide1.xml', slide1);
+  zip.file('ppt/slides/_rels/slide1.xml.rels',
+    '<Relationships><Relationship Id="rId2" Type=".../image" Target="../media/pic1.png"/></Relationships>');
+  zip.file('ppt/media/pic1.png', PNG_1PX);
+  zip.file('ppt/theme/theme1.xml', THEME_XML);
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+
+test('parsePptx: theme colors + fonts (theme1.xml) land on PptxDoc.theme', async () => {
+  const doc = await parsePptx(await richPptxFixture(), 'rich.pptx');
+  assert.ok(doc.theme, 'theme present');
+  assert.equal(doc.theme.colors.dk1, '#000000', 'sysClr lastClr honored');
+  assert.equal(doc.theme.colors.lt1, '#FFFFFF');
+  assert.equal(doc.theme.colors.accent1, '#1F497D', 'srgbClr honored');
+  assert.equal(doc.theme.majorFont, 'Calibri Light');
+  assert.equal(doc.theme.minorFont, 'Calibri');
+});
+
+test('parsePptx: solid p:bg fill becomes slide.bgFill', async () => {
+  const doc = await parsePptx(await richPptxFixture(), 'rich.pptx');
+  assert.equal(doc.slides[0].bgFill, '#F0F0F0');
+  assert.equal(doc.slides[0].background, undefined, 'no image bg in this fixture');
+});
+
+test('parsePptx: rich runs (font/size/flags/color) + paragraph props (align/spacing/bullet)', async () => {
+  const doc = await parsePptx(await richPptxFixture(), 'rich.pptx');
+  const [text] = doc.slides[0].shapes ?? [];
+  assert.equal(text.kind, 'text');
+  assert.equal(text.fontPt, 24, 'first rPr sz 2400 → 24pt');
+  assert.deepEqual(text.paragraphs, ['Bold reditalic'], 'legacy plain-text list still populated');
+  const [para] = text.paras ?? [];
+  assert.equal(para.align, 'ctr');
+  assert.equal(para.lineSpacingPct, 150, 'spcPct 150000 → 150%');
+  assert.equal(para.bulletChar, '★');
+  assert.equal(para.bulletIndent, 0.1, 'marL 457200 ÷ cx 4572000');
+  assert.deepEqual(para.runs[0], { text: 'Bold red', szPt: 24, bold: true, color: '#FF0000', font: 'Arial' });
+  assert.deepEqual(para.runs[1], { text: 'italic', szPt: 18, italic: true, color: 'accent1' }, 'scheme color kept as name');
+});
+
+test('parsePptx: shape styling (fill/stroke/gradient/shadow/rot/geometry/wrap/anchor)', async () => {
+  const doc = await parsePptx(await richPptxFixture(), 'rich.pptx');
+  const shapes = doc.slides[0].shapes ?? [];
+  const [text, grad] = shapes;
+  assert.equal(text.style.fill, '#FFCC00');
+  assert.equal(text.style.presetGeom, 'roundRect');
+  assert.equal(text.style.rot, 5400000, 'rot in 60000ths of a degree (90°)');
+  assert.equal(text.style.wrap, 'none');
+  assert.equal(text.style.anchor, 't');
+  assert.equal(text.style.strokeWpt, 1.5, 'ln w 19050 EMU → 1.5pt');
+  assert.equal(text.style.strokeColor, '#000000');
+  assert.equal(text.style.shadow.color, '#000000');
+  assert.ok(Math.abs(text.style.shadow.blurPt - 40000 / 12700) < 1e-9);
+  assert.ok(Math.abs(text.style.shadow.distPt - 23000 / 12700) < 1e-9);
+  assert.deepEqual(grad.style.gradStops, [
+    { pos: 0, color: '#FF0000' },
+    { pos: 100, color: '#0000FF' },
+  ], 'gsLst stops, pos ÷1000 → percent');
+});
+
+test('parsePptx: picture crop (a:srcRect) + table cell fills', async () => {
+  const doc = await parsePptx(await richPptxFixture(), 'rich.pptx');
+  const shapes = doc.slides[0].shapes ?? [];
+  const pic = shapes.find((s) => s.kind === 'image');
+  const table = shapes.find((s) => s.kind === 'table');
+  assert.deepEqual(pic.style.crop, { l: 10, t: 0, r: 10, b: 0 }, 'srcRect ÷1000 → percent of source');
+  assert.deepEqual(table.rows, [['H1', 'H2']]);
+  assert.deepEqual(table.style.cellFills, [['#EEEEEE', '']], 'per-cell fills, empty = none');
+});
+
+test('parsePptx: plain slides (no styling) emit no paras/style/theme — legacy model intact', async () => {
+  const doc = await parsePptx(await pptxFixture(), 'deck.pptx');
+  const s = doc.slides[0];
+  assert.equal(s.shapes, undefined, 'no a:xfrm → no placed shapes, as before');
+  assert.equal(doc.theme, undefined, 'no theme part in the minimal fixture');
+  assert.equal(s.bgFill, undefined);
+});
+
 test('parsePptx: document-wide media budget — late images drop out', async () => {
   // 7 pics, each at the 300 KiB per-image cap → the shared budget
   // (6 × cap) admits the first six and drops the seventh.

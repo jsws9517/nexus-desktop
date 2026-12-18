@@ -156,8 +156,11 @@ for (const { kind, name, build } of CASES) {
     failed = true;
     break;
   }
+  // `officeHd` is environment-specific (a local Office install), so it is
+  // stripped before committing the snapshot — the regression test strips it
+  // from both sides for the same reason. JSON.stringify drops `undefined`.
   const expectedPath = join(outDir, `${name}.expected.json`);
-  writeFileSync(expectedPath, `${JSON.stringify(doc, null, 2)}\n`);
+  writeFileSync(expectedPath, `${JSON.stringify({ ...doc, officeHd: undefined }, null, 2)}\n`);
   console.log(`wrote ${name} (${buf.length}B) + snapshot`);
 }
 if (failed) process.exit(1);

@@ -291,6 +291,88 @@ test('pptx viewer: shaped slides render a positioned stage (aspect, % offsets, c
   el.remove();
 });
 
+/** Slide model with rich runs / shape styling / theme — the enhanced
+ *  layout path (fonts, colors, fills, rotation, crop, cell fills). */
+const PPTX_RICH_MODEL = {
+  kind: 'pptx',
+  name: 'rich.pptx',
+  sizeW: 12192000,
+  sizeH: 6858000,
+  theme: { colors: { accent1: '#1F497D' }, majorFont: 'Calibri Light', minorFont: 'Calibri' },
+  slides: [
+    {
+      index: 1,
+      title: 'T',
+      bullets: ['T'],
+      bgFill: 'accent1',
+      shapes: [
+        {
+          x: 0.05, y: 0.05, w: 0.9, h: 0.3, kind: 'text',
+          paras: [
+            {
+              runs: [
+                { text: 'Hi', font: 'Arial', szPt: 36, bold: true, color: '#FF0000' },
+                { text: ' world', color: 'accent1' },
+              ],
+              align: 'ctr',
+              bulletChar: '★',
+              lineSpacingPct: 150,
+            },
+          ],
+          style: { fill: '#FFCC00', presetGeom: 'roundRect', rot: 5400000 },
+        },
+        {
+          x: 0.1, y: 0.5, w: 0.5, h: 0.3, kind: 'image',
+          image: 'data:image/png;base64,AAAA', imageMime: 'image/png',
+          style: { crop: { l: 10, t: 0, r: 10, b: 0 } },
+        },
+        {
+          x: 0.6, y: 0.5, w: 0.35, h: 0.3, kind: 'table',
+          rows: [['a', 'b']],
+          style: { cellFills: [['#EEEEEE', '']] },
+        },
+      ],
+    },
+  ],
+};
+
+test('pptx viewer: rich runs, shape styling and theme colors render into the DOM', async () => {
+  mockNexus({ previewDocument: async () => ({ ok: true, source: 'parse', doc: PPTX_RICH_MODEL }) });
+  const el = mountPptxViewer(mkState('pptx'));
+  win.document.body.appendChild(el);
+  await tick();
+  const stage = el.querySelector('.doc-pptx-stage');
+  assert.ok(stage, 'positioned stage present');
+  // bgFill resolved through the deck theme's scheme colors.
+  assert.match(stage.style.backgroundColor, /1F497D|31,\s*73,\s*125/i, 'scheme bg fill resolved');
+  const text = stage.querySelector('.doc-pptx-shape.doc-pptx-text');
+  assert.equal(text.classList.contains('doc-pptx-geom-round'), true, 'roundRect → radius class');
+  assert.match(text.style.transform, /rotate\(90deg\)/, 'rot 5400000 → 90°');
+  assert.match(text.style.backgroundColor, /FFCC00|255,\s*204,\s*0/i, 'shape fill applied');
+  const p = text.querySelector('p');
+  assert.equal(p.dataset.bullet, '★', 'bullet glyph on the paragraph');
+  assert.equal(p.style.textAlign, 'center', 'algn ctr → center');
+  assert.equal(p.style.lineHeight, '1.5', 'lineSpacingPct 150 → 1.5');
+  const [r1, r2] = [...text.querySelectorAll('.doc-pptx-run')];
+  assert.equal(r1.textContent, 'Hi');
+  assert.match(r1.style.fontFamily, /Arial/);
+  assert.equal(r1.style.fontWeight, 'bold');
+  assert.match(r1.style.fontSize, /calc\(36 \* var\(--doc-pptx-cqw-per-pt/, 'per-run pt in cqw');
+  assert.match(r1.style.color, /FF0000/);
+  assert.match(r2.style.color, /1F497D|31,\s*73,\s*125/i, 'scheme color resolved via theme');
+  // Picture crop: keep the middle 80% → the <img> scales up and shifts.
+  const pic = stage.querySelector('.doc-pptx-shape.doc-pptx-img img');
+  assert.match(pic.style.width, /125%/, 'img width 100/80 → 125%');
+  assert.match(pic.style.left, /-12\.5%/, 'left offset -l/vw');
+  // Table cell fills: first cell colored, second empty.
+  const [td0, td1] = [...stage.querySelectorAll('.doc-pptx-table td')];
+  assert.match(td0.style.backgroundColor, /EEEEEE/);
+  assert.equal(td1.style.backgroundColor, '');
+  // Rich text shape no longer carries the legacy --doc-pptx-pt path.
+  assert.equal(text.style.getPropertyValue('--doc-pptx-pt'), '');
+  el.remove();
+});
+
 test('pptx viewer: slides without shapes keep the legacy title/bullets/thumbnail layout', async () => {
   mockNexus({ previewDocument: async () => ({ ok: true, source: 'parse', doc: PPTX_MODEL }) });
   const el = mountPptxViewer(mkState('pptx'));
