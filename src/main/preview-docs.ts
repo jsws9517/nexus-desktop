@@ -723,8 +723,15 @@ async function slideBackground(
   return { ...img, ...(fill ? { fill } : {}) };
 }
 
-/** Parse a .pptx (OOXML zip) into the normalized slide model. */
-export async function parsePptx(buf: Buffer, name: string): Promise<PptxDoc> {
+/** Parse a .pptx (OOXML zip) into the normalized slide model.
+ *  `opts.skipLibHtml` skips the pptx2html high-fidelity pass (used by the
+ *  render_inspect QA path, which only consumes the hand-parsed model — the
+ *  library run and its media inlining would be wasted work there). */
+export async function parsePptx(
+  buf: Buffer,
+  name: string,
+  opts: { skipLibHtml?: boolean } = {},
+): Promise<PptxDoc> {
   const zip = await JSZip.loadAsync(buf);
   const slideNames = Object.keys(zip.files)
     .filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n))
@@ -769,8 +776,9 @@ export async function parsePptx(buf: Buffer, name: string): Promise<PptxDoc> {
   // High-fidelity path (A): render every slide through the pptx2html library
   // and ship the per-slide HTML + shared CSS to the viewer. Best-effort: any
   // parse hiccup or an over-cap payload leaves the fields absent and the
-  // viewer falls back to the hand-parsed shapes.
-  await attachPptxLibHtml(doc, buf, limit);
+  // viewer falls back to the hand-parsed shapes. Skipped for the QA path
+  // (skipLibHtml), which only consumes the hand-parsed model.
+  if (!opts.skipLibHtml) await attachPptxLibHtml(doc, buf, limit);
   // High-fidelity path (D): surface a locally installed Office provider so
   // the viewer can offer a pixel-accurate "Office → PDF" toggle. Detection is
   // a cheap fs probe, cached for the process lifetime.

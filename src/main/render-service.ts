@@ -477,7 +477,10 @@ class RenderServiceImpl {
         const buf = await fs.readFile(real);
         const { parsePptx } = await import('./preview-docs.js');
         const { pptxPreviewHtml, PPTX_PAGE_SELECTOR } = await import('../shared/pptx-html.js');
-        const doc = await parsePptx(buf, real);
+        // skipLibHtml: the QA pass only reads the hand-parsed model (via
+        // pptxPreviewHtml below), so the pptx2html library render + media
+        // inlining would be wasted work on every inspection.
+        const doc = await parsePptx(buf, real, { skipLibHtml: true });
         const preview = pptxPreviewHtml(doc);
         const dir = INLINE_DIR();
         await fs.mkdir(dir, { recursive: true });

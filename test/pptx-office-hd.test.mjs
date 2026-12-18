@@ -106,6 +106,18 @@ test('parsePptx: library bail → hand-parsed model intact, lib fields absent', 
   assert.equal(doc.slideCss, undefined);
 });
 
+test('parsePptx: { skipLibHtml: true } omits the lib pass (render_inspect QA path)', async () => {
+  const buf = await minimalPptx().generateAsync({ type: 'nodebuffer' });
+  const skipped = await parsePptx(buf, 'qa.pptx', { skipLibHtml: true });
+  assert.equal(skipped.slideHtml, undefined, 'lib HTML must not be attached when skipped');
+  assert.equal(skipped.slideCss, undefined);
+  // The hand-parsed model is complete and identical to the default path.
+  const defaultDoc = await parsePptx(buf, 'qa.pptx');
+  assert.equal(JSON.stringify(skipped.slides), JSON.stringify(defaultDoc.slides));
+  assert.equal(skipped.sizeW, defaultDoc.sizeW);
+  assert.equal(skipped.sizeH, defaultDoc.sizeH);
+});
+
 // ── D: office-pdf provider module ──────────────────────────────────────────
 
 test('office-pdf: buildComExportScript emits provider-specific COM commands', () => {
