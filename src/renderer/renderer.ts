@@ -3311,9 +3311,19 @@ function handleEvent(event: AgentEvent): void {
 // Send button visibility is decoupled from the busy flag: while a turn is
 // running the user may still draft a prompt, and typing reveals the send button
 // next to the Stop control (opencode-style send-while-running). Idle always
-// shows send.
+// shows send. A jobs-only hold sets busy without any live turn/Stop control:
+// keep Send visible there so the running status readout can never crowd out the
+// composer's primary action (it truncates instead).
 function updateSendButtonVisibility(): void {
-  if (!busy) {
+  const liveTurn =
+    busy &&
+    (activeTurnLive ||
+      running ||
+      outbox.isRunning(currentSessionId) ||
+      outbox.isDrainHold(currentSessionId) ||
+      outbox.hasPending(currentSessionId) ||
+      fanoutBatches.has(currentSessionId));
+  if (!liveTurn) {
     sendBtn.classList.remove('hidden');
     return;
   }
