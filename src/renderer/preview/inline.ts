@@ -8,7 +8,7 @@
  *   │   60vh, floored so nothing reads as a sliver), internally scrolling,
  *   │   drag handle to grow it. Images start as a compact thumbnail and expand
  *   │   on click; video/audio/documents size to their kind.
- *   └ action row: 复制 / 下载 / 收藏 / 引用 / 点赞 / 更多 · 「由 AI 生成」 · %
+ *   └ action row: 复制 / 下载 · 「由 AI 生成」 · %
  *
  * The card mounts the SAME viewer kernel the side panel uses (core.mountViewer),
  * so zoom / playback state behaves identically in both places. The `preview`
@@ -249,12 +249,6 @@ export function createInlinePreviewCard(
     void window.nexusDesktop.writeClipboard(path).catch(() => {});
   });
   addRowBtn('⤓', t('inlinePreviewDownload'), () => { void downloadFile(path); });
-  addRowBtn('⭐', t('inlinePreviewFavorite'), () => {});
-  addRowBtn('❝', t('inlinePreviewQuote'), () => {
-    window.dispatchEvent(new CustomEvent('nexus:quote-file', { detail: { path } }));
-  });
-  addRowBtn('👍', t('inlinePreviewLike'), () => {});
-  addRowBtn('⋯', t('inlinePreviewMore'), () => {});
   const aiNote = document.createElement('span');
   aiNote.className = 'ipc-ai-note';
   aiNote.textContent = t('inlinePreviewAiGenerated');
@@ -384,8 +378,8 @@ function basenameOf(p: string): string {
 }
 
 async function downloadFile(path: string): Promise<void> {
-  // Copy-out via the existing saveArtifact IPC (user-picked destination).
+  // Copy-out via the main-process copyFileTo IPC (user-picked destination).
   try {
-    await window.nexusDesktop.saveArtifact(basenameOf(path), '', 'text');
+    await window.nexusDesktop.copyFileTo(path);
   } catch { /* dialog cancelled or IPC missing */ }
 }

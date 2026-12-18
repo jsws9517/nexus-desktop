@@ -12,7 +12,7 @@ import { BrowserWindow, app, clipboard, dialog, ipcMain, shell } from 'electron'
 import { access, lstat, mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, extname, isAbsolute, join, normalize, sep } from 'node:path';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { MAX_IDLE_THINKING } from '../shared/spend-policy.js';
 import type { WorkerHost } from '../main/worker-host.js';
@@ -1734,6 +1734,30 @@ export function registerIpc(ctx: IpcContext): void {
         const buffer =
           encoding === 'text' ? Buffer.from(p.data, 'utf8') : Buffer.from(p.data, 'base64');
         writeFileSync(result.filePath, buffer);
+        return { ok: true, path: result.filePath };
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+    },
+  );
+
+  // Copy a real file to a user-picked destination (the inline preview card's
+  // 下载 button). Unlike saveArtifact the payload is a source path: the main
+  // process does the copy so the bytes never cross the bridge.
+  ipcMain.handle(
+    CHANNELS.copyFileTo,
+    async (_e, params: unknown): Promise<{ ok: boolean; path?: string; error?: string }> => {
+      const p = params as { src?: unknown } | null;
+      const src = typeof p?.src === 'string' ? p.src : '';
+      if (!src) return { ok: false, error: 'Missing source path' };
+      const result = await dialog.showSaveDialog(ctx.getBrowserWindow()!, {
+        title: '复制文件',
+        defaultPath: src,
+      });
+      if (result.canceled || !result.filePath) return { ok: false };
+      if (result.filePath === src) return { ok: true, path: src };
+      try {
+        copyFileSync(src, result.filePath);
         return { ok: true, path: result.filePath };
       } catch (e) {
         return { ok: false, error: e instanceof Error ? e.message : String(e) };

@@ -538,7 +538,6 @@ test('i18n: PR4 STR keys are defined in both languages', () => {
     'docSlidePrev', 'docSlideNext', 'docImageRotateLeft', 'docImageRotateRight',
     'docTextSearchPlaceholder', 'docTextSearchCount', 'docTextTruncated',
     'docLoadFailed', 'docUnsupportedMsg', 'docUnimplMsg', 'docOpenExternal', 'docExternalFailed',
-    'inlinePreviewFavorite', 'inlinePreviewLike', 'inlinePreviewMore',
   ];
   for (const key of keys) {
     const entry = i18n.STR[key];

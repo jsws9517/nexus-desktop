@@ -229,6 +229,7 @@ export const CHANNELS = {
   writeClipboard: 'nexus:writeClipboard',
   pasteClipboard: 'nexus:pasteClipboard',
   saveArtifact: 'nexus:saveArtifact',
+  copyFileTo: 'nexus:copyFileTo',
   openConfigWeb: 'nexus:openConfigWeb',
   getUpdateState: 'nexus:getUpdateState',
   getCurrentVersion: 'nexus:getCurrentVersion',
