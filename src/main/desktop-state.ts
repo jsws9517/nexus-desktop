@@ -58,7 +58,7 @@ interface DesktopStateData {
   // hand-edited file can never squash a panel.
   leftSidebarWidth?: number;
   rightSidebarWidth?: number;
-  // Maximum sidebar width as a fraction of the viewport width (0.25-0.9, default 0.66).
+  // Maximum sidebar width as a fraction of the viewport width (0.25-0.8, default 0.66).
   sidebarWidthMaxRatio?: number;
   // Lower-left workbench panel's share of the sidebar's free vertical space
   // (percent). Defaults to 75; reads clamp to 50–100.
@@ -421,14 +421,15 @@ export function createDesktopState(): DesktopStateStore {
     },
     getSidebarWidthMaxRatio(): number {
       const v = read().sidebarWidthMaxRatio;
-      return typeof v === 'number' && v >= 0.25 && v <= 0.9 ? Math.round(v * 1000) / 1000 : 0.66;
+      return typeof v === 'number' && v >= 0.25 && v <= 0.8 ? Math.round(v * 1000) / 1000 : 0.66;
     },
     setSidebarWidthMaxRatio(ratio: number): void {
-      const clamped = typeof ratio === 'number' && Number.isFinite(ratio) ? Math.max(0.25, Math.min(0.9, ratio)) : 0.66;
+      const clamped = typeof ratio === 'number' && Number.isFinite(ratio) ? Math.max(0.25, Math.min(0.8, ratio)) : 0.66;
       write({ sidebarWidthMaxRatio: clamped });
     },
     getSidebarWidths(): { left: number | null; right: number | null } {
       const data = read();
+      // Safety-floor clamp only; viewport-ratio min is enforced in renderer (it knows window width).
       const norm = (v: unknown): number | null =>
         typeof v === 'number' && Number.isFinite(v) ? clampSidebarWidth(v) : null;
       return { left: norm(data.leftSidebarWidth), right: norm(data.rightSidebarWidth) };

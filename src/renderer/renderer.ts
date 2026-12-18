@@ -9151,10 +9151,10 @@ function buildAppearanceSection(container?: HTMLElement): void {
     widthLabel.className = 'startup-toggle';
     const widthInput = document.createElement('input');
     widthInput.type = 'number';
-    widthInput.min = String(SIDEBAR_WIDTH_FALLBACK);
+    widthInput.min = String(sidebarMinPx());
     widthInput.max = String(sidebarMaxPx());
     widthInput.step = '1';
-    widthInput.value = String(clampSidebarWidth(SIDEBAR_WIDTH_FALLBACK, sidebarMaxPx()));
+    widthInput.value = String(defaultSidebarWidthPx());
     const widthText = document.createElement('span');
     widthText.textContent = labelText;
     widthLabel.appendChild(widthInput);
@@ -9166,12 +9166,12 @@ function buildAppearanceSection(container?: HTMLElement): void {
       .getSidebarWidths()
       .then((w) => {
         const v = side === 'left' ? w.left : w.right;
-        widthInput.value = String(v ?? SIDEBAR_WIDTH_FALLBACK);
+        widthInput.value = String(v ?? defaultSidebarWidthPx());
       })
       .catch(() => { /* keep the fallback preview */ });
 
     widthInput.addEventListener('change', () => {
-      const val = clampSidebarWidth(parseInt(widthInput.value, 10), sidebarMaxPx());
+      const val = clampSidebarWidthPx(parseInt(widthInput.value, 10));
       widthInput.value = String(val);
       try { localStorage.setItem(key, String(val)); } catch { /* storage unavailable */ }
       apply();
@@ -9193,35 +9193,42 @@ function buildAppearanceSection(container?: HTMLElement): void {
   const ratioInput = document.createElement('input');
   ratioInput.type = 'range';
   ratioInput.min = '2.5';
-  ratioInput.max = '9.0';
+  ratioInput.max = '8.0';
   ratioInput.step = '0.1';
-  ratioInput.value = String(sidebarMaxRatio * 10);
+  ratioInput.value = String(Math.min(0.8, sidebarMaxRatio) * 10);
   const ratioText = document.createElement('span');
   ratioText.textContent = t('sidebarMaxWidthRatioLabel');
+  const ratioValue = document.createElement('span');
+  ratioValue.className = 'startup-value';
+  ratioValue.textContent = `${Math.round(Math.min(0.8, sidebarMaxRatio) * 100)}%`;
   ratioLabel.appendChild(ratioInput);
   ratioLabel.appendChild(ratioText);
+  ratioLabel.appendChild(ratioValue);
   ratioRow.appendChild(ratioLabel);
   target.appendChild(ratioRow);
+
+  const syncRatioUi = (r: number): void => {
+    sidebarMaxRatio = Math.max(0.25, Math.min(0.8, r));
+    ratioInput.value = String(sidebarMaxRatio * 10);
+    ratioValue.textContent = `${Math.round(sidebarMaxRatio * 100)}%`;
+  };
 
   void window.nexusDesktop
     .getSidebarWidthMaxRatio()
     .then((r) => {
-      sidebarMaxRatio = r;
-      ratioInput.value = String(r * 10);
+      syncRatioUi(r);
       applyLsideWidth();
       applyRsideWidth();
     })
-    .catch(() => {});
+    .catch(() => { syncRatioUi(sidebarMaxRatio); });
 
   ratioInput.addEventListener('input', () => {
-    const val = parseInt(ratioInput.value, 10) / 10;
-    sidebarMaxRatio = Math.max(0.25, Math.min(0.9, val));
+    syncRatioUi(Number(ratioInput.value) / 10);
     applyLsideWidth();
     applyRsideWidth();
   });
   ratioInput.addEventListener('change', () => {
-    const val = parseInt(ratioInput.value, 10) / 10;
-    sidebarMaxRatio = Math.max(0.25, Math.min(0.9, val));
+    syncRatioUi(Number(ratioInput.value) / 10);
     applyLsideWidth();
     applyRsideWidth();
     void window.nexusDesktop
@@ -10437,6 +10444,21 @@ let sidebarMaxRatio = SIDEBAR_WIDTH_RATIO_MAX;
 function sidebarMaxPx(): number {
   return Math.floor(window.innerWidth * sidebarMaxRatio);
 }
+function sidebarMinPx(): number {
+  // Enforce a 25% viewport-width floor (never below the safety floor).
+  // Narrow-window responsive caps may be smaller; callers take min(floor, cap).
+  return Math.max(SIDEBAR_WIDTH_FALLBACK, Math.round(window.innerWidth * 0.25));
+}
+function clampSidebarWidthPx(px: unknown): number {
+  const cap = sidebarMaxPx();
+  const floor = Math.min(sidebarMinPx(), cap);
+  const n = typeof px === 'number' && Number.isFinite(px) ? px : floor;
+  return Math.max(floor, Math.min(cap, Math.round(n)));
+}
+function defaultSidebarWidthPx(): number {
+  // Default to 25% of window width, clamped to current max.
+  return clampSidebarWidthPx(Math.round(window.innerWidth * 0.25));
+}
 const RSIDE_W_MAX = SIDEBAR_WIDTH_MAX;
 
 /** Responsive cap on --rside-w, mirroring the CSS media rules: ≤1239 → 300
@@ -10449,16 +10471,15 @@ function rsideWidthCap(): number {
 }
 
 function applyRsideWidth(): void {
-  let stored = RSIDE_W_MIN;
+  let stored = defaultSidebarWidthPx();
   try {
     const s = parseInt(localStorage.getItem(RSIDE_W_KEY) ?? '', 10);
     if (Number.isFinite(s) && s > 0) stored = s;
   } catch { /* storage unavailable */ }
   const cap = rsideWidthCap();
-  // The responsive caps (250/300px) can sit below RSIDE_W_MIN. Use the cap as
-  // the effective floor there: clamping up to 274 and back down to 250 made
-  // the panel visibly jump at the minimum width.
-  const floor = Math.min(RSIDE_W_MIN, cap);
+  // Enforce min 25% of viewport (or the safety floor), but never above the
+  // responsive cap on narrow windows to avoid clamp-up-then-down jumps.
+  const floor = Math.min(sidebarMinPx(), cap);
   rightSidebarEl.style.setProperty('--rside-w', `${Math.min(Math.max(stored, floor), cap)}px`);
 }
 applyRsideWidth();
@@ -10477,7 +10498,7 @@ window.addEventListener('resize', applyRsideWidth);
         // Clamp to the same responsive range applyRsideWidth() would settle on,
         // so releasing the pointer never snaps the panel to a different width.
         const cap = rsideWidthCap();
-        const floor = Math.min(RSIDE_W_MIN, cap);
+        const floor = Math.min(sidebarMinPx(), cap);
         const w = Math.min(cap, Math.max(floor, startW + (startX - ev.clientX)));
         rightSidebarEl.style.setProperty('--rside-w', `${Math.round(w)}px`);
       };
@@ -10490,7 +10511,7 @@ window.addEventListener('resize', applyRsideWidth);
           // Only persist a genuine user width. On the narrow breakpoints the
           // cap can fall below RSIDE_W_MIN; persisting that value would erase
           // the preference the user will want back on a wider window.
-          if (Number.isFinite(w) && w >= RSIDE_W_MIN) {
+          if (Number.isFinite(w) && w >= Math.min(sidebarMinPx(), rsideWidthCap())) {
             localStorage.setItem(RSIDE_W_KEY, String(w));
             // desktop.json is the configurable initial width for the next
             // launch; localStorage stays the synchronous first-paint seed.
@@ -10522,15 +10543,15 @@ function lsideWidthCap(): number {
 }
 
 function applyLsideWidth(): void {
-  let stored = LSIDE_W_MIN;
+  let stored = defaultSidebarWidthPx();
   try {
     const s = parseInt(localStorage.getItem(LSIDE_W_KEY) ?? '', 10);
     if (Number.isFinite(s) && s > 0) stored = s;
   } catch { /* storage unavailable */ }
   const cap = lsideWidthCap();
-  // Same rule as the right sidebar: the responsive cap doubles as the floor
-  // when it sits below LSIDE_W_MIN, so the width never clamps up then down.
-  const floor = Math.min(LSIDE_W_MIN, cap);
+  // Enforce min 25% of viewport (or the safety floor), but never above the
+  // responsive cap on narrow windows to avoid clamp-up-then-down jumps.
+  const floor = Math.min(sidebarMinPx(), cap);
   sidebarEl.style.setProperty('--sidebar-w', `${Math.min(Math.max(stored, floor), cap)}px`);
 }
 applyLsideWidth();
@@ -10574,7 +10595,7 @@ applyWorkbenchShare();
         // Match applyLsideWidth()'s responsive range so pointer release never
         // snaps the sidebar to a different width.
         const cap = lsideWidthCap();
-        const floor = Math.min(LSIDE_W_MIN, cap);
+        const floor = Math.min(sidebarMinPx(), cap);
         const w = Math.min(cap, Math.max(floor, startW + (ev.clientX - startX)));
         sidebarEl.style.setProperty('--sidebar-w', `${Math.round(w)}px`);
       };
@@ -10585,7 +10606,7 @@ applyWorkbenchShare();
         try {
           const w = parseInt(sidebarEl.style.getPropertyValue('--sidebar-w'), 10);
           // Never overwrite the stored preference with a cap-clamped width.
-          if (Number.isFinite(w) && w >= LSIDE_W_MIN) {
+          if (Number.isFinite(w) && w >= Math.min(sidebarMinPx(), lsideWidthCap())) {
             localStorage.setItem(LSIDE_W_KEY, String(w));
             void window.nexusDesktop.setSidebarWidths({ left: w }).catch(() => {});
           }
@@ -10612,21 +10633,25 @@ void window.nexusDesktop
   .then((w) => {
     const seed = (key: string): number => {
       try {
-        return clampSidebarWidth(parseInt(localStorage.getItem(key) ?? '', 10), sidebarMaxPx());
-      } catch {
-        return SIDEBAR_WIDTH_FALLBACK;
-      }
+        const raw = parseInt(localStorage.getItem(key) ?? '', 10);
+        if (Number.isFinite(raw) && raw > 0) return clampSidebarWidthPx(raw);
+      } catch { /* storage unavailable */ }
+      return defaultSidebarWidthPx();
     };
     const patch: { left?: number; right?: number } = {};
     if (w.left === null) {
       patch.left = seed(LSIDE_W_KEY);
     } else {
-      try { localStorage.setItem(LSIDE_W_KEY, String(clampSidebarWidth(w.left, sidebarMaxPx()))); } catch { /* storage unavailable */ }
+      const clamped = clampSidebarWidthPx(w.left);
+      try { localStorage.setItem(LSIDE_W_KEY, String(clamped)); } catch { /* storage unavailable */ }
+      if (clamped !== w.left) patch.left = clamped;
     }
     if (w.right === null) {
       patch.right = seed(RSIDE_W_KEY);
     } else {
-      try { localStorage.setItem(RSIDE_W_KEY, String(clampSidebarWidth(w.right, sidebarMaxPx()))); } catch { /* storage unavailable */ }
+      const clamped = clampSidebarWidthPx(w.right);
+      try { localStorage.setItem(RSIDE_W_KEY, String(clamped)); } catch { /* storage unavailable */ }
+      if (clamped !== w.right) patch.right = clamped;
     }
     if (patch.left !== undefined || patch.right !== undefined) {
       void window.nexusDesktop.setSidebarWidths(patch).catch(() => {});

@@ -570,12 +570,12 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   inputRowsLabel: { 'zh-CN': '输入框行数', en: 'Input box rows' },
   inputRowsHint: { 'zh-CN': '输入框的默认可见行数（1–20）', en: 'Default visible rows for the input box (1–20)' },
   leftPanelWidthLabel: { 'zh-CN': '左侧栏初始宽度（px）', en: 'Left sidebar initial width (px)' },
-  sidebarMaxWidthRatioLabel: { 'zh-CN': '侧栏最大宽度占窗口比例（25%–90%）', en: 'Sidebar max width as % of window (25%–90%)' },
+  sidebarMaxWidthRatioLabel: { 'zh-CN': '侧栏最大宽度占窗口比例（25%–80%）', en: 'Sidebar max width as % of window (25%–80%)' },
   rightPanelWidthLabel: { 'zh-CN': '右侧栏初始宽度（px）', en: 'Right sidebar initial width (px)' },
   panelWidthsHint: {
     'zh-CN':
-      '每次加载时应用的初始宽度（274–720px，拖拽调整也会记住）。窗口较窄时会自动收缩；填写无效或过低的值会回退到 274px，避免面板被挤压变形。',
-    en: 'Initial width applied on every launch (starts at 274px; the ceiling is set by the “Sidebar max width as % of window” slider; dragging is remembered too). Narrow windows shrink it automatically; invalid or too-small values fall back to 274px so panels never get squashed.',
+      '每次启动时应用的初始宽度。若没有已保存的宽度，默认按窗口宽度的 25%（并受最小安全宽度和“最大宽度比例”滑块限制）。拖拽宽度也会记住；窄窗口下会自动收窄。',
+    en: 'Initial width applied on every launch. If no saved width exists, the default is 25% of the window width (clamped by the safe minimum and the max-ratio slider). Dragging is remembered too; narrow windows shrink panels automatically.',
   },
   panelWidthsSaved: {
     'zh-CN': '面板初始宽度已保存（立即生效，下次启动沿用）',
