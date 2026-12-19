@@ -1698,10 +1698,12 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     void this.mcpRequest('connect')
       .then(() => this.refreshMcpToolCache())
       .catch(() => {});
-    // 首次启动：若 ~/.nexus/provider-models.yaml 不存在则创建默认模板
+    // First launch: create the default template if ~/.nexus/provider-models.yaml
+    // is missing.
     AgentService.ensureProviderModelsYaml();
-    // 首次启动：创建用户级全局规则 ~/.nexus/baseline/GLOBAL.md（若缺失）。
-    // 不覆盖用户已编辑的内容；仅写入缺失的默认模板。
+    // First launch: create the user-level global rules at
+    // ~/.nexus/baseline/GLOBAL.md (if missing).
+    // Never overwrite user-edited content; only write the missing default template.
     ensureGlobalRules();
     this.initialized = true;
     // ACP registration happens inside agent.init() (nexus-coder/src/agent.ts) and
@@ -6324,7 +6326,7 @@ private resetAttachmentRagRoundCache(): void {
     const resolution = resolveBypassArg(mode);
     if (resolution.kind !== 'mode') throw new Error(`Invalid mode: ${mode}`);
     const { appliedPreset } = applyPermissionMode(this.agent.config, resolution.mode, { persist: false });
-    // DEFECT ① diagnostic (2026-12 §basic 复测): the .nexus/basic whitelist was
+    // DEFECT ① diagnostic (2026-12 basic-mode re-test): the .nexus/basic whitelist was
     // prompting in basic mode, which means the hook ran with `whitelistMode !==
     // 'basic'` OR an empty rule set. Log the mode actually read back from the
     // agent's own config (the instance the hook reads at runtime) right after
@@ -6785,7 +6787,8 @@ private resetAttachmentRagRoundCache(): void {
       }
     }
     if (ids.length === 0) {
-      // 智谱等 provider：/models API 不返回免费模型，尝试从外置 YAML 补充
+      // Zhipu and similar providers: the /models API does not list free models,
+      // so top up from the external YAML.
       if (providerName) {
         try {
           const yamlPath = paths.providerModels();
@@ -6809,7 +6812,8 @@ private resetAttachmentRagRoundCache(): void {
       out.error = lastErr?.message ?? 'models endpoint unreachable';
       return out;
     }
-    // 有 providerName 时合并外置 YAML 中的 free/priority 模型（免费置顶）
+    // When a providerName is set, merge the free/priority models from the
+    // external YAML (free ones pinned to the top).
     if (providerName) {
       try {
         const yamlPath = paths.providerModels();
@@ -6876,7 +6880,8 @@ reloadConfig(): { ok: boolean } {
     // Keep core i18n in sync with config.json language changes so worker-side
     // slash command output (e.g. /bypass) follows the UI language.
     try { refreshLang(); } catch { /* i18n refresh must not block config reload */ }
-    // .Ӧ. contextWindow ѹ.Web .屣.ʱ.Ч.
+    // Apply contextWindow compression to the live session; it takes effect
+    // immediately without restarting.
     this.agent.applyContextWindow?.();
     // Embedding re-rank reads `knowledge.*`, so a reload can flip it on/off.
     this.resetAttachmentEmbedding();

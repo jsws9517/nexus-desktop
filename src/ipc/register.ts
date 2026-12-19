@@ -1,10 +1,10 @@
-﻿/**
+/**
  * Main-process IPC registration (single owner of every `nexus:*` handler).
  *
  * Extracted from src/main/index.ts so the app bootstrap stays a thin harness:
  * it constructs services, wires event forwarding, then hands this module the
  * mutable bindings it needs via `IpcContext`. Every handler that existed before
- * the extraction behaves identically 鈥?channel names, payload shapes and the
+ * the extraction behaves identically —channel names, payload shapes and the
  * early/full-ready gating rules are unchanged.
  */
 
@@ -138,7 +138,7 @@ function spawnDetached(command: string, args: string[]): Promise<boolean> {
   });
 }
 
-/** macOS 鈫?default text editor; Linux 鈫?$VISUAL/$EDITOR, else xdg-open.
+/** macOS →default text editor; Linux →$VISUAL/$EDITOR, else xdg-open.
  *  Returns false when no suitable launcher exists, or on Windows so the caller
  *  uses the OS association via shell.openPath: `notepad.exe` is an app
  *  execution alias there and spawning it from Electron never surfaces a window
@@ -165,7 +165,7 @@ export interface IpcContext extends DesktopStateAccess {
   /** Current phase-1 (Agent-constructed) readiness promise. */
   earlyReady: () => Promise<void>;
   earlyMethods: ReadonlySet<string>;
-  /** Main window (may be null) 鈥?used to parent modal dialogs. */
+  /** Main window (may be null) —used to parent modal dialogs. */
   getBrowserWindow: () => BrowserWindow | null;
   openConfigWindow: () => Promise<void>;
   configPort: () => number | undefined;
@@ -198,7 +198,7 @@ export interface IpcContext extends DesktopStateAccess {
   installPdfQa: () => Promise<{ ok: boolean; source: 'vendored' | 'npm'; error?: string }>;
   /**
    * Every desktop-deployable native extension package with its live status.
-   * Superset of `pdfQaStatus` 鈥?the renderer's Native Packages section renders
+   * Superset of `pdfQaStatus` —the renderer's Native Packages section renders
    * one card per entry from this, so the desktop is a full CLI-free deploy
    * surface (doc-extract / office-write via core, pdf-qa desktop-owned).
    */
@@ -231,7 +231,7 @@ export interface IpcContext extends DesktopStateAccess {
 /**
  * The core's `includeAcpSessions` switch lives in ~/.nexus/config.json and can
  * be flipped from the config web UI. Read it in the main process on every list
- * call 鈥?like `getLanguage` 鈥?so the sidebar picks the change up without a
+ * call —like `getLanguage` —so the sidebar picks the change up without a
  * worker reload or an app restart. An explicit IPC param always wins.
  */
 async function readIncludeAcpSessions(): Promise<boolean> {
@@ -399,7 +399,7 @@ export function registerIpc(ctx: IpcContext): void {
   /**
    * Resolve an open/edit request to a canonical path that is safe to hand to the
    * OS. `trustedArtifact` (artifact page only): skip the project-root containment
-   * check 鈥?a file that landed in "My Artifacts" is already on disk and user-
+   * check —a file that landed in "My Artifacts" is already on disk and user-
    * visible, so its directory need not be an allowed root. The executable
    * blacklist still applies.
    */
@@ -432,7 +432,7 @@ export function registerIpc(ctx: IpcContext): void {
   ipcMain.handle(CHANNELS.chat, callForSession('chat'));
   // Steer is the mid-turn counterpart of chat: it must reach the worker even
   // while that worker's chat() is still running (that is the whole point), and
-  // must never throw when the turn happens to have ended first 鈥?the renderer
+  // must never throw when the turn happens to have ended first —the renderer
   // keeps the message queued in that case.
   ipcMain.handle(CHANNELS.steer, async (_e, params?: Record<string, unknown>) => {
     try {
@@ -467,7 +467,7 @@ export function registerIpc(ctx: IpcContext): void {
   // instead of routing through the worker. Going through the worker made the
   // sidebar wait on the phase-1 earlyInit gate (a cold worker spends ~4s on its
   // module graph + Agent construction) and on whatever that worker already had
-  // queued 鈥?a cold getSessionStats scan measured at 854ms of added latency.
+  // queued —a cold getSessionStats scan measured at 854ms of added latency.
   // The rows come from the same SQL the core runs (ACP filter, ordering,
   // pagination, mock/empty/search filters pushed down); when the DB cannot be
   // read (fresh install before the first session, schema drift) we fall back to
@@ -552,7 +552,7 @@ export function registerIpc(ctx: IpcContext): void {
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           cfg = parsed as Record<string, unknown>;
         }
-      } catch { /* missing / malformed config 鈥?start from an empty object */ }
+      } catch { /* missing / malformed config —start from an empty object */ }
       cfg.language = language;
       await writeFile(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`, 'utf-8');
       return { ok: true };
@@ -614,7 +614,7 @@ export function registerIpc(ctx: IpcContext): void {
         const e = err instanceof Error ? err : new Error(String(err));
         const msg = e.message;
         log(`switchProvider(${sid}, ${name}) error: ${msg}`);
-        // The worker side carries the original stack (errorStack) 鈥?log it so
+        // The worker side carries the original stack (errorStack) —log it so
         // generic-looking messages (e.g. crypto GCM auth failures) can be
         // traced to the exact call site.
         if (e.stack && e.stack !== msg) log(`switchProvider(${sid}, ${name}) stack:\n${e.stack}`);
@@ -629,7 +629,7 @@ export function registerIpc(ctx: IpcContext): void {
     const modelId = params && typeof params.modelId === 'string' ? params.modelId : '';
     if (sid && sessionWorkers.has(sid)) {
       // Per-session override: never writes the shared global config.json.
-      // Guard against an empty modelId 鈥?the worker throws 'Model id must not
+      // Guard against an empty modelId —the worker throws 'Model id must not
       // be empty' and that Error, when structured-clone'd back through the
       // IPC boundary, surfaces as 'Unable to authenticate data'.
       if (!modelId) return;
@@ -668,7 +668,7 @@ export function registerIpc(ctx: IpcContext): void {
   ipcMain.handle(CHANNELS.setMcpServer, call('setMcpServer'));
 
   // Desktop-only startup setting (persisted to ~/.nexus/desktop.json). Takes
-  // effect on the next launch 鈥?the value is read by startWorker().
+  // effect on the next launch —the value is read by startWorker().
   ipcMain.handle(CHANNELS.getDeferMcp, (): boolean => ctx.getDeferMcp());
   ipcMain.handle(CHANNELS.setDeferMcp, (_e, enabled: unknown): { ok: boolean } => {
     if (!isBoolean(enabled)) return { ok: false };
@@ -691,7 +691,7 @@ export function registerIpc(ctx: IpcContext): void {
 
   // Generic native-packages surface: list every deployable extension capability
   // with live status, and install any of them. The Settings "Native Packages"
-  // section renders one card per entry 鈥?making the desktop a complete,
+  // section renders one card per entry —making the desktop a complete,
   // CLI-free deploy surface for the core's extension packages (doc-extract /
   // office-write) plus the desktop-owned pdf-qa.
   ipcMain.handle(CHANNELS.listNativePackages, (): NativePackageInfo[] => ctx.listNativePackages());
@@ -803,7 +803,7 @@ export function registerIpc(ctx: IpcContext): void {
   });
 
   // Appearance: lower-left workbench panel height share (desktop.json). The
-  // store clamps to 50鈥?00%; only finite percentages cross this channel.
+  // store clamps to 50–100%; only finite percentages cross this channel.
   ipcMain.handle(CHANNELS.getWorkbenchShare, (): number => ctx.getWorkbenchShare());
   ipcMain.handle(CHANNELS.setWorkbenchShare, (_e, pct: unknown): { ok: boolean } => {
     if (!isFiniteNumber(pct)) return { ok: false };
@@ -831,7 +831,7 @@ export function registerIpc(ctx: IpcContext): void {
 
   // Beta update channel: when true, the app's update discovery also probes the
   // newest GitHub prerelease so stable installs can move to a same-baseline
-  // beta build in-app (Settings 鈫?App Updates toggle, persisted in desktop.json).
+  // beta build in-app (Settings →App Updates toggle, persisted in desktop.json).
   ipcMain.handle(CHANNELS.getAllowBetaUpdates, (): boolean => ctx.getAllowBetaUpdates());
   ipcMain.handle(CHANNELS.setAllowBetaUpdates, (_e, enabled: unknown): { ok: boolean } => {
     if (!isBoolean(enabled)) return { ok: false };
@@ -1012,9 +1012,9 @@ export function registerIpc(ctx: IpcContext): void {
     },
   );
 
-  // 鈹€鈹€ Multi-tab: per-session worker lifecycle 鈹€鈹€
+  // ── Multi-tab: per-session worker lifecycle ──
   // openSession binds (and optionally spawns) a worker to a concrete session.
-  // It honors the tab ceiling 鈥?when resourceMon reports overload OR the open
+  // It honors the tab ceiling —when resourceMon reports overload OR the open
   // tab count already equals maxTabs, no new process is spawned.
   ipcMain.handle(
     CHANNELS.openSession,
@@ -1026,7 +1026,7 @@ export function registerIpc(ctx: IpcContext): void {
       }
       // A session the user already deleted (or one that was never persisted)
       // has no `sessions` row. Core's startSession would treat the unknown id
-      // as "create fresh", handing back a brand-new session id 鈥?the renderer
+      // as "create fresh", handing back a brand-new session id —the renderer
       // tab would then point at the wrong, empty conversation. Refuse up front
       // and let the UI tell the user the session is gone.
       {
@@ -1168,7 +1168,7 @@ export function registerIpc(ctx: IpcContext): void {
     return { ok: true };
   });
 
-  // 鈹€鈹€ one-time attachment RAG 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+  // ── one-time attachment RAG ───────────────────────────────────────────────
   // Deliberately independent of the common `+` attach flow: these files are
   // extracted into the session's transient RAG store and are never spliced
   // into the prompt as `@path` text.
@@ -1178,7 +1178,7 @@ export function registerIpc(ctx: IpcContext): void {
   ipcMain.handle(CHANNELS.ragStatus, callForSession('ragStatus'));
   ipcMain.handle(CHANNELS.ragCapabilities, call('ragCapabilities'));
 
-  // Standalone picker for the RAG store 鈥?its own dialog and its own extension
+  // Standalone picker for the RAG store —its own dialog and its own extension
   // filters, so it shares nothing with the `+` attach flow. Filters come from
   // the worker: `supported` is what the extractors can actually read, the
   // `unsupported` group (pdf/office) stays selectable because an installed
@@ -1210,9 +1210,9 @@ export function registerIpc(ctx: IpcContext): void {
     }
     if (groups.unsupported.length) {
       // Naming the provider turns a dead-end group into "here is what to
-      // install" 鈥?only when they all come from the same package.
+      // install" —only when they all come from the same package.
       const providers = [...new Set(groups.unsupported.map((e) => groups.packageFor[e]).filter(Boolean))];
-      const suffix = providers.length === 1 ? ` 路 ${providers[0]}` : '';
+      const suffix = providers.length === 1 ? ` · ${providers[0]}` : '';
       filters.push({ name: `Needs extractor${suffix}`, extensions: groups.unsupported });
     }
     filters.push({ name: 'All files', extensions: ['*.*'] });
@@ -1280,7 +1280,7 @@ export function registerIpc(ctx: IpcContext): void {
 
   // Open a file with the OS default application (right-panel file browser).
   // `trustedArtifact` (artifacts page only): a file already listed in "My
-  // Artifacts" may live outside the project roots 鈥?skip the containment check
+  // Artifacts" may live outside the project roots —skip the containment check
   // (the executable blacklist still applies).
   ipcMain.handle(
     CHANNELS.openExternalFile,
@@ -1340,7 +1340,7 @@ export function registerIpc(ctx: IpcContext): void {
 
   // T1-2: metadata for the `@Rule` mention source. Reuses the T1-1 scanner
   // (`resolveConstitutionFiles`) so the candidate list is exactly the set of
-  // files the desktop injects 鈥?no PROJECT.md / knowledge (those are context
+  // files the desktop injects —no PROJECT.md / knowledge (those are context
   // data, not selectable rules) and no CLAUDE.md candidate. Only metadata is
   // returned; rule BODIES still come from [Project Constitution] or an @path
   // attachment, never twice. Every resolved path is realpath-checked against
@@ -1378,7 +1378,7 @@ export function registerIpc(ctx: IpcContext): void {
           if (!isWithin(real, rootReal)) return null; // symlink escaping the project
           return { file, size: (await stat(real)).size } as const;
         } catch {
-          return null; // vanished / unreadable 鈥?skip this rule, keep the rest
+          return null; // vanished / unreadable —skip this rule, keep the rest
         }
       }));
       const verified = checked.filter((x): x is { file: string; size: number } => x !== null).map((x) => x.file);
@@ -1456,7 +1456,7 @@ export function registerIpc(ctx: IpcContext): void {
     try {
       await mkdir(dir, { recursive: true });
       const dirReal = await realpath(dir);
-      // The resolved directory itself must still be inside an allowed root 鈥?      // this is what catches a symlinked `agents` dir pointing elsewhere.
+      // The resolved directory itself must still be inside an allowed root —      // this is what catches a symlinked `agents` dir pointing elsewhere.
       if (!(await allowedRoots()).some((allowed) => isWithin(dirReal, allowed))) {
         return { error: 'path outside allowed roots' };
       }
@@ -1521,7 +1521,7 @@ export function registerIpc(ctx: IpcContext): void {
     const p = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>;
     const vErr = validateMainLocalParams('deleteCustomAgent', p);
     if (vErr) return { ok: false, code: 'invalid', error: vErr };
-    // Built-in preset roles cannot be deleted 鈥?only disabled for a session
+    // Built-in preset roles cannot be deleted —only disabled for a session
     // (clear the active role) or copied to a new id and modified there.
     if (isBuiltinRole(p.id as string)) {
       return { ok: false, code: 'protected', error: 'built-in role: deletion is not allowed' };
@@ -1590,7 +1590,7 @@ export function registerIpc(ctx: IpcContext): void {
   /**
    * T2-2 / T2-3 shared guard: canonicalize a renderer-supplied cwd, require it
    * to sit inside an authorized root, and resolve it to a real git repo root
-   * (also authorized). The renderer can never pass an arbitrary git argument 鈥?   * only a directory it already has access to.
+   * (also authorized). The renderer can never pass an arbitrary git argument —   * only a directory it already has access to.
    */
   const resolveAuthorizedRepo = async (raw: unknown): Promise<{ ok: true; root: string } | { ok: false; error: string }> => {
     if (!isNonEmptyString(raw) || raw.length > 4096) return { ok: false, error: 'invalid path' };
@@ -1804,7 +1804,7 @@ export function registerIpc(ctx: IpcContext): void {
     },
   );
 
-  // Attachment metadata + inline image preview (鈮? MiB) so the UI can render
+  // Attachment metadata + inline image preview (≤ MiB) so the UI can render
   // chips with size and thumbnails without exposing the fs to the renderer.
   ipcMain.handle(
     CHANNELS.getFileInfos,
@@ -1892,7 +1892,7 @@ export function registerIpc(ctx: IpcContext): void {
     updater.install();
   });
 
-  // 鈹€鈹€ Core overlay updates (phase 2) 鈹€鈹€
+  // ── Core overlay updates (phase 2) ──
   const readOverlayState = () => {
     try {
       const root = ctx.coreOverlayRoot();
@@ -1955,7 +1955,7 @@ export function registerIpc(ctx: IpcContext): void {
     } catch {}
   });
 
-  // 鈹€鈹€ Core bg_ shell jobs (worker-local JobManager) ------------------------------
+  // ── Core bg_ shell jobs (worker-local JobManager) ------------------------------
   // Routed to the owning session's worker so list/kill/tail/remove hit the same
   // process that launched the job (JobManager is a per-worker singleton).
   ipcMain.handle(CHANNELS.coreBgList, callForSession('coreBgList'));
@@ -1963,7 +1963,7 @@ export function registerIpc(ctx: IpcContext): void {
   ipcMain.handle(CHANNELS.coreBgTail, callForSession('coreBgTail'));
   ipcMain.handle(CHANNELS.coreBgRemove, callForSession('coreBgRemove'));
 
-  // 鈹€鈹€ T6 automation control plane (main-process-owned; no worker round-trip).
+  // ── T6 automation control plane (main-process-owned; no worker round-trip).
   // Field validation via the single-source spec map; negative tests target
   // validateAutomationParams directly.
   const autoValidate = (method: string, params?: Record<string, unknown>): void => {
