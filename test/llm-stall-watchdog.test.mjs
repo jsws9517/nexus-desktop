@@ -6,9 +6,11 @@
  * whole window. This suite pins the desktop-side fixes:
  *
  *  1. The early-warning watchdog: `turn_start`/chunk (re)arm a `stallWarnMs`
- *     window (default 60s, clamped to the hard idle window). On elapse the
- *     service emits `llm_stall_warning` (re-reminded every 60s while dead);
- *     a chunk emits `llm_stall_clear`; tool/turn boundaries cancel.
+ *     window (default 120s, `runContinuity.stallWarnMs`, clamped to the hard
+ *     idle window). On elapse the service emits `llm_stall_warning`
+ *     (re-reminded every `stallRemindMs` — default 180s, configurable —
+ *     while the stream stays dead); a chunk emits `llm_stall_clear`;
+ *     tool/turn boundaries cancel.
  *  2. Bounded stall auto-retry in runTurn's continuity loop: a `stalled`
  *     terminal stop on a NON-auto-continuity tier (token) is a transient
  *     infra failure, not a budget boundary — it is retried up to
@@ -27,9 +29,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const dist = join(__dirname, '..', 'dist');
 
 const { AgentService } = await import(pathToFileURL(join(dist, 'agent', 'service.js')));
-const { resolveRunPolicy, DEFAULT_STALL_WARN_MS, STALL_AUTO_RETRY_CAP } = await import(
-  pathToFileURL(join(dist, 'shared', 'run-policy.js'))
-);
+const { resolveRunPolicy, DEFAULT_STALL_WARN_MS, LLM_STALL_REMIND_MS, STALL_AUTO_RETRY_CAP } =
+  await import(pathToFileURL(join(dist, 'shared', 'run-policy.js')));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stubMonitor = {
@@ -59,6 +60,7 @@ function makeService(policyOverrides = {}) {
   svc.currentRunPolicy = {
     streamIdleMs: 600_000,
     stallWarnMs: DEFAULT_STALL_WARN_MS,
+    stallRemindMs: LLM_STALL_REMIND_MS,
     continueOnDefault: true,
     toolExecMs: 900_000,
     continuity: 'auto',
@@ -91,9 +93,25 @@ test('watchdog: a fully silent LLM step warns at stallWarnMs (with live fields)'
     assert.equal(w[0].autoResume, true, 'auto tier: the run loop self-heals at the kill');
     assert.ok(w[0].silentMs >= 300, `silentMs ${w[0].silentMs} must be >= warnMs`);
     assert.ok(Date.now() - w[0].startedAt >= 300, 'startedAt is when the silence began');
-    // The re-remind cadence is 60s — nothing else may fire shortly after.
+    // The re-remind cadence is LLM_STALL_REMIND_MS (default 180s) — nothing
+    // else may fire shortly after.
     await sleep(300);
     assert.equal(stallWarnings(events).length, 1, 'no re-fire before the remind cadence');
+  } finally {
+    stopWatchdog(svc);
+  }
+});
+
+test('watchdog: the re-remind cadence is the configurable stallRemindMs', async () => {
+  const { svc, events } = makeService({ stallWarnMs: 300, stallRemindMs: 400, streamIdleMs: 60_000 });
+  try {
+    svc.handleAgentEvent({ type: 'turn_start', turn: 1 });
+    await sleep(350);
+    assert.equal(stallWarnings(events).length, 1, 'first fire at the warn threshold');
+    await sleep(450); // 800ms total: one full remind window past the first fire
+    const w = stallWarnings(events);
+    assert.equal(w.length, 2, 'a second fire at the configured remind cadence');
+    assert.equal(w[1].reminded, 1, 'the re-remind is reminded=1');
   } finally {
     stopWatchdog(svc);
   }
@@ -163,14 +181,17 @@ test('watchdog: manual tier reports autoResume=false (manual tiers get the bound
 // 2. Policy plumbing (C: the stallWarnMs knob)
 // ---------------------------------------------------------------------------
 
-test('policy: stallWarnMs defaults to 60s and is clamped to the hard idle window', () => {
+test('policy: stallWarnMs/stallRemindMs defaults and clamps to the hard idle window', () => {
   const p = resolveRunPolicy({ spend: 'token' });
-  assert.equal(p.stallWarnMs, 60_000, 'default 60s early warning');
+  assert.equal(p.stallWarnMs, 120_000, 'default 120 s early warning');
+  assert.equal(p.stallRemindMs, 180_000, 'default 180 s re-remind cadence');
   assert.equal(p.streamIdleMs, 300_000);
   const clamped = resolveRunPolicy({ spend: 'token', settings: { streamIdleMs: 60_000 } });
   assert.equal(clamped.stallWarnMs, 60_000, 'warn is clamped to the (shorter) hard window');
-  const explicit = resolveRunPolicy({ spend: 'token', settings: { stallWarnMs: 120_000 } });
-  assert.equal(explicit.stallWarnMs, 120_000, 'an explicit lower warning is honored');
+  assert.equal(clamped.stallRemindMs, 60_000, 'remind is clamped to the (shorter) hard window');
+  const explicit = resolveRunPolicy({ spend: 'token', settings: { stallWarnMs: 45_000, stallRemindMs: 60_000 } });
+  assert.equal(explicit.stallWarnMs, 45_000, 'an explicit warn window is honored');
+  assert.equal(explicit.stallRemindMs, 60_000, 'an explicit re-remind cadence is honored');
 });
 
 // ---------------------------------------------------------------------------
@@ -199,6 +220,7 @@ async function driveRunTurn(svc, opts = {}) {
     subAgentTurnsPerCycle: 10,
     streamIdleMs: 300_000,
     stallWarnMs: 60_000,
+    stallRemindMs: 180_000,
     toolExecMs: 900_000,
     maxRunMs: 0,
     maxCycles: 30,
@@ -284,6 +306,7 @@ test('loop: a manual retry (the banner "retry" flag) always gets one shot on man
   };
   svc['resolveRunPolicy'] = (origin) => ({
     turnsPerCycle: 10, subAgentTurnsPerCycle: 10, streamIdleMs: 300_000, stallWarnMs: 60_000,
+    stallRemindMs: 180_000,
     toolExecMs: 900_000, maxRunMs: 0, maxCycles: 30, continuity: 'manual',
     continueOn: [], longRun: false, spend: 'token', origin, autonomous: false, reason: 'test',
   });

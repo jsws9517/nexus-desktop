@@ -175,6 +175,9 @@ export const CHANNELS = {
   // takes effect on the next runTurn.
   getStallWarnMs: 'nexus:getStallWarnMs',
   setStallWarnMs: 'nexus:setStallWarnMs',
+  // LLM stall re-remind cadence (desktop.json `runContinuity.stallRemindMs`).
+  getStallRemindMs: 'nexus:getStallRemindMs',
+  setStallRemindMs: 'nexus:setStallRemindMs',
 
   // Native packages (desktop-owned installers, e.g. pdf-qa). Status + install
   // + the pdf-qa feature switch (persisted in desktop.json).

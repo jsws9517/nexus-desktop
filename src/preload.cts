@@ -354,10 +354,15 @@ const api = {
   setSpendModeDefault: (mode: string) =>
     ipcRenderer.invoke('nexus:setSpendModeDefault', mode) as Promise<{ ok: boolean }>,
   // LLM stall-warn threshold (desktop.json `runContinuity.stallWarnMs`, ms);
-  // `null` clears it back to the built-in 60 s default.
+  // `null` clears it back to the built-in 120 s default.
   getStallWarnMs: () => ipcRenderer.invoke('nexus:getStallWarnMs') as Promise<number | null>,
   setStallWarnMs: (ms: number | null) =>
     ipcRenderer.invoke('nexus:setStallWarnMs', ms) as Promise<{ ok: boolean }>,
+  // LLM stall re-remind cadence (desktop.json `runContinuity.stallRemindMs`, ms);
+  // `null` clears it back to the built-in 180 s default.
+  getStallRemindMs: () => ipcRenderer.invoke('nexus:getStallRemindMs') as Promise<number | null>,
+  setStallRemindMs: (ms: number | null) =>
+    ipcRenderer.invoke('nexus:setStallRemindMs', ms) as Promise<{ ok: boolean }>,
   setProviderSpendMode: (provider: string, host: string, mode: string | null) =>
     ipcRenderer.invoke('nexus:setProviderSpendMode', { provider, host, mode }) as Promise<{ ok: boolean }>,
   // Unattended-coding relaxation floors (desktop.json `spendMode.relax`).

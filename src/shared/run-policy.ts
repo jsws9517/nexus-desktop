@@ -76,6 +76,12 @@ export interface RunContinuitySettings {
    * early-warning window in front of it. 0/absent = DEFAULT_STALL_WARN_MS.
    */
   stallWarnMs?: number;
+  /**
+   * How often (ms) the already-shown stall banner re-reminds while the stream
+   * stays silent (renderer in-place refresh + native notification cadence).
+   * 0/absent = LLM_STALL_REMIND_MS.
+   */
+  stallRemindMs?: number;
   continueOn?: RunStopKind[];
 }
 
@@ -89,6 +95,8 @@ export interface RunBudgetPolicy {
   streamIdleMs: number;
   /** Silence window (ms) that raises the live "stream stalled" banner. */
   stallWarnMs: number;
+  /** Re-reminder cadence (ms) for the fired stall banner while the stream stays dead. */
+  stallRemindMs: number;
   /**
    * `continueOn` came from the user's settings (explicit); when false it is
    * the tier/default list. Explicit exclusions beat the bounded stall
@@ -153,17 +161,23 @@ export const RUN_POLICY_LIMITS = {
   toolExecMinMinutes: 1,
   toolExecMaxMinutes: 240,
   stallWarnMinMs: 10_000,
+  stallRemindMinMs: 30_000,
 } as const;
 
 /**
  * Default early-warning window for a fully-silent LLM stream (the live stall
- * banner + native notification). Deliberately MUCH shorter than the tier's
- * hard chunk-idle kill (5–10 min): the user should see "this looks stuck"
- * within a minute, not discover it after the silent abort.
+ * banner + native notification). Deliberately shorter than the tier's hard
+ * chunk-idle kill (5–10 min), but raised from 60s to 2 min so a SLOW (not
+ * dead) stream — long prefill, rate-limit backoff, a thinking gap — no longer
+ * trips a false-positive banner within the first minute.
  */
-export const DEFAULT_STALL_WARN_MS = 60_000;
-/** How often the fired stall banner re-reminds while the stream stays dead. */
-export const LLM_STALL_REMIND_MS = 60_000;
+export const DEFAULT_STALL_WARN_MS = 120_000;
+/**
+ * How often the fired stall banner re-reminds while the stream stays dead.
+ * Raised from 60s to 3 min: the previous per-minute in-place refresh + forced
+ * scroll read as "constantly popping". Configurable via runContinuity.stallRemindMs.
+ */
+export const LLM_STALL_REMIND_MS = 180_000;
 /**
  * Bounded auto-retries for a `stalled` stop on tiers whose continuity is NOT
  * "auto" (token: pay-per-call, no blanket auto-continuation). A half-dead
@@ -222,6 +236,8 @@ export function normalizeRunContinuity(raw: unknown): RunContinuitySettings {
   if (idle !== undefined) out.streamIdleMs = idle;
   const stallWarn = intInRange(r.stallWarnMs, RUN_POLICY_LIMITS.stallWarnMinMs, RUN_POLICY_LIMITS.streamIdleMaxMs);
   if (stallWarn !== undefined) out.stallWarnMs = stallWarn;
+  const stallRemind = intInRange(r.stallRemindMs, RUN_POLICY_LIMITS.stallRemindMinMs, RUN_POLICY_LIMITS.streamIdleMaxMs);
+  if (stallRemind !== undefined) out.stallRemindMs = stallRemind;
   const toolMin = intInRange(
     r.toolExecMinutes,
     RUN_POLICY_LIMITS.toolExecMinMinutes,
@@ -275,6 +291,9 @@ export function resolveRunPolicy(input: {
   // The early-warning banner must fire strictly BEFORE (or at) the hard kill,
   // otherwise it is just a post-mortem. Clamp to the resolved idle window.
   const stallWarnMs = Math.min(settings.stallWarnMs ?? DEFAULT_STALL_WARN_MS, streamIdleMs);
+  // The re-reminder cadence is clamped to the idle window as well: a reminder
+  // interval longer than the hard kill would never fire (the stream dies first).
+  const stallRemindMs = Math.min(settings.stallRemindMs ?? LLM_STALL_REMIND_MS, streamIdleMs);
   const toolExecMs =
     (settings.toolExecMinutes !== undefined ? settings.toolExecMinutes * 60_000 : 0) ||
     Math.max(tier.toolExecMs, autonomous ? AUTONOMY_FLOOR.toolExecMs : 0);
@@ -289,6 +308,7 @@ export function resolveRunPolicy(input: {
     subAgentTurnsPerCycle,
     streamIdleMs,
     stallWarnMs,
+    stallRemindMs,
     toolExecMs,
     maxRunMs: maxMinutes > 0 ? maxMinutes * 60_000 : 0,
     maxCycles,
@@ -313,6 +333,7 @@ export function describeRunPolicy(policy: RunBudgetPolicy): string {
     `sub-agent ${policy.subAgentTurnsPerCycle || 'configured'}`,
     `stream idle ${Math.round(policy.streamIdleMs / 1000)}s`,
     `stall warn ${Math.round(policy.stallWarnMs / 1000)}s`,
+    `stall remind ${Math.round(policy.stallRemindMs / 1000)}s`,
     `tool silence ${Math.round(policy.toolExecMs / 60_000)}min`,
     `run ≤ ${wall}`,
     `cycles ≤ ${policy.maxCycles}`,

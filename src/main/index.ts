@@ -1092,6 +1092,8 @@ app.whenReady().then(async () => {
       setProviderSpendMode: desktopState.setProviderSpendMode,
       getStallWarnMs: desktopState.getStallWarnMs,
       setStallWarnMs: desktopState.setStallWarnMs,
+      getStallRemindMs: desktopState.getStallRemindMs,
+      setStallRemindMs: desktopState.setStallRemindMs,
       setSpendModeRelax: desktopState.setSpendModeRelax,
       getIdleThinkingPerTier: desktopState.getIdleThinkingPerTier,
       setIdleThinkingPerTier: desktopState.setIdleThinkingPerTier,

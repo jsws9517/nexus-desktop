@@ -200,11 +200,11 @@ type AgentEvent =
       recovering?: boolean;
     }
   /** Worker LLM stream-stall watchdog: the stream went completely quiet for
-   *  `warnMs` (default 60s, the `stallWarnMs` knob) — well before the core's
+   *  `warnMs` (default 2 min, the `stallWarnMs` knob) — well before the core's
    *  hard chunk-idle kill (`idleLimitMs`, 5–10 min by tier). Drives the live
    *  "stream stalled" banner; the main process mirrors it with a native
-   *  desktop notification. Re-fired every 60s while the stream stays dead
-   *  (`reminded` = 0-based counter). */
+   *  desktop notification. Re-fired every `stallRemindMs` (default 3 min)
+   *  while the stream stays dead (`reminded` = 0-based counter). */
   | {
       type: 'llm_stall_warning';
       /** Epoch ms when the silence started (last chunk / step start) — the banner's live counter. */
@@ -481,6 +481,9 @@ declare global {
       /** LLM stall-warn threshold (ms) from desktop.json `runContinuity`; null = built-in default. */
       getStallWarnMs(): Promise<number | null>;
       setStallWarnMs(ms: number | null): Promise<{ ok: boolean }>;
+      /** LLM stall re-remind cadence (ms) from desktop.json `runContinuity`; null = built-in default. */
+      getStallRemindMs(): Promise<number | null>;
+      setStallRemindMs(ms: number | null): Promise<{ ok: boolean }>;
       openConfigWeb(): Promise<{ ok: boolean; port?: number; error?: string }>;
       setCwd(cwd: string, opts?: { sessionId?: string }): Promise<unknown>;
       getDefaultProjectDir(): Promise<{ dir: string }>;
@@ -2508,11 +2511,14 @@ let rateQueuedLastMs = 0;
 
 // ---------------------------------------------------------------------------
 // LLM stream-stall banner (driven by the worker's `llm_stall_warning` events).
-// Shown ~60s after an LLM stream goes completely quiet — far earlier than the
-// core's SILENT chunk-idle kill (5–10 min). The card counts the silence live
-// and gives the user real actions (重试 / 中止 / 换供应商) instead of a
-// featureless "running" indicator; the main process mirrors it with a native
-// desktop notification when the app window is not focused.
+// Shown after an LLM stream stays completely silent past stallWarnMs (default
+// 2 min, `runContinuity.stallWarnMs`) — far earlier than the core's SILENT
+// chunk-idle kill (5–10 min). The card counts the silence live and gives the
+// user real actions (重试 / 中止 / 换供应商) instead of a featureless
+// "running" indicator; the main process mirrors it with a native desktop
+// notification when the app window is not focused. Re-reminds (every
+// stallRemindMs, default 3 min) refresh the banner in place and never force
+// the chat back to the bottom.
 // ---------------------------------------------------------------------------
 let stallBanner: {
   wrap: HTMLElement;
@@ -2684,6 +2690,20 @@ function upsertStallBanner(ev: {
       stallBanner.frozen = false;
     }
     stallBanner.autoResume = ev.autoResume;
+    setStallNote(
+      zh
+        ? ev.autoResume
+          ? `硬超时 ${idleMin} 分钟后将自动重试 · 也可立即操作`
+          : `硬超时 ${idleMin} 分钟后将中止 · 需手动处理`
+        : ev.autoResume
+          ? `auto-retry at the ${idleMin}-min idle timeout · or act now`
+          : `will be aborted at the ${idleMin}-min idle timeout · manual action needed`,
+    );
+    // Deliberately NO scrollToBottom() on re-reminds: the banner already lives
+    // in view (or the user scrolled away to read history) — forcing the chat
+    // to the bottom every few minutes read as "constantly popping". The tick
+    // keeps counting in place; only a NEW banner creation scrolls (below).
+    return;
   }
   setStallNote(
     zh
@@ -9150,10 +9170,12 @@ function buildSpendModeSection(container: HTMLElement): void {
 }
 
 /**
- * LLM stall-warning threshold (desktop.json `runContinuity.stallWarnMs`).
- * Shown in seconds; the worker applies it on the next runTurn (mtime-cached
- * read), clamps to a 10 s floor, and it can never exceed the tier's stream
- * idle timeout. Leaving the input empty restores the built-in 60 s default.
+ * LLM stall-warning + re-remind thresholds (desktop.json
+ * `runContinuity.stallWarnMs` / `stallRemindMs`).
+ * Shown in seconds; the worker applies them on the next runTurn (mtime-cached
+ * reads), clamps to their floors, and they can never exceed the tier's stream
+ * idle timeout. Leaving an input empty restores its built-in default
+ * (120 s warn / 180 s re-remind).
  */
 async function buildStallWarnSection(container: HTMLElement): Promise<void> {
   container.querySelector('#stall-warn-block')?.remove();
@@ -9170,47 +9192,90 @@ async function buildStallWarnSection(container: HTMLElement): Promise<void> {
   hint.textContent = t('stallWarnHint');
   block.appendChild(hint);
 
-  const row = document.createElement('div');
-  row.className = 'startup-row';
-  const label = document.createElement('label');
-  label.className = 'startup-toggle';
-  const text = document.createElement('span');
-  text.textContent = t('stallWarnLabel');
-  const input = document.createElement('input');
-  input.type = 'number';
-  input.className = 'provider-field';
-  input.min = '10';
-  input.max = '3600';
-  input.step = '5';
-  input.placeholder = '60';
-  label.appendChild(text);
-  label.appendChild(input);
-  row.appendChild(label);
-  block.appendChild(row);
+  // Row builder shared by both knobs: label + seconds input (min/max/step/
+  // placeholder) + a change handler that persists via the given setter and
+  // reports through the shared i18n result keys.
+  const addSecondsRow = (
+    labelText: string,
+    min: number,
+    max: number,
+    placeholder: string,
+    savedMsg: () => string,
+    resetMsg: () => string,
+    invalidMsg: () => string,
+    getSaved: () => Promise<number | null>,
+    setSaved: (ms: number | null) => Promise<{ ok: boolean }>,
+    validate: (secs: number) => string | null,
+  ): HTMLElement => {
+    const row = document.createElement('div');
+    row.className = 'startup-row';
+    const label = document.createElement('label');
+    label.className = 'startup-toggle';
+    const text = document.createElement('span');
+    text.textContent = labelText;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.className = 'provider-field';
+    input.min = String(min);
+    input.max = String(max);
+    input.step = '5';
+    input.placeholder = placeholder;
+    label.appendChild(text);
+    label.appendChild(input);
+    row.appendChild(label);
+    block.appendChild(row);
+    void (async () => {
+      // Reflect the persisted value (null = built-in default → placeholder).
+      const saved = await getSaved().catch(() => null);
+      if (saved !== null && input.isConnected) input.value = String(Math.round(saved / 1000));
+    })();
+    input.addEventListener('change', () => {
+      const raw = input.value.trim();
+      if (raw === '') {
+        void setSaved(null).then((r) => {
+          settingsMsg.textContent = r.ok ? resetMsg() : invalidMsg();
+        });
+        return;
+      }
+      const secs = Number(raw);
+      const bad = Number.isFinite(secs) ? validate(secs) : null;
+      if (bad !== null) {
+        settingsMsg.textContent = bad;
+        return;
+      }
+      void setSaved(Math.round(secs * 1000)).then((r) => {
+        settingsMsg.textContent = r.ok ? savedMsg() : invalidMsg();
+      });
+    });
+    return row;
+  };
+
+  addSecondsRow(
+    t('stallWarnLabel'),
+    10,
+    3600,
+    '120',
+    () => t('stallWarnSaved'),
+    () => t('stallWarnReset'),
+    () => t('stallWarnInvalid'),
+    () => window.nexusDesktop.getStallWarnMs(),
+    (ms) => window.nexusDesktop.setStallWarnMs(ms),
+    (secs) => (secs < 10 || secs > 3600 ? t('stallWarnInvalid') : null),
+  );
+  addSecondsRow(
+    t('stallRemindLabel'),
+    30,
+    3600,
+    '180',
+    () => t('stallWarnSaved'),
+    () => t('stallRemindReset'),
+    () => t('stallRemindInvalid'),
+    () => window.nexusDesktop.getStallRemindMs(),
+    (ms) => window.nexusDesktop.setStallRemindMs(ms),
+    (secs) => (secs < 30 || secs > 3600 ? t('stallRemindInvalid') : null),
+  );
 
   container.appendChild(block);
-
-  // Reflect the persisted value (null = built-in default → placeholder).
-  const saved = await window.nexusDesktop.getStallWarnMs().catch(() => null);
-  if (saved !== null && block.isConnected) input.value = String(Math.round(saved / 1000));
-
-  input.addEventListener('change', () => {
-    const raw = input.value.trim();
-    if (raw === '') {
-      void window.nexusDesktop.setStallWarnMs(null).then((r) => {
-        settingsMsg.textContent = r.ok ? t('stallWarnReset') : t('stallWarnInvalid');
-      });
-      return;
-    }
-    const secs = Number(raw);
-    if (!Number.isFinite(secs) || secs < 10 || secs > 3600) {
-      settingsMsg.textContent = t('stallWarnInvalid');
-      return;
-    }
-    void window.nexusDesktop.setStallWarnMs(Math.round(secs * 1000)).then((r) => {
-      settingsMsg.textContent = r.ok ? t('stallWarnSaved') : t('stallWarnInvalid');
-    });
-  });
 }
 
 /**

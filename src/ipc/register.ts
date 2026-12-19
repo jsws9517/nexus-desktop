@@ -916,11 +916,19 @@ export function registerIpc(ctx: IpcContext): void {
   });
   // LLM stall-warn threshold (desktop.json `runContinuity.stallWarnMs`, ms).
   // Merged by the main store so the /billing worker's keys survive; the worker
-  // applies it mtime-cached on the next runTurn. `null` clears it (60 s default).
+  // applies it mtime-cached on the next runTurn. `null` clears it (120 s default).
   ipcMain.handle(CHANNELS.getStallWarnMs, (): number | null => ctx.getStallWarnMs());
   ipcMain.handle(CHANNELS.setStallWarnMs, (_e, ms: unknown): { ok: boolean } => {
     if (ms !== null && (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0)) return { ok: false };
     ctx.setStallWarnMs(ms === null ? null : Math.round(ms));
+    return { ok: true };
+  });
+  // LLM stall re-remind cadence (desktop.json `runContinuity.stallRemindMs`).
+  // Same merge/apply semantics as stallWarnMs; `null` clears it (180 s default).
+  ipcMain.handle(CHANNELS.getStallRemindMs, (): number | null => ctx.getStallRemindMs());
+  ipcMain.handle(CHANNELS.setStallRemindMs, (_e, ms: unknown): { ok: boolean } => {
+    if (ms !== null && (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0)) return { ok: false };
+    ctx.setStallRemindMs(ms === null ? null : Math.round(ms));
     return { ok: true };
   });
   ipcMain.handle(

@@ -627,7 +627,8 @@ export class AgentService {
   private currentRunOrigin: RunOrigin = 'user';
   private currentRunPolicy: RunBudgetPolicy | null = null;
   /** LLM stream-stall watchdog tick: armed per LLM step, re-armed by every
-   *  chunk, re-firing every LLM_STALL_REMIND_MS while the stream stays dead
+   *  chunk, re-firing every remindMs (runContinuity.stallRemindMs) while the
+   *  stream stays dead
    *  (see {@link trackLlmStall}). The banner/notification counterpart to the
    *  core's silent chunk-idle abort. */
   private llmStallTick: ReturnType<typeof setTimeout> | null = null;
@@ -2189,7 +2190,7 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
    *
    *  - `turn_start` — a new LLM step begins; the core starts counting its
    *    idle window from here, so we start our warning window (`stallWarnMs`,
-   *    default 60s, clamped below the hard idle window).
+   *    default 2 min, clamped below the hard idle window).
    *  - `thinking`/`text` — a real chunk arrived (the stream is alive): the
    *    window restarts, exactly like the core's per-chunk re-arming. If a
    *    warning was already shown, emit `llm_stall_clear` so the banner
@@ -2198,8 +2199,9 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
    *    no LLM stream is open (a tool is executing or the step ended), so the
    *    silence window must NOT run; cancel.
    *
-   * While armed, a tick fires every LLM_STALL_REMIND_MS and emits
-   * `llm_stall_warning` (first fire + each re-remind) so the live banner and
+   * While armed, a tick fires every `remindMs` (runContinuity.stallRemindMs,
+   * default LLM_STALL_REMIND_MS) and emits `llm_stall_warning` (first fire +
+   * each re-remind) so the live banner and
    * the native desktop notification can count the silence. Gated on
    * `activeMonitor` — between turns there is no stream to watch, and
    * runTurnOnce's finally cancels any dangling timer.
@@ -2228,9 +2230,10 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
   }
 
   /** Live stall-watch windows for the current run (configurable, C-tier knob). */
-  private getLlmStallPolicy(): { warnMs: number; idleLimitMs: number; autoResume: boolean } {
+  private getLlmStallPolicy(): { warnMs: number; remindMs: number; idleLimitMs: number; autoResume: boolean } {
     const p = this.currentRunPolicy;
     const warnMs = p?.stallWarnMs ?? DEFAULT_STALL_WARN_MS;
+    const remindMs = p?.stallRemindMs ?? LLM_STALL_REMIND_MS;
     const idleLimitMs = p?.streamIdleMs ?? 300_000;
     // Will the run loop self-heal when the hard kill lands? Auto tiers always
     // (stalled ∈ continueOn); manual tiers get the small STALL_AUTO_RETRY_CAP;
@@ -2240,7 +2243,7 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
       p.continuity !== 'off' &&
       p.origin !== 'fanout' &&
       (p.continueOnDefault || p.continueOn.includes('stalled'));
-    return { warnMs, idleLimitMs, autoResume };
+    return { warnMs, remindMs, idleLimitMs, autoResume };
   }
 
   private armLlmStallWatchdog(): void {
@@ -2262,11 +2265,12 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
 
   private scheduleLlmStallTick(): void {
     if (this.llmStallTick) clearTimeout(this.llmStallTick);
-    const { warnMs } = this.getLlmStallPolicy();
+    const { warnMs, remindMs } = this.getLlmStallPolicy();
     const elapsed = Date.now() - this.llmStallLastChunkAt;
     // Not yet warned: fire at the warn threshold. Already warned: keep
-    // reminding every LLM_STALL_REMIND_MS until a chunk or a boundary.
-    const delay = this.llmStallWarned ? LLM_STALL_REMIND_MS : Math.max(50, warnMs - elapsed);
+    // reminding every `remindMs` (runContinuity.stallRemindMs, default
+    // LLM_STALL_REMIND_MS) until a chunk or a boundary.
+    const delay = this.llmStallWarned ? remindMs : Math.max(50, warnMs - elapsed);
     this.llmStallTick = setTimeout(() => this.tickLlmStall(), delay);
   }
 

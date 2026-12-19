@@ -14,12 +14,14 @@ import { BrowserWindow, Notification } from 'electron';
  * live in-app banner (with 重试 / 中止 / 换供应商 actions) for the focused
  * window.
  *
- * Cadence (the worker re-fires the event every 60s while the stream stays
- * dead, `reminded` = 0-based counter):
+ * Cadence (the worker re-fires the event every `remindMs` —
+ * runContinuity.stallRemindMs, default 3 min — while the stream stays dead,
+ * `reminded` = 0-based counter):
  *  - first fire: only when the app window is NOT focused — otherwise the
  *    in-app banner is already on screen and a second toast would be noise;
- *  - re-reminds: every 5th (≈ every 5 minutes) so an away user is told the
- *    stall is still ongoing instead of assuming it recovered.
+ *  - re-reminds: every 5th (≈ every 15 minutes at the default cadence) so
+ *    an away user is told the stall is still ongoing instead of assuming
+ *    it recovered.
  */
 export function notifyLlmStall(
   event: { type: string; reminded?: number } & Record<string, unknown>,

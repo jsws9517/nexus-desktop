@@ -104,7 +104,7 @@ test('desktop-state patches runContinuity.stallWarnMs without clobbering worker 
   const tmp = mkdtempSync(join(tmpdir(), 'nexus-stall-warn-'));
   process.env.NEXUS_CONFIG_DIR = tmp;
   try {
-    // Absent → null (the worker falls back to its 60 s default).
+    // Absent → null (the worker falls back to its 120 s default).
     const fresh = createDesktopState();
     assert.equal(fresh.getStallWarnMs(), null);
 
@@ -142,6 +142,17 @@ test('desktop-state patches runContinuity.stallWarnMs without clobbering worker 
     const cleared = JSON.parse(new readFileSync(join(tmp, 'desktop.json')));
     assert.equal(cleared.runContinuity.stallWarnMs, undefined);
     assert.equal(cleared.runContinuity.mode, 'long');
+
+    // The re-remind cadence patch follows the same merge contract.
+    read.setStallRemindMs(240_000);
+    assert.equal(read.getStallRemindMs(), 240_000);
+    const reminded = JSON.parse(new readFileSync(join(tmp, 'desktop.json')));
+    assert.equal(reminded.runContinuity.stallRemindMs, 240_000);
+    assert.equal(reminded.runContinuity.mode, 'long', 'worker keys survive the remind patch');
+    read.setStallRemindMs(null);
+    assert.equal(read.getStallRemindMs(), null);
+    const clearedRemind = JSON.parse(new readFileSync(join(tmp, 'desktop.json')));
+    assert.equal(clearedRemind.runContinuity.stallRemindMs, undefined);
   } finally {
     delete process.env.NEXUS_CONFIG_DIR;
     rmSync(tmp, { recursive: true, force: true });

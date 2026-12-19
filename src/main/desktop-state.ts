@@ -105,9 +105,9 @@ interface DesktopStateData {
   modelBlacklist?: Record<string, Record<string, string>>;
   // Long-run continuity block shared with the worker: src/agent/spend-mode-store.ts
   // writes the full block (`/billing long`), the settings UI patches only
-  // `stallWarnMs`. The index signature keeps the worker's keys alive through a
-  // main-side merge-write.
-  runContinuity?: { stallWarnMs?: number; [k: string]: unknown };
+  // `stallWarnMs` / `stallRemindMs`. The index signature keeps the worker's
+  // keys alive through a main-side merge-write.
+  runContinuity?: { stallWarnMs?: number; stallRemindMs?: number; [k: string]: unknown };
 }
 
 export type WindowBounds = { x?: number; y?: number; width?: number; height?: number };
@@ -193,9 +193,13 @@ export interface DesktopStateAccess {
   getPermissionTimeoutMs(): number;
   setPermissionTimeoutMs(ms: number): void;
   /** LLM stall-warn threshold (ms) (desktop.json `runContinuity.stallWarnMs`);
-   *  null when unset (the worker falls back to its 60 s default). */
+   *  null when unset (the worker falls back to its 120 s default). */
   getStallWarnMs(): number | null;
   setStallWarnMs(ms: number | null): void;
+  /** LLM stall re-remind cadence (ms) (desktop.json `runContinuity.stallRemindMs`);
+   *  null when unset (the worker falls back to its 180 s default). */
+  getStallRemindMs(): number | null;
+  setStallRemindMs(ms: number | null): void;
 }
 
 /** Full store: the 20 IPC accessors plus the app-bootstrap helpers. */
@@ -519,6 +523,17 @@ export function createDesktopState(): DesktopStateStore {
       const block: DesktopStateData['runContinuity'] = { ...(read().runContinuity ?? {}) };
       if (ms === null) delete block.stallWarnMs;
       else block.stallWarnMs = ms;
+      write({ runContinuity: block });
+    },
+    getStallRemindMs(): number | null {
+      const v = read().runContinuity?.stallRemindMs;
+      return typeof v === 'number' && Number.isFinite(v) ? v : null;
+    },
+    setStallRemindMs(ms: number | null): void {
+      // Same co-ownership merge contract as setStallWarnMs.
+      const block: DesktopStateData['runContinuity'] = { ...(read().runContinuity ?? {}) };
+      if (ms === null) delete block.stallRemindMs;
+      else block.stallRemindMs = ms;
       write({ runContinuity: block });
     },
     getSpendMode() {
