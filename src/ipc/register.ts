@@ -1781,7 +1781,7 @@ export function registerIpc(ctx: IpcContext): void {
   );
 
   // Copy a real file to a user-picked destination (the inline preview card's
-  // 下载 button). Unlike saveArtifact the payload is a source path: the main
+  // Download button). Unlike saveArtifact the payload is a source path: the main
   // process does the copy so the bytes never cross the bridge.
   ipcMain.handle(
     CHANNELS.copyFileTo,
@@ -1790,7 +1790,7 @@ export function registerIpc(ctx: IpcContext): void {
       const src = typeof p?.src === 'string' ? p.src : '';
       if (!src) return { ok: false, error: 'Missing source path' };
       const result = await dialog.showSaveDialog(ctx.getBrowserWindow()!, {
-        title: '复制文件',
+        title: 'Copy file',
         defaultPath: src,
       });
       if (result.canceled || !result.filePath) return { ok: false };

@@ -172,7 +172,7 @@ const api = {
   // Export an artifact payload (base64 bytes or text) via a save dialog.
   saveArtifact: (defaultName: string, data: string, encoding?: 'base64' | 'text') =>
     ipcRenderer.invoke('nexus:saveArtifact', { defaultName, data, encoding }) as Promise<{ ok: boolean; path?: string; error?: string }>,
-  // Copy a real file to a user-picked destination (inline preview 下载).
+  // Copy a real file to a user-picked destination (inline preview Download).
   copyFileTo: (src: string) =>
     ipcRenderer.invoke('nexus:copyFileTo', { src }) as Promise<{ ok: boolean; path?: string; error?: string }>,
   // Resolve a dropped/pasted File to its real path (Electron webUtils).

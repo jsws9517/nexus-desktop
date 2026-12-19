@@ -562,7 +562,7 @@ declare global {
       getArtifact(messageId: number): Promise<{ ok: boolean; content?: string }>;
       // Export an artifact payload (base64 bytes or text) via a save dialog.
       saveArtifact(defaultName: string, data: string, encoding?: 'base64' | 'text'): Promise<{ ok: boolean; path?: string; error?: string }>;
-      // Copy a real file to a user-picked destination (inline preview 下载).
+      // Copy a real file to a user-picked destination (inline preview Download).
       copyFileTo(src: string): Promise<{ ok: boolean; path?: string; error?: string }>;
       getPathForFile(file: File): string;
       regenerate(sessionId: string, messageId: number): Promise<unknown>;
