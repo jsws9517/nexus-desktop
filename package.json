@@ -59,7 +59,7 @@
     "electron-updater": "^6.8.9",
     "exceljs": "^3.4.0",
     "jszip": "^3.10.2",
-    "nexus-coder": "1.2.12",
+    "nexus-coder": "1.2.13-1",
     "pptx2html": "https://github.com/g21589/PPTX2HTML/archive/refs/heads/master.tar.gz",
     "tar": "8.1.2"
   },
