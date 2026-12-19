@@ -1267,7 +1267,7 @@ label.field-label[for="model-select"]     { width: 58px; }
 }
 
 /* LLM stream-stall banner: a live card in the message flow that counts the
-   silence and offers 重试 / 中止 / 换供应商 while the core's silent chunk-idle
+   silence and offers retry / abort / switch-provider while the core's silent chunk-idle
    window is still running. Warning-tinted (amber) — a live problem with
    actions, not a terminal error. */
 .msg.llm-stall { align-self: center; max-width: 96%; margin: 8px 0; }

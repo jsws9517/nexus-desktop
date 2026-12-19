@@ -2518,7 +2518,7 @@ let rateQueuedLastMs = 0;
 // Shown after an LLM stream stays completely silent past stallWarnMs (default
 // 2 min, `runContinuity.stallWarnMs`) — far earlier than the core's SILENT
 // chunk-idle kill (5–10 min). The card counts the silence live and gives the
-// user real actions (重试 / 中止 / 换供应商) instead of a featureless
+// user real actions (retry / abort / switch provider) instead of a featureless
 // "running" indicator; the main process mirrors it with a native desktop
 // notification when the app window is not focused. Re-reminds (every
 // stallRemindMs, default 3 min) refresh the banner in place and never force
@@ -2611,7 +2611,7 @@ function upsertStallBanner(ev: {
       frozen: false,
       autoResume: ev.autoResume,
     };
-    // 重试: don't wait for the hard timeout — abort the half-dead stream and
+    // Retry: don't wait for the hard timeout — abort the half-dead stream and
     // continue from the checkpoint now (the run keeps running in the
     // background; events drive the UI).
     retryBtn.addEventListener('click', async () => {
@@ -2637,7 +2637,7 @@ function upsertStallBanner(ev: {
         retryBtn.disabled = false;
       }
     });
-    // 中止: stop the whole run (the existing abort path).
+    // Abort: stop the whole run (the existing abort path).
     stopBtn.addEventListener('click', () => {
       const z = getUiLang() === 'zh-CN';
       window.nexusDesktop
@@ -2650,7 +2650,7 @@ function upsertStallBanner(ev: {
         })
         .catch(() => {});
     });
-    // 换供应商: takes effect on the NEXT LLM call — the current stalled
+    // Switch provider: takes effect on the NEXT LLM call — the current stalled
     // stream still needs a retry (or the timeout) to pick it up.
     providerSel.addEventListener('change', () => {
       const name = providerSel.value;
@@ -3127,7 +3127,7 @@ function handleEvent(event: AgentEvent): void {
     case 'llm_stall_warning': {
       // The worker's stream-stall watchdog: ZERO LLM chunks for `warnMs`
       // (default 60s) — far earlier than the core's silent chunk-idle kill.
-      // Upsert the live banner (counting timer + 重试/中止/换供应商). The main
+      // Upsert the live banner (counting timer + retry / abort / switch provider). The main
       // process mirrors this with a native desktop notification when the app
       // window is not focused.
       upsertStallBanner(event);
@@ -9347,7 +9347,7 @@ function buildIdleThinkingBlock(container: HTMLElement): void {
 
   for (const tier of TIERS) {
     const row = buildNumberRow(
-      `${t('idleThinkingTier')}（${tier.label}）`,
+      `${t('idleThinkingTier')} (${tier.label})`,
       t('idleThinkingTierHint'),
       0,
       MAX,

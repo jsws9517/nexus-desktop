@@ -61,7 +61,7 @@ export const RENDER_TOOL_DEFS: RenderToolDef[] = [
       'ok/blocking/summary (error + warning counts with the top findings) / screenshotPath / ' +
       'ahash / fonts (injected @font-face families) / a repair hint. ' +
       'Use it to check layout (溢出/截断), readability (对比度/字号), and visual acceptance ' +
-      '(视觉验收) of generated HTML/decks. source=file accepts .html/.htm/.xhtml, .docx, AND .pptx ' +
+      '(visual acceptance) of generated HTML/decks. source=file accepts .html/.htm/.xhtml, .docx, AND .pptx ' +
       '(inside an allowed root): a .docx is measured through its paged .docx__page preview ' +
       '(sectPr page box + margins, explicit page breaks honored, docx rule pack by default); a .pptx ' +
       'is measured through its paged .pptx__slide preview (OOXML shape geometry, slide rule pack ' +

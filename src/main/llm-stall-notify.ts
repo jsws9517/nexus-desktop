@@ -11,7 +11,7 @@ import { BrowserWindow, Notification } from 'electron';
  * chunks leaves the UI on "running" with zero progress for the whole window,
  * and a user who has switched to another app or minimized the window never
  * notices. The native toast is what that user sees; the renderer shows the
- * live in-app banner (with 重试 / 中止 / 换供应商 actions) for the focused
+ * live in-app banner (with retry / abort / switch-provider actions) for the focused
  * window.
  *
  * Cadence (the worker re-fires the event every `remindMs` —
