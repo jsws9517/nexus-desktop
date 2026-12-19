@@ -353,6 +353,10 @@ type AgentEvent =
   // picker + sidebar repaint from the worker's authoritative value.
   | { type: 'permission_mode_changed'; sessionId: string; mode: string }
   | { type: 'context_cleared'; sessionId: string }
+  // The core's long-session guard (cumulative transcript past 2× the model
+  // window): `message` is ALREADY localized by the agent (i18n
+  // `long_session_guard`), the renderer just surfaces it.
+  | { type: 'context_long_session'; message: string; sessionId?: string }
   // H2: a pending permission card was released by the worker (auto-deny on
   // timeout, or abort/shutdown flush). `ids` are the released card ids; `reason`
   // tells the UI why it closed (so a timeout can toast, not just vanish).
@@ -2823,6 +2827,18 @@ function handleEvent(event: AgentEvent): void {
         void refreshSessionStats();
       }
       break;
+    case 'context_long_session': {
+      // The core's long-session guard (cumulative transcript past 2× the model
+      // window, throttled to one notice per 30 min): `event.message` is
+      // already localized by the agent (i18n `long_session_guard`), so it is
+      // rendered verbatim — persistent system line like the compress notices,
+      // plus a toast when the user has scrolled away. A notice from ANOTHER
+      // tab's worker carries that tab's sessionId and is skipped here.
+      if (event.sessionId && event.sessionId !== currentSessionId) break;
+      addSystem(event.message);
+      showToast(event.message, 'warning', 6000);
+      break;
+    }
     case 'permission_resolved':
       // H2: the worker already released this card (timeout / abort / shutdown)
       // and auto-denied it. Drop it from the pending batch so the overlay

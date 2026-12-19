@@ -56,6 +56,7 @@ const KNOWN_PASSTHROUGH = new Set([
   'file_ready',           // media files: UI file-card bridge, not a monitor input
   'bg_job_event',         // JobWatcher owns background-job state, not the monitors
   'media_task_event',     // async media-task UI card, not a monitor input
+  'context_long_session', // the renderer surfaces the core's long-session guard notice (system line + toast); no monitor consumes it
   'subagent_status',      // sub-agent progress card in the UI
   'task_graph',           // task-graph DAG rendering in the UI
   'task_started',         // task-family UI cards
