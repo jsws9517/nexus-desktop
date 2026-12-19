@@ -914,6 +914,15 @@ export function registerIpc(ctx: IpcContext): void {
     ctx.setSpendModeDefault(mode);
     return { ok: true };
   });
+  // LLM stall-warn threshold (desktop.json `runContinuity.stallWarnMs`, ms).
+  // Merged by the main store so the /billing worker's keys survive; the worker
+  // applies it mtime-cached on the next runTurn. `null` clears it (60 s default).
+  ipcMain.handle(CHANNELS.getStallWarnMs, (): number | null => ctx.getStallWarnMs());
+  ipcMain.handle(CHANNELS.setStallWarnMs, (_e, ms: unknown): { ok: boolean } => {
+    if (ms !== null && (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0)) return { ok: false };
+    ctx.setStallWarnMs(ms === null ? null : Math.round(ms));
+    return { ok: true };
+  });
   ipcMain.handle(
     CHANNELS.setProviderSpendMode,
     (_e, p: { provider?: unknown; host?: unknown; mode?: unknown }): { ok: boolean } => {
@@ -1098,6 +1107,28 @@ export function registerIpc(ctx: IpcContext): void {
       return { ok: false };
     }
   });
+  // The stall banner's "retry now": routed like resumeRun (the stall state
+  // lives in the owning session worker's AgentService). The worker returns as
+  // soon as the retry is scheduled — the continuation run keeps going in the
+  // background and reports itself through the normal event stream.
+  ipcMain.handle(
+    CHANNELS.retryStalledRun,
+    (_e, params: { sessionId?: unknown }): Promise<{ ok: boolean; reason?: string }> => {
+      const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : '';
+      if (sessionId && sessionWorkers.isLive(sessionId)) {
+        try {
+          return sessionWorkers.request<{ ok: boolean; reason?: string }>(sessionId, 'retryStalledRun');
+        } catch (err) {
+          log(`retryStalledRun(${sessionId}) failed: ${err instanceof Error ? err.message : String(err)}`);
+          return Promise.resolve({ ok: false, reason: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      // Not a live tab (stall on the global worker's session): fall back to
+      // the global worker — its service returns 'no-stalled-run'/'busy' when
+      // the state does not match, so a mismatched route is harmless.
+      return call('retryStalledRun')(_e, params) as Promise<{ ok: boolean; reason?: string }>;
+    },
+  );
   // Per-session provider/model/status reads for the active tab's override UI.
   ipcMain.handle(CHANNELS.getTabStatus, async (_e, params: { sessionId?: unknown }) => {
     const sessionId = typeof params?.sessionId === 'string' ? params.sessionId : '';

@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -94,6 +94,54 @@ test('desktop-state round-trips sidebar widths and clamps bad input', () => {
     );
     const bad = createDesktopState();
     assert.deepEqual(bad.getSidebarWidths(), { left: null, right: SIDEBAR_WIDTH_FALLBACK });
+  } finally {
+    delete process.env.NEXUS_CONFIG_DIR;
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('desktop-state patches runContinuity.stallWarnMs without clobbering worker keys', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'nexus-stall-warn-'));
+  process.env.NEXUS_CONFIG_DIR = tmp;
+  try {
+    // Absent → null (the worker falls back to its 60 s default).
+    const fresh = createDesktopState();
+    assert.equal(fresh.getStallWarnMs(), null);
+
+    // The /billing worker writes the full block first (spend-mode-store.ts).
+    writeFileSync(
+      join(tmp, 'desktop.json'),
+      JSON.stringify({
+        runContinuity: {
+          v: 1,
+          mode: 'long',
+          minutes: 30,
+          cycles: 3,
+          turns: 300,
+          streamIdleMs: 600_000,
+        },
+      }),
+      'utf-8',
+    );
+    const read = createDesktopState();
+    read.setStallWarnMs(90_000);
+    assert.equal(read.getStallWarnMs(), 90_000);
+
+    // The main-side merge-write keeps every worker-owned key alive.
+    const onDisk = JSON.parse(
+      // Read through a fresh instance so we check what was flushed, not the cache.
+      new readFileSync(join(tmp, 'desktop.json')),
+    );
+    assert.equal(onDisk.runContinuity.mode, 'long');
+    assert.equal(onDisk.runContinuity.turns, 300);
+    assert.equal(onDisk.runContinuity.stallWarnMs, 90_000);
+
+    // Clearing restores the default path without dropping the worker keys.
+    read.setStallWarnMs(null);
+    assert.equal(read.getStallWarnMs(), null);
+    const cleared = JSON.parse(new readFileSync(join(tmp, 'desktop.json')));
+    assert.equal(cleared.runContinuity.stallWarnMs, undefined);
+    assert.equal(cleared.runContinuity.mode, 'long');
   } finally {
     delete process.env.NEXUS_CONFIG_DIR;
     rmSync(tmp, { recursive: true, force: true });

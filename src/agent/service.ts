@@ -111,6 +111,9 @@ import {
   describeRunPolicy,
   DEFAULT_RUN_CONTINUITY,
   RUN_POLICY_LIMITS,
+  DEFAULT_STALL_WARN_MS,
+  LLM_STALL_REMIND_MS,
+  STALL_AUTO_RETRY_CAP,
   type RunBudgetPolicy,
   type RunContinuitySettings,
   type RunOrigin,
@@ -623,6 +626,28 @@ export class AgentService {
   /** What started the current/last run, and the budget it was given. */
   private currentRunOrigin: RunOrigin = 'user';
   private currentRunPolicy: RunBudgetPolicy | null = null;
+  /** LLM stream-stall watchdog tick: armed per LLM step, re-armed by every
+   *  chunk, re-firing every LLM_STALL_REMIND_MS while the stream stays dead
+   *  (see {@link trackLlmStall}). The banner/notification counterpart to the
+   *  core's silent chunk-idle abort. */
+  private llmStallTick: ReturnType<typeof setTimeout> | null = null;
+  /** When the last LLM chunk (or step start) arrived — the stall clock. */
+  private llmStallLastChunkAt = 0;
+  /** Warnings emitted for the current stall episode (0 = none yet). */
+  private llmStallReminds = 0;
+  /** A warning is currently showing: a chunk now means "recovered" → the
+   *  renderer's `llm_stall_clear` closes the banner. Kept separate from the
+   *  remind counter because auto-resume re-arms (zeroes the counter) while
+   *  the banner is still on screen. */
+  private llmStallWarned = false;
+  /**
+   * One-shot flag: the user asked (stall banner "retry") to abort the
+   * currently-stalled cycle and immediately continue from its checkpoint.
+   * Consumed by runTurn's resume loop.
+   */
+  private pendingStallRetry: string | null = null;
+  /** Bounded auto-retries of a `stalled` stop for non-"auto" continuity tiers. */
+  private stallAutoRetries = 0;
   private sessionVerdictCounts = new Map<
     string,
     { total: number; passed: number; failed: number; blocked: number; unverified: number; unclaimed: number }
@@ -1864,6 +1889,12 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
       return;
     }
 
+    // LLM stream-stall watchdog (the early, VISIBLE warning in front of the
+    // core's SILENT chunk-idle abort): while an LLM step stays completely
+    // quiet, emit `llm_stall_warning` so the renderer can show a live banner
+    // with user actions, and main can raise a desktop notification.
+    this.trackLlmStall(event);
+
     const mon = this.activeMonitor;
     const rep = this.activeRepMonitor;
     if (mon) {
@@ -2135,6 +2166,138 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
       }
     }
     this.onEvent?.(event);
+  }
+
+  /**
+   * LLM stream-stall watchdog (the desktop-side early warning in front of the
+   * core's chunk-idle timeout):
+   *
+   * The core hard-kills a silent LLM stream at `streamIdleMs` (5–10 min by
+   * tier) and that kill is SILENT — without this, the UI just shows
+   * "running" with zero progress for the whole window. This watchdog makes
+   * the silence visible AND actionable much earlier:
+   *
+   *  - `turn_start` — a new LLM step begins; the core starts counting its
+   *    idle window from here, so we start our warning window (`stallWarnMs`,
+   *    default 60s, clamped below the hard idle window).
+   *  - `thinking`/`text` — a real chunk arrived (the stream is alive): the
+   *    window restarts, exactly like the core's per-chunk re-arming. If a
+   *    warning was already shown, emit `llm_stall_clear` so the banner
+   *    closes.
+   *  - `tool_call_start` / `tool_result` / `turn_end` / `completion_gate` —
+   *    no LLM stream is open (a tool is executing or the step ended), so the
+   *    silence window must NOT run; cancel.
+   *
+   * While armed, a tick fires every LLM_STALL_REMIND_MS and emits
+   * `llm_stall_warning` (first fire + each re-remind) so the live banner and
+   * the native desktop notification can count the silence. Gated on
+   * `activeMonitor` — between turns there is no stream to watch, and
+   * runTurnOnce's finally cancels any dangling timer.
+   */
+  private trackLlmStall(event: AgentEvent): void {
+    if (!this.activeMonitor) {
+      // Defensive: a stray boundary event after the monitor was cleared must
+      // not leave the timer armed for a turn that no longer exists.
+      if (event.type === 'turn_end' || event.type === 'completion_gate') {
+        this.cancelLlmStallWatchdog();
+      }
+      return;
+    }
+    if (event.type === 'turn_start') {
+      this.armLlmStallWatchdog();
+    } else if (event.type === 'thinking' || event.type === 'text') {
+      this.noteLlmStallChunk();
+    } else if (
+      event.type === 'tool_call_start' ||
+      event.type === 'tool_result' ||
+      event.type === 'turn_end' ||
+      event.type === 'completion_gate'
+    ) {
+      this.cancelLlmStallWatchdog();
+    }
+  }
+
+  /** Live stall-watch windows for the current run (configurable, C-tier knob). */
+  private getLlmStallPolicy(): { warnMs: number; idleLimitMs: number; autoResume: boolean } {
+    const p = this.currentRunPolicy;
+    const warnMs = p?.stallWarnMs ?? DEFAULT_STALL_WARN_MS;
+    const idleLimitMs = p?.streamIdleMs ?? 300_000;
+    // Will the run loop self-heal when the hard kill lands? Auto tiers always
+    // (stalled ∈ continueOn); manual tiers get the small STALL_AUTO_RETRY_CAP;
+    // off / fan-out (its own result contract) never do.
+    const autoResume =
+      !!p &&
+      p.continuity !== 'off' &&
+      p.origin !== 'fanout' &&
+      (p.continueOnDefault || p.continueOn.includes('stalled'));
+    return { warnMs, idleLimitMs, autoResume };
+  }
+
+  private armLlmStallWatchdog(): void {
+    this.llmStallLastChunkAt = Date.now();
+    this.llmStallReminds = 0;
+    this.llmStallWarned = false;
+    this.scheduleLlmStallTick();
+  }
+
+  private noteLlmStallChunk(): void {
+    this.llmStallLastChunkAt = Date.now();
+    if (this.llmStallWarned) {
+      this.llmStallWarned = false;
+      this.llmStallReminds = 0;
+      this.onEvent?.({ type: 'llm_stall_clear' });
+    }
+    this.scheduleLlmStallTick();
+  }
+
+  private scheduleLlmStallTick(): void {
+    if (this.llmStallTick) clearTimeout(this.llmStallTick);
+    const { warnMs } = this.getLlmStallPolicy();
+    const elapsed = Date.now() - this.llmStallLastChunkAt;
+    // Not yet warned: fire at the warn threshold. Already warned: keep
+    // reminding every LLM_STALL_REMIND_MS until a chunk or a boundary.
+    const delay = this.llmStallWarned ? LLM_STALL_REMIND_MS : Math.max(50, warnMs - elapsed);
+    this.llmStallTick = setTimeout(() => this.tickLlmStall(), delay);
+  }
+
+  private tickLlmStall(): void {
+    this.llmStallTick = null;
+    if (!this.activeMonitor) return; // the turn ended between schedule and fire
+    const { warnMs, idleLimitMs, autoResume } = this.getLlmStallPolicy();
+    const silentMs = Date.now() - this.llmStallLastChunkAt;
+    if (silentMs < warnMs) {
+      this.scheduleLlmStallTick(); // a chunk reset the clock; keep checking
+      return;
+    }
+    this.llmStallReminds += 1;
+    const first = this.llmStallReminds === 1;
+    if (first) this.llmStallWarned = true;
+    const model = this.getActiveModel() || 'active model';
+    this.onLog?.(
+      first ? 'warn' : 'info',
+      `[llm-stall] no LLM chunk for ${Math.round(silentMs / 1000)}s ` +
+        `(warn at ${Math.round(warnMs / 1000)}s, hard idle ${Math.round(idleLimitMs / 1000)}s, ` +
+        `model "${model}"); the stream is likely half-dead${autoResume ? ' — it will be auto-retried at the timeout' : ' — manual action needed'}.`,
+    );
+    this.onEvent?.({
+      type: 'llm_stall_warning',
+      startedAt: this.llmStallLastChunkAt,
+      silentMs,
+      warnMs,
+      idleLimitMs,
+      reminded: this.llmStallReminds - 1,
+      autoResume,
+    });
+    this.scheduleLlmStallTick();
+  }
+
+  private cancelLlmStallWatchdog(): void {
+    if (this.llmStallTick) {
+      clearTimeout(this.llmStallTick);
+      this.llmStallTick = null;
+    }
+    this.llmStallReminds = 0;
+    this.llmStallWarned = false;
   }
 
   /**
@@ -3130,6 +3293,8 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     this.lastGuardKind = null;
     this.lastTerminalStop = null;
     this.runStartedAt = startedAt;
+    this.stallAutoRetries = 0;
+    this.pendingStallRetry = null;
     // A fan-out sub-task has its own turn budget and result contract; resuming
     // it here would duplicate work the parent is already accounting for. A
     // slash command is not a task either (its effects are not idempotent).
@@ -3157,9 +3322,111 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     this.runInFlight += 1;
     try {
       let usage = await this.runTurnOnce(input, runOrigin);
-      while (this.runResumes < this.maxRunResumes) {
-        const resume = this.resumableStopKind();
+      while (true) {
+        // A user "retry" from the stall banner (pendingStallRetry) always wins:
+        // it is an explicit request to restart from this checkpoint, whether or
+        // not the cycle's terminal stop would be auto-resumable.
+        const autoResume = this.resumableStopKind();
+        const manualRetry = this.pendingStallRetry;
+        this.pendingStallRetry = null;
+        const resume = manualRetry ? { kind: 'stalled' as const, line: manualRetry } : autoResume;
         if (!resume) break;
+
+        // TIER 1 — the user clicked "retry" on the stall banner: a single-shot
+        // continuation from this checkpoint. It never counts against the
+        // auto-retry cap and is not blocked by an explicit continueOn choice
+        // (the click is the explicit choice) — but the total rollback switch
+        // (continuity off) and the fan-out result contract still win.
+        if (manualRetry) {
+          if (policy.continuity === 'off' || runOrigin === 'fanout') {
+            this.onLog?.('info', `[run-continuity] not stall-retrying after ${resume.kind}: continuity off / fan-out`);
+            break;
+          }
+          if (policy.maxRunMs > 0 && Date.now() - this.runStartedAt >= policy.maxRunMs) {
+            this.onLog?.('warn', `[run-continuity] not stall-retrying after ${resume.kind}: run wall clock exhausted`);
+            break;
+          }
+          this.onLog?.('info', `[run-continuity] manual stall retry (banner "retry") requested: ${resume.line}`);
+          this.onEvent?.({ type: 'auto_resume', attempt: 1, maxAttempts: 1, reason: 'stalled' });
+          if (persistable) {
+            writeRunState({
+              version: 1,
+              sessionId,
+              input: input.slice(0, 4000),
+              origin: runOrigin,
+              permissionMode: this.getActiveMode(),
+              startedAt,
+              updatedAt: Date.now(),
+            });
+          }
+          usage = await this.runTurnOnce(buildResumePrompt(resume.line), runOrigin);
+          continue;
+        }
+
+        // TIER 2 — bounded stall self-heal. A `stalled` stop is a TRANSIENT
+        // INFRA FAILURE (a half-dead upstream), not a budget boundary. Tiers
+        // whose budget path covers stalled (auto tiers default: continueOn
+        // includes it and maxRunResumes > 0) fall through to TIER 3 with the
+        // full resume budget — and when THAT budget is spent, the exhaustion
+        // stands (no extra retries behind it). Tiers with no resume budget
+        // (manual continuity, e.g. token: maxRunResumes is 0) get the small
+        // STALL_AUTO_RETRY_CAP budget instead — EXCEPT when the user explicitly
+        // excluded 'stalled' from continueOn (an empty list is a deliberate
+        // "never continue" choice).
+        const stallBudgetOpen =
+          resume.kind === 'stalled' &&
+          policy.continueOn.includes('stalled') &&
+          this.runResumes < this.maxRunResumes;
+        if (resume.kind === 'stalled' && !stallBudgetOpen) {
+          const stallBudgetExhausted =
+            this.maxRunResumes > 0 &&
+            policy.continueOn.includes('stalled') &&
+            this.runResumes >= this.maxRunResumes;
+          const stallExplicitlyExcluded = !policy.continueOnDefault && !policy.continueOn.includes('stalled');
+          if (policy.continuity === 'off' || runOrigin === 'fanout' || stallExplicitlyExcluded || stallBudgetExhausted) {
+            this.onLog?.('info', `[run-continuity] not stall-retrying after ${resume.kind}: continuity off / fan-out / explicit continueOn / budget spent`);
+            break;
+          }
+          if (this.stallAutoRetries >= STALL_AUTO_RETRY_CAP) {
+            this.onLog?.(
+              'warn',
+              `[run-continuity] stall auto-retry cap (${STALL_AUTO_RETRY_CAP}) reached; leaving the stalled stop to manual handling`,
+            );
+            break;
+          }
+          if (policy.maxRunMs > 0 && Date.now() - this.runStartedAt >= policy.maxRunMs) {
+            this.onLog?.('warn', `[run-continuity] not stall-retrying after ${resume.kind}: run wall clock exhausted`);
+            break;
+          }
+          this.stallAutoRetries += 1;
+          this.onLog?.(
+            'info',
+            `[run-continuity] auto-retry ${this.stallAutoRetries}/${STALL_AUTO_RETRY_CAP} after a stalled stream: ${resume.line}`,
+          );
+          this.onEvent?.({
+            type: 'auto_resume',
+            attempt: this.stallAutoRetries,
+            maxAttempts: STALL_AUTO_RETRY_CAP,
+            reason: 'stalled',
+          });
+          if (persistable) {
+            writeRunState({
+              version: 1,
+              sessionId,
+              input: input.slice(0, 4000),
+              origin: runOrigin,
+              permissionMode: this.getActiveMode(),
+              startedAt,
+              updatedAt: Date.now(),
+            });
+          }
+          usage = await this.runTurnOnce(buildResumePrompt(resume.line), runOrigin);
+          continue;
+        }
+
+        // TIER 3 — Budget-gated resumes (turn cap, guard stops, repetition,
+        // and stalled stops on auto-continuity tiers).
+        if (this.runResumes >= this.maxRunResumes) break;
         if (!policy.continueOn.includes(resume.kind)) break;
         if (policy.maxRunMs > 0 && Date.now() - this.runStartedAt >= policy.maxRunMs) {
           this.onLog?.(
@@ -3194,8 +3461,11 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         }
         usage = await this.runTurnOnce(buildResumePrompt(resume.line), runOrigin);
       }
-      if (this.runResumes > 0) {
-        this.onLog?.('info', `[run-continuity] run finished after ${this.runResumes} auto-resume(s)`);
+      if (this.runResumes > 0 || this.stallAutoRetries > 0) {
+        this.onLog?.(
+          'info',
+          `[run-continuity] run finished after ${this.runResumes} resume(s) + ${this.stallAutoRetries} stall auto-retry(ies)`,
+        );
       }
       return usage;
     } finally {
@@ -3259,6 +3529,42 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     const sessionId = this.agent?.getCurrentSessionId?.() ?? '';
     if (sessionId) clearRunState(sessionId);
     return { ok: !!sessionId };
+  }
+
+  /**
+   * The stall banner's "retry now" button: get unstuck without waiting for the
+   * hard chunk-idle timeout.
+   *
+   *  - MID-RUN (the stalled cycle is still in flight): flag a one-shot stall
+   *    retry and abort the half-dead stream. The running loop's
+   *    {@link runTurnOnce} consumer picks the flag up when the aborted cycle
+   *    ends and immediately restarts from the checkpoint.
+   *  - POST-RUN (the cycle already ended `stalled` and no auto-resume fired,
+   *    e.g. a manual-continuity tier that spent its retry cap): re-issue the
+   *    continuation prompt as a fresh run, inheriting the original origin so
+   *    its budgets/wall clock apply.
+   */
+  async retryStalledRun(): Promise<{ ok: boolean; reason?: string }> {
+    const line =
+      'the user requested a retry after the model stream stalled (no chunks in the idle window)';
+    if (this.runInFlight > 0) {
+      this.pendingStallRetry = line;
+      this.abort();
+      this.onLog?.('info', '[llm-stall] retry requested mid-run: aborting the stalled stream, the run loop will continue from the checkpoint');
+      return { ok: true };
+    }
+    if (this.lastTerminalStop?.stopReason !== 'stalled') {
+      return { ok: false, reason: 'no-stalled-run' };
+    }
+    const origin = this.currentRunOrigin || 'user';
+    this.lastTerminalStop = null;
+    this.pendingResumeOrigin = origin;
+    this.pendingResumeStartedAt = this.runStartedAt ?? Date.now();
+    this.onLog?.('info', `[llm-stall] retry requested after a stalled stop (origin ${origin}): re-running the continuation prompt`);
+    void this.chat(buildResumePrompt(line)).catch((err) => {
+      this.onLog?.('warn', `[llm-stall] stall retry failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
+    return { ok: true };
   }
 
   /**
@@ -3439,6 +3745,7 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
       this.finalizeCorrectionTurn(input);
       this.activeMonitor = null;
       this.activeRepMonitor = null;
+      this.cancelLlmStallWatchdog();
       this.toolCallsAcc = [];
       this.activeLedger = null;
       this.activeCorrection = null;
@@ -3557,6 +3864,15 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
       // still gets told a job failed.
       onJobNotification: (job, kind, summaryText) =>
         this.handleJobNotification(job, kind, summaryText),
+      // Completed summaries (succeeded AND failed) carry the last output
+      // lines so a failed push shows what the job actually did. The scoped
+      // manager above only exposes on(), so read the tail from the real
+      // manager (session-scoped registry, same ids the watcher sees).
+      // Optional chaining: a host that wires a minimal manager stub (tests)
+      // has no tailText — degrade to the pre-tail summary instead of throwing
+      // (a thrown error would be swallowed by the watcher's try/catch and
+      // silently kill the wake turn + notification for that event).
+      tailText: (id, opts) => mgr.tailText?.(id, opts),
     });
   }
 
@@ -3618,21 +3934,26 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
       }
 
       // Deliberate suppression is NOT a failure: route=off, or notifyOnProduct
-      // silenced a succeeded job that produced no deliverable artifact (the
-      // router returns ok:true with a `suppressed` detail). The in-session
+      // silenced a succeeded job that produced no deliverable artifact, or the
+      // bg.notifyLevel gate suppressed an event kind outside the level's set
+      // (the router returns ok:true with a `suppressed: ...` detail). The in-session
       // summary already told the user the job finished, so surface a quiet
       // "suppressed" notice instead of the misleading "channel unavailable".
       if (res.ok && (res.route === 'off' || res.route === 'none')) {
         const detail = res.detail || '';
         const suppressed = detail.includes('suppressed');
+        // Distinct router suppression reasons (notifyOnProduct vs notifyLevel)
+        // carry their own detail; fall back to generic route-off wording only
+        // when the router returned a plain off decision with no detail.
+        const reason = suppressed
+          ? detail
+          : 'route off: external delivery disabled (in-session summary only)';
         const result: JobNotificationResult = {
           ...baseResult,
           externalDelivered: false,
           route: res.route,
           detail,
-          reason: suppressed
-            ? 'suppressed: notifyOnProduct is ON and no deliverable artifact'
-            : 'route off: external delivery disabled (in-session summary only)',
+          reason,
         };
         this.onEvent?.({ type: 'job_notification_suppressed', ...result });
         return result;

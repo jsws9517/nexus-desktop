@@ -253,6 +253,11 @@ const HANDLERS: Record<DispatchMethod, DispatchHandler> = {
   // persisted record without running anything.
   resumeRun: () => service.resumeRun(),
   discardRunRecovery: () => service.discardRunRecovery(),
+  // The stall banner's "retry now": abort the half-dead stream and continue
+  // from the checkpoint immediately, without waiting for the hard chunk-idle
+  // timeout. Returns as soon as the retry is scheduled (the run continues in
+  // the background, like resumeRun).
+  retryStalledRun: () => service.retryStalledRun(),
   // One-time attachment RAG: extract + index the picked files into the session's
   // transient store. `paths` is already validated as a string[] by the shared
   // spec; the per-file allowlist decision lives in the module.

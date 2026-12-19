@@ -199,6 +199,26 @@ type AgentEvent =
       /** Phase 2: a steer was injected and the turn continues. */
       recovering?: boolean;
     }
+  /** Worker LLM stream-stall watchdog: the stream went completely quiet for
+   *  `warnMs` (default 60s, the `stallWarnMs` knob) — well before the core's
+   *  hard chunk-idle kill (`idleLimitMs`, 5–10 min by tier). Drives the live
+   *  "stream stalled" banner; the main process mirrors it with a native
+   *  desktop notification. Re-fired every 60s while the stream stays dead
+   *  (`reminded` = 0-based counter). */
+  | {
+      type: 'llm_stall_warning';
+      /** Epoch ms when the silence started (last chunk / step start) — the banner's live counter. */
+      startedAt: number;
+      silentMs: number;
+      warnMs: number;
+      idleLimitMs: number;
+      reminded: number;
+      /** The run loop will self-heal at the hard timeout (auto tiers, or the
+       *  bounded stall auto-retry) instead of leaving it to manual handling. */
+      autoResume: boolean;
+    }
+  /** A chunk arrived after a stall warning: the stream is alive again, close the banner. */
+  | { type: 'llm_stall_clear' }
   | {
       type: 'repetition_stall';
       kind: string;
@@ -454,6 +474,13 @@ declare global {
       getTabStatus(sessionId: string): Promise<TabInfo | null>;
       resumeRun(sessionId: string): Promise<{ ok: boolean; reason?: string }>;
       discardRunRecovery(sessionId: string): Promise<{ ok: boolean }>;
+      /** Stall banner "retry now": abort the half-dead stream and continue
+       *  from the checkpoint (or re-issue the continuation prompt after a
+       *  `stalled` stop). Settles as soon as the retry is scheduled. */
+      retryStalledRun(opts?: { sessionId?: string }): Promise<{ ok: boolean; reason?: string }>;
+      /** LLM stall-warn threshold (ms) from desktop.json `runContinuity`; null = built-in default. */
+      getStallWarnMs(): Promise<number | null>;
+      setStallWarnMs(ms: number | null): Promise<{ ok: boolean }>;
       openConfigWeb(): Promise<{ ok: boolean; port?: number; error?: string }>;
       setCwd(cwd: string, opts?: { sessionId?: string }): Promise<unknown>;
       getDefaultProjectDir(): Promise<{ dir: string }>;
@@ -2479,6 +2506,197 @@ const RATE_QUEUED_HINT_MS = 60_000;
 /** M9: last `rate_limit_queued` cumulative wait for this tab (crossing guard). */
 let rateQueuedLastMs = 0;
 
+// ---------------------------------------------------------------------------
+// LLM stream-stall banner (driven by the worker's `llm_stall_warning` events).
+// Shown ~60s after an LLM stream goes completely quiet — far earlier than the
+// core's SILENT chunk-idle kill (5–10 min). The card counts the silence live
+// and gives the user real actions (重试 / 中止 / 换供应商) instead of a
+// featureless "running" indicator; the main process mirrors it with a native
+// desktop notification when the app window is not focused.
+// ---------------------------------------------------------------------------
+let stallBanner: {
+  wrap: HTMLElement;
+  tickEl: HTMLElement;
+  noteEl: HTMLElement;
+  providerSel: HTMLSelectElement;
+  timer: ReturnType<typeof setInterval> | null;
+  startedAt: number;
+  frozen: boolean;
+  autoResume: boolean;
+} | null = null;
+
+function fmtStallDur(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+
+function setStallNote(text: string): void {
+  if (stallBanner) stallBanner.noteEl.textContent = text;
+}
+
+function dismissStallBanner(): void {
+  if (stallBanner) {
+    if (stallBanner.timer) clearInterval(stallBanner.timer);
+    stallBanner.wrap.remove();
+    stallBanner = null;
+  }
+}
+
+function upsertStallBanner(ev: {
+  startedAt: number;
+  warnMs: number;
+  idleLimitMs: number;
+  reminded: number;
+  autoResume: boolean;
+}): void {
+  const zh = getUiLang() === 'zh-CN';
+  const idleMin = Math.max(1, Math.round(ev.idleLimitMs / 60_000));
+  if (!stallBanner || !stallBanner.wrap.isConnected) {
+    const wrap = document.createElement('div');
+    wrap.className = 'msg llm-stall';
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble';
+    const title = document.createElement('div');
+    title.className = 'llm-stall-title';
+    title.textContent = zh
+      ? '⚠️ LLM 流疑似挂起 — 连续无输出（文本/思维链均无）'
+      : '⚠️ LLM stream appears stalled — no text or thinking output for';
+    const tick = document.createElement('span');
+    tick.className = 'llm-stall-tick';
+    tick.textContent = fmtStallDur(ev.warnMs);
+    if (!zh) tick.textContent += ' (counting)';
+    const note = document.createElement('div');
+    note.className = 'llm-stall-note';
+    const actions = document.createElement('div');
+    actions.className = 'llm-stall-actions';
+    const retryBtn = document.createElement('button');
+    retryBtn.className = 'llm-stall-btn';
+    retryBtn.textContent = zh ? '重试' : 'Retry';
+    const stopBtn = document.createElement('button');
+    stopBtn.className = 'llm-stall-btn';
+    stopBtn.textContent = zh ? '中止' : 'Stop';
+    const providerSel = document.createElement('select');
+    providerSel.className = 'llm-stall-btn llm-stall-provider';
+    const ph = document.createElement('option');
+    ph.value = '';
+    ph.textContent = zh ? '换供应商…' : 'Switch provider…';
+    providerSel.appendChild(ph);
+    actions.appendChild(retryBtn);
+    actions.appendChild(stopBtn);
+    actions.appendChild(providerSel);
+    bubble.appendChild(title);
+    bubble.appendChild(document.createTextNode(zh ? ' ' : ' '));
+    bubble.appendChild(tick);
+    bubble.appendChild(note);
+    bubble.appendChild(actions);
+    wrap.appendChild(bubble);
+    messagesEl.appendChild(wrap);
+    stallBanner = {
+      wrap,
+      tickEl: tick,
+      noteEl: note,
+      providerSel,
+      timer: null,
+      startedAt: ev.startedAt,
+      frozen: false,
+      autoResume: ev.autoResume,
+    };
+    // 重试: don't wait for the hard timeout — abort the half-dead stream and
+    // continue from the checkpoint now (the run keeps running in the
+    // background; events drive the UI).
+    retryBtn.addEventListener('click', async () => {
+      retryBtn.disabled = true;
+      const z = getUiLang() === 'zh-CN';
+      try {
+        const res = await window.nexusDesktop.retryStalledRun(
+          currentSessionId ? { sessionId: currentSessionId } : undefined,
+        );
+        if (res?.ok && stallBanner) {
+          stallBanner.frozen = false;
+          stallBanner.startedAt = Date.now();
+          setStallNote(z ? '已发起重试（中止挂起流并从检查点继续），等待输出…' : 'Retry started (aborted the stalled stream, continuing from the checkpoint) — waiting for output…');
+        } else {
+          retryBtn.disabled = false;
+          if (res && !res.ok && res.reason === 'no-stalled-run') {
+            dismissStallBanner(); // the run moved on; nothing left to retry
+          } else {
+            showToast(z ? '重试失败' : `retry failed${res?.reason ? ` (${res.reason})` : ''}`, 'warning');
+          }
+        }
+      } catch {
+        retryBtn.disabled = false;
+      }
+    });
+    // 中止: stop the whole run (the existing abort path).
+    stopBtn.addEventListener('click', () => {
+      const z = getUiLang() === 'zh-CN';
+      window.nexusDesktop
+        .abort(currentSessionId ? { sessionId: currentSessionId } : undefined)
+        .then(() => {
+          if (stallBanner) {
+            stallBanner.frozen = true;
+            setStallNote(z ? '已中止本次运行。' : 'Run stopped.');
+          }
+        })
+        .catch(() => {});
+    });
+    // 换供应商: takes effect on the NEXT LLM call — the current stalled
+    // stream still needs a retry (or the timeout) to pick it up.
+    providerSel.addEventListener('change', () => {
+      const name = providerSel.value;
+      if (!name) return;
+      const z = getUiLang() === 'zh-CN';
+      window.nexusDesktop
+        .switchProvider(name, currentSessionId ? { sessionId: currentSessionId } : undefined)
+        .then(() => {
+          setStallNote(
+            z
+              ? `已切换到 ${name}（下一次 LLM 调用生效）— 点「重试」立即续跑。`
+              : `Switched to ${name} (takes effect on the next LLM call) — click "Retry" to continue now.`,
+          );
+        })
+        .catch((err) => showToast((z ? '切换供应商失败: ' : 'switch provider failed: ') + errText(err), 'warning'));
+    });
+    void (async () => {
+      try {
+        const provs = await window.nexusDesktop.getProviders();
+        if (!stallBanner) return; // dismissed while the list was loading
+        for (const p of provs) {
+          if (!p.hasKey) continue; // a keyless provider cannot serve a call
+          const opt = document.createElement('option');
+          opt.value = p.name;
+          opt.textContent = `${p.name} · ${p.model}`;
+          stallBanner.providerSel.appendChild(opt);
+        }
+      } catch { /* the provider select stays placeholder-only; retry/stop still work */ }
+    })();
+    stallBanner.timer = setInterval(() => {
+      if (!stallBanner) return;
+      if (!stallBanner.frozen) {
+        stallBanner.tickEl.textContent = fmtStallDur(Date.now() - stallBanner.startedAt);
+      }
+    }, 1000);
+  } else {
+    // Re-remind from the worker: refresh the episode (a new LLM step started,
+    // or the tick survived) and keep counting from its clock.
+    if (ev.startedAt !== stallBanner.startedAt) {
+      stallBanner.startedAt = ev.startedAt;
+      stallBanner.frozen = false;
+    }
+    stallBanner.autoResume = ev.autoResume;
+  }
+  setStallNote(
+    zh
+      ? ev.autoResume
+        ? `硬超时 ${idleMin} 分钟后将自动重试 · 也可立即操作`
+        : `硬超时 ${idleMin} 分钟后将中止 · 需手动处理`
+      : ev.autoResume
+        ? `auto-retry at the ${idleMin}-min idle timeout · or act now`
+        : `will be aborted at the ${idleMin}-min idle timeout · manual action needed`,
+  );
+  scrollToBottom();
+}
+
 function handleEvent(event: AgentEvent): void {
   switch (event.type) {
     case 'session_start':
@@ -2870,6 +3088,20 @@ function handleEvent(event: AgentEvent): void {
       scrollToBottom();
       break;
     }
+    case 'llm_stall_warning': {
+      // The worker's stream-stall watchdog: ZERO LLM chunks for `warnMs`
+      // (default 60s) — far earlier than the core's silent chunk-idle kill.
+      // Upsert the live banner (counting timer + 重试/中止/换供应商). The main
+      // process mirrors this with a native desktop notification when the app
+      // window is not focused.
+      upsertStallBanner(event);
+      break;
+    }
+    case 'llm_stall_clear': {
+      // A chunk arrived after a stall warning: the stream is alive again.
+      dismissStallBanner();
+      break;
+    }
     case 'tool_call_start':
       addToolCard(event);
       break;
@@ -3006,6 +3238,23 @@ function handleEvent(event: AgentEvent): void {
       // ONLY here — dropping it makes the turn look like a silent strike.
       // Surface it as a system line so every terminal path stays visible.
       if (event.notice) addSystem(event.notice);
+      // The hard chunk-idle kill just landed: the stream died silently and
+      // the core ended the cycle as `stalled`. Freeze the banner's counter
+      // (the wait is over) and tell the user what happened — an auto-resume
+      // event may follow immediately (it unfreezes and restarts the clock).
+      if (event.stopReason === 'stalled' && stallBanner) {
+        stallBanner.frozen = true;
+        const zhS = getUiLang() === 'zh-CN';
+        setStallNote(
+          zhS
+            ? stallBanner.autoResume
+              ? `已超时中止（流无响应）— 自动重试即将开始…`
+              : `已超时中止（流无响应）— 可点「重试」继续，或发新消息。`
+            : stallBanner.autoResume
+              ? `Aborted at the idle timeout (stream unresponsive) — auto-retry starting…`
+              : `Aborted at the idle timeout (stream unresponsive) — click "Retry" to continue, or send a new message.`,
+        );
+      }
       // NOTE: Do NOT call setBusy(false) here.  The core's runLlmTurn loops
       // on tool calls — each intermediate turn emits turn_end, but busy stays
       // true until the outer finally block emits session_end.  Resetting busy
@@ -3063,6 +3312,19 @@ function handleEvent(event: AgentEvent): void {
           ? `↻ 本轮暂停后可恢复：自动续跑 ${event.attempt}/${event.maxAttempts}（原因：${event.reason}）。已完成的工作保留。`
           : `↻ Resumable stop — auto-resuming ${event.attempt}/${event.maxAttempts} (reason: ${event.reason}). Work so far is kept.`,
       );
+      // A stalled stream that just got auto-retried: the banner stays on
+      // screen but restarts its clock — the user sees "retried, waiting…"
+      // instead of the old count, and a new warning episode starts on the
+      // retried step's own turn_start.
+      if (event.reason === 'stalled' && stallBanner) {
+        stallBanner.frozen = false;
+        stallBanner.startedAt = Date.now();
+        setStallNote(
+          getUiLang() === 'zh-CN'
+            ? `已自动重试 ${event.attempt}/${event.maxAttempts}，等待输出…`
+            : `Auto-retry ${event.attempt}/${event.maxAttempts} in flight — waiting for output…`,
+        );
+      }
       break;
     }
     case 'turn_verdict': {
@@ -7638,7 +7900,7 @@ function buildSettings(providersList: ProviderInfo[]): void {
   nav.setAttribute('aria-label', t('settingsNavAria'));
 
   const GROUPS: Array<{ id: string; labelKey: string; subIds: string[] }> = [
-    { id: 'model', labelKey: 'navGroupModel', subIds: ['providers', 'speech', 'vision'] },
+    { id: 'model', labelKey: 'navGroupModel', subIds: ['providers', 'speech', 'vision', 'stall'] },
     { id: 'general', labelKey: 'navGroupGeneral', subIds: ['startup', 'editing', 'appearance'] },
     { id: 'security', labelKey: 'navGroupSecurity', subIds: ['permissions'] },
     { id: 'resources', labelKey: 'navGroupResources', subIds: ['resource', 'nativePackages'] },
@@ -7805,6 +8067,10 @@ function buildSettings(providersList: ProviderInfo[]): void {
   const resourceSection = sectionElements['resource'];
   buildResourceSection(resourceSection);
   buildSpendModeSection(resourceSection);
+
+  // LLM stall-warning threshold (desktop.json `runContinuity.stallWarnMs`),
+  // shown on the first settings page (model tab, after vision).
+  void buildStallWarnSection(sectionElements['stall']);
 
   // Build native packages section (pdf-qa install + enable toggle)
   const nativePackagesSection = sectionElements['nativePackages'];
@@ -8881,6 +9147,70 @@ function buildSpendModeSection(container: HTMLElement): void {
       list.appendChild(prow);
     }
   }).catch(() => {});
+}
+
+/**
+ * LLM stall-warning threshold (desktop.json `runContinuity.stallWarnMs`).
+ * Shown in seconds; the worker applies it on the next runTurn (mtime-cached
+ * read), clamps to a 10 s floor, and it can never exceed the tier's stream
+ * idle timeout. Leaving the input empty restores the built-in 60 s default.
+ */
+async function buildStallWarnSection(container: HTMLElement): Promise<void> {
+  container.querySelector('#stall-warn-block')?.remove();
+  const block = document.createElement('div');
+  block.id = 'stall-warn-block';
+
+  const title = document.createElement('div');
+  title.className = 'settings-section-title';
+  title.textContent = t('stallWarn');
+  block.appendChild(title);
+
+  const hint = document.createElement('div');
+  hint.className = 'startup-hint';
+  hint.textContent = t('stallWarnHint');
+  block.appendChild(hint);
+
+  const row = document.createElement('div');
+  row.className = 'startup-row';
+  const label = document.createElement('label');
+  label.className = 'startup-toggle';
+  const text = document.createElement('span');
+  text.textContent = t('stallWarnLabel');
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.className = 'provider-field';
+  input.min = '10';
+  input.max = '3600';
+  input.step = '5';
+  input.placeholder = '60';
+  label.appendChild(text);
+  label.appendChild(input);
+  row.appendChild(label);
+  block.appendChild(row);
+
+  container.appendChild(block);
+
+  // Reflect the persisted value (null = built-in default → placeholder).
+  const saved = await window.nexusDesktop.getStallWarnMs().catch(() => null);
+  if (saved !== null && block.isConnected) input.value = String(Math.round(saved / 1000));
+
+  input.addEventListener('change', () => {
+    const raw = input.value.trim();
+    if (raw === '') {
+      void window.nexusDesktop.setStallWarnMs(null).then((r) => {
+        settingsMsg.textContent = r.ok ? t('stallWarnReset') : t('stallWarnInvalid');
+      });
+      return;
+    }
+    const secs = Number(raw);
+    if (!Number.isFinite(secs) || secs < 10 || secs > 3600) {
+      settingsMsg.textContent = t('stallWarnInvalid');
+      return;
+    }
+    void window.nexusDesktop.setStallWarnMs(Math.round(secs * 1000)).then((r) => {
+      settingsMsg.textContent = r.ok ? t('stallWarnSaved') : t('stallWarnInvalid');
+    });
+  });
 }
 
 /**

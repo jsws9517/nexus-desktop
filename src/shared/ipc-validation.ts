@@ -245,6 +245,10 @@ export const DESKTOP_WORKER_METHODS = {
   // core RPC counterpart.
   resumeRun: { fields: {} },
   discardRunRecovery: { fields: {} },
+  // Stall banner's "retry now": abort the currently-stalled stream and
+  // continue the run from its checkpoint (or re-issue the continuation prompt
+  // after a `stalled` stop). Desktop-only — no core RPC counterpart.
+  retryStalledRun: { fields: {} },
   // M9 tick: the main process's periodic rate-limit re-report asks each worker
   // for its LIVE status (the worker recomputes the 60s sliding window at read
   // time). Desktop-only — the aggregator lives in the desktop main process,

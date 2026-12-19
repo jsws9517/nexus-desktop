@@ -113,8 +113,35 @@ test('a stalled stream is auto-resumed in a new cycle', async () => {
   }
 });
 
-test('a manual (token) tier never auto-resumes', async () => {
+test('a manual (token) tier self-heals a stalled stream, capped at STALL_AUTO_RETRY_CAP', async () => {
   setDesktopConfig({ spendMode: { default: 'token' } });
+  try {
+    const agent = makeAgent();
+    // Every cycle stalls; the run must end after the two bounded self-heals
+    // (the third stalled stop finds the cap and is left for manual handling).
+    agent.script = [
+      { type: 'turn_end', stopReason: 'stalled' },
+      { type: 'turn_end', stopReason: 'stalled' },
+      { type: 'turn_end', stopReason: 'stalled' },
+    ];
+    const { svc, events } = makeService(agent);
+
+    await svc.runTurn(CODING_INPUT);
+
+    // 1 original cycle + 2 bounded stall self-heals = 3 inputs.
+    assert.equal(agent.inputs.length, 3, 'manual tier gets the bounded stall self-heal');
+    const resumes = events.filter((e) => e.type === 'auto_resume');
+    assert.equal(resumes.length, 2);
+    assert.equal(resumes[0].reason, 'stalled');
+    assert.equal(resumes[0].attempt, 1);
+    assert.equal(resumes[0].maxAttempts, 2, 'bounded by STALL_AUTO_RETRY_CAP');
+  } finally {
+    clearDesktopConfig();
+  }
+});
+
+test('a manual (token) tier with an explicit empty continueOn never resumes', async () => {
+  setDesktopConfig({ spendMode: { default: 'token' }, runContinuity: { continueOn: [] } });
   try {
     const agent = makeAgent();
     agent.script = [{ type: 'turn_end', stopReason: 'stalled' }];
@@ -122,7 +149,7 @@ test('a manual (token) tier never auto-resumes', async () => {
 
     await svc.runTurn(CODING_INPUT);
 
-    assert.equal(agent.inputs.length, 1, 'manual continuity = no resume');
+    assert.equal(agent.inputs.length, 1, 'explicit empty continueOn = a deliberate "never continue"');
     assert.equal(events.filter((e) => e.type === 'auto_resume').length, 0);
   } finally {
     clearDesktopConfig();

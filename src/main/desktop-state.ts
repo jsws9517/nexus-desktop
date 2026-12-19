@@ -103,6 +103,11 @@ interface DesktopStateData {
   permissionTimeoutMs?: number;
   // Namespaced sections absorbed from former top-level files.
   modelBlacklist?: Record<string, Record<string, string>>;
+  // Long-run continuity block shared with the worker: src/agent/spend-mode-store.ts
+  // writes the full block (`/billing long`), the settings UI patches only
+  // `stallWarnMs`. The index signature keeps the worker's keys alive through a
+  // main-side merge-write.
+  runContinuity?: { stallWarnMs?: number; [k: string]: unknown };
 }
 
 export type WindowBounds = { x?: number; y?: number; width?: number; height?: number };
@@ -187,6 +192,10 @@ export interface DesktopStateAccess {
   /** H2: permission-card timeout (ms); absent/invalid → 10-minute default. */
   getPermissionTimeoutMs(): number;
   setPermissionTimeoutMs(ms: number): void;
+  /** LLM stall-warn threshold (ms) (desktop.json `runContinuity.stallWarnMs`);
+   *  null when unset (the worker falls back to its 60 s default). */
+  getStallWarnMs(): number | null;
+  setStallWarnMs(ms: number | null): void;
 }
 
 /** Full store: the 20 IPC accessors plus the app-bootstrap helpers. */
@@ -499,6 +508,18 @@ export function createDesktopState(): DesktopStateStore {
     },
     setModelBlacklist(data: Record<string, Record<string, string>>): void {
       write({ modelBlacklist: data });
+    },
+    getStallWarnMs(): number | null {
+      const v = read().runContinuity?.stallWarnMs;
+      return typeof v === 'number' && Number.isFinite(v) ? v : null;
+    },
+    setStallWarnMs(ms: number | null): void {
+      // `runContinuity` is co-owned by the /billing worker — merge over the
+      // current block instead of overwriting, so its keys survive.
+      const block: DesktopStateData['runContinuity'] = { ...(read().runContinuity ?? {}) };
+      if (ms === null) delete block.stallWarnMs;
+      else block.stallWarnMs = ms;
+      write({ runContinuity: block });
     },
     getSpendMode() {
       const s = read().spendMode;

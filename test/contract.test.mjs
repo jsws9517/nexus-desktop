@@ -44,7 +44,8 @@ function handledEventTypes(src) {
 const KNOWN_PASSTHROUGH = new Set([
   'thinking_closed',      // UI renders the thinking-block close marker
   'session_start',        // UI session banner
-  'session_end',          // UI session banner
+  'session_end',          // UI session banner (the LLM stall watchdog only
+                         //  reacts to turn_end / completion_gate boundaries)
   'turns_exhausted',      // surfaced by the UI's turn-limit notice
   'steer_applied',        // logged + UI notice only; monitor state is turn-scoped
   'rollback_applied',     // destructive op already confirmed up-front (UI card)

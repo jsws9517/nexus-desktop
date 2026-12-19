@@ -170,6 +170,11 @@ export const CHANNELS = {
   getIdleThinkingConfig: 'nexus:getIdleThinkingConfig',
   setIdleThinkingPerTier: 'nexus:setIdleThinkingPerTier',
   setIdleWarningEnabled: 'nexus:setIdleWarningEnabled',
+  // LLM stall-warn threshold (desktop.json `runContinuity.stallWarnMs`, ms).
+  // The settings page persists it; the worker reads it mtime-cached so a write
+  // takes effect on the next runTurn.
+  getStallWarnMs: 'nexus:getStallWarnMs',
+  setStallWarnMs: 'nexus:setStallWarnMs',
 
   // Native packages (desktop-owned installers, e.g. pdf-qa). Status + install
   // + the pdf-qa feature switch (persisted in desktop.json).
@@ -197,6 +202,8 @@ export const CHANNELS = {
   // behind (routed to the owning session worker).
   resumeRun: 'nexus:resumeRun',
   discardRunRecovery: 'nexus:discardRunRecovery',
+  // Stall banner "retry now" (desktop-only worker RPC).
+  retryStalledRun: 'nexus:retryStalledRun',
   openFolder: 'nexus:openFolder',
   openFile: 'nexus:openFile',
   revealFile: 'nexus:revealFile',

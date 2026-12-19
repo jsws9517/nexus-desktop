@@ -14,6 +14,7 @@ import { CoreUpdateManager } from '../core-overlay/manager.js';
 import { ResourceMonitor } from './resource-monitor.js';
 import { seedRenderPermissions } from './render-permission-seed.js';
 import { SessionWorkers } from './session-workers.js';
+import { notifyLlmStall } from './llm-stall-notify.js';
 import { RateLimitRegistry } from './rate-limit-registry.js';
 import { mcpHub } from './mcp-hub.js';
 import {
@@ -446,6 +447,7 @@ function forwardEvent(event: { type: string } & Record<string, unknown>): void {
     }
   } else {
     flushEventBatch();
+    if (event.type === 'llm_stall_warning') notifyLlmStall(event);
     send(CHANNELS.event, event);
   }
 }
@@ -475,6 +477,7 @@ function forwardTabEvent(sessionId: string, event: AgentEvent): void {
     }
   } else {
     flushTabEventBatch();
+    if (event.type === 'llm_stall_warning') notifyLlmStall(event, sessionId);
     send(CHANNELS.tabEvent, { sessionId, event });
   }
 }
@@ -1087,6 +1090,8 @@ app.whenReady().then(async () => {
       getSpendMode: desktopState.getSpendMode,
       setSpendModeDefault: desktopState.setSpendModeDefault,
       setProviderSpendMode: desktopState.setProviderSpendMode,
+      getStallWarnMs: desktopState.getStallWarnMs,
+      setStallWarnMs: desktopState.setStallWarnMs,
       setSpendModeRelax: desktopState.setSpendModeRelax,
       getIdleThinkingPerTier: desktopState.getIdleThinkingPerTier,
       setIdleThinkingPerTier: desktopState.setIdleThinkingPerTier,

@@ -1266,6 +1266,55 @@ label.field-label[for="model-select"]     { width: 58px; }
   word-break: break-word;
 }
 
+/* LLM stream-stall banner: a live card in the message flow that counts the
+   silence and offers 重试 / 中止 / 换供应商 while the core's silent chunk-idle
+   window is still running. Warning-tinted (amber) — a live problem with
+   actions, not a terminal error. */
+.msg.llm-stall { align-self: center; max-width: 96%; margin: 8px 0; }
+.msg.llm-stall .bubble {
+  background: color-mix(in srgb, var(--warn, #e5a50a) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn, #e5a50a) 45%, transparent);
+  border-radius: 10px;
+  padding: 8px 14px;
+  text-align: left;
+}
+.llm-stall-title {
+  color: var(--warn, #e5a50a);
+  font-weight: 700;
+  font-size: 13px;
+  margin-bottom: 3px;
+}
+.llm-stall-tick {
+  display: inline-block;
+  min-width: 52px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.llm-stall-note {
+  color: var(--text-dim);
+  font-size: 12px;
+  margin-top: 3px;
+  white-space: pre-wrap;
+}
+.llm-stall-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.llm-stall-btn {
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel, transparent);
+  color: var(--text);
+  cursor: pointer;
+}
+.llm-stall-btn:hover { border-color: var(--accent); color: var(--accent); }
+.llm-stall-btn:disabled { opacity: 0.5; cursor: default; }
+.llm-stall-provider { padding: 3px 6px; max-width: 240px; }
+
 
 /* load earlier */
 .load-earlier {

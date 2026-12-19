@@ -353,6 +353,11 @@ const api = {
     }>,
   setSpendModeDefault: (mode: string) =>
     ipcRenderer.invoke('nexus:setSpendModeDefault', mode) as Promise<{ ok: boolean }>,
+  // LLM stall-warn threshold (desktop.json `runContinuity.stallWarnMs`, ms);
+  // `null` clears it back to the built-in 60 s default.
+  getStallWarnMs: () => ipcRenderer.invoke('nexus:getStallWarnMs') as Promise<number | null>,
+  setStallWarnMs: (ms: number | null) =>
+    ipcRenderer.invoke('nexus:setStallWarnMs', ms) as Promise<{ ok: boolean }>,
   setProviderSpendMode: (provider: string, host: string, mode: string | null) =>
     ipcRenderer.invoke('nexus:setProviderSpendMode', { provider, host, mode }) as Promise<{ ok: boolean }>,
   // Unattended-coding relaxation floors (desktop.json `spendMode.relax`).
@@ -393,6 +398,11 @@ const api = {
   resumeRun: (sessionId: string) => ipcRenderer.invoke('nexus:resumeRun', { sessionId }),
   discardRunRecovery: (sessionId: string) =>
     ipcRenderer.invoke('nexus:discardRunRecovery', { sessionId }),
+  // The stall banner's "retry now": abort the half-dead stream and continue
+  // from the checkpoint. Settles as soon as the retry is SCHEDULED (the run
+  // itself reports through the normal event stream), fire-and-forget.
+  retryStalledRun: (opts?: { sessionId?: string }) =>
+    ipcRenderer.invoke('nexus:retryStalledRun', opts ?? {}),
   getTabStatus: (sessionId: string) =>
     ipcRenderer.invoke('nexus:getTabStatus', { sessionId }),
 

@@ -69,6 +69,13 @@ export interface RunContinuitySettings {
   streamIdleMs?: number;
   /** Longest silence (minutes) a single tool call may have before it is killed. */
   toolExecMinutes?: number;
+  /**
+   * How long (ms) an LLM stream may go completely silent before the desktop
+   * surfaces a live "stream stalled" banner (and native notification). The
+   * core's hard chunk-idle kill (`streamIdleMs`) is silent — this is the
+   * early-warning window in front of it. 0/absent = DEFAULT_STALL_WARN_MS.
+   */
+  stallWarnMs?: number;
   continueOn?: RunStopKind[];
 }
 
@@ -80,6 +87,14 @@ export interface RunBudgetPolicy {
   subAgentTurnsPerCycle: number;
   /** Stream idle window (ms) the core applies for this run. */
   streamIdleMs: number;
+  /** Silence window (ms) that raises the live "stream stalled" banner. */
+  stallWarnMs: number;
+  /**
+   * `continueOn` came from the user's settings (explicit); when false it is
+   * the tier/default list. Explicit exclusions beat the bounded stall
+   * self-heal (an empty continueOn is a deliberate "never continue" choice).
+   */
+  continueOnDefault: boolean;
   /** Longest silence (ms) a single tool call may have. */
   toolExecMs: number;
   /** Hard wall clock for the whole run (ms). 0 = unlimited. */
@@ -137,7 +152,25 @@ export const RUN_POLICY_LIMITS = {
   streamIdleMaxMs: 60 * 60 * 1000,
   toolExecMinMinutes: 1,
   toolExecMaxMinutes: 240,
+  stallWarnMinMs: 10_000,
 } as const;
+
+/**
+ * Default early-warning window for a fully-silent LLM stream (the live stall
+ * banner + native notification). Deliberately MUCH shorter than the tier's
+ * hard chunk-idle kill (5–10 min): the user should see "this looks stuck"
+ * within a minute, not discover it after the silent abort.
+ */
+export const DEFAULT_STALL_WARN_MS = 60_000;
+/** How often the fired stall banner re-reminds while the stream stays dead. */
+export const LLM_STALL_REMIND_MS = 60_000;
+/**
+ * Bounded auto-retries for a `stalled` stop on tiers whose continuity is NOT
+ * "auto" (token: pay-per-call, no blanket auto-continuation). A half-dead
+ * upstream is a transient infra failure, not a budget boundary, so even
+ * manual tiers get a small self-heal budget instead of dying on the stream.
+ */
+export const STALL_AUTO_RETRY_CAP = 2;
 
 export function isContinuityMode(v: unknown): v is ContinuityMode {
   return v === 'auto' || v === 'manual' || v === 'off';
@@ -187,6 +220,8 @@ export function normalizeRunContinuity(raw: unknown): RunContinuitySettings {
     RUN_POLICY_LIMITS.streamIdleMaxMs,
   );
   if (idle !== undefined) out.streamIdleMs = idle;
+  const stallWarn = intInRange(r.stallWarnMs, RUN_POLICY_LIMITS.stallWarnMinMs, RUN_POLICY_LIMITS.streamIdleMaxMs);
+  if (stallWarn !== undefined) out.stallWarnMs = stallWarn;
   const toolMin = intInRange(
     r.toolExecMinutes,
     RUN_POLICY_LIMITS.toolExecMinMinutes,
@@ -237,6 +272,9 @@ export function resolveRunPolicy(input: {
   const streamIdleMs =
     settings.streamIdleMs ??
     Math.max(tier.streamIdleMs, autonomous ? AUTONOMY_FLOOR.streamIdleMs : 0);
+  // The early-warning banner must fire strictly BEFORE (or at) the hard kill,
+  // otherwise it is just a post-mortem. Clamp to the resolved idle window.
+  const stallWarnMs = Math.min(settings.stallWarnMs ?? DEFAULT_STALL_WARN_MS, streamIdleMs);
   const toolExecMs =
     (settings.toolExecMinutes !== undefined ? settings.toolExecMinutes * 60_000 : 0) ||
     Math.max(tier.toolExecMs, autonomous ? AUTONOMY_FLOOR.toolExecMs : 0);
@@ -250,11 +288,13 @@ export function resolveRunPolicy(input: {
     turnsPerCycle,
     subAgentTurnsPerCycle,
     streamIdleMs,
+    stallWarnMs,
     toolExecMs,
     maxRunMs: maxMinutes > 0 ? maxMinutes * 60_000 : 0,
     maxCycles,
     continuity,
     continueOn: settings.continueOn ?? [...DEFAULT_RUN_CONTINUITY.continueOn],
+    continueOnDefault: settings.continueOn === undefined,
     longRun: turnsPerCycle > 0 && (tier.turns > 0 || autonomous || !!settings.turnsPerCycle),
     spend,
     origin,
@@ -272,6 +312,7 @@ export function describeRunPolicy(policy: RunBudgetPolicy): string {
     `turns/cycle ${policy.turnsPerCycle || 'configured'}`,
     `sub-agent ${policy.subAgentTurnsPerCycle || 'configured'}`,
     `stream idle ${Math.round(policy.streamIdleMs / 1000)}s`,
+    `stall warn ${Math.round(policy.stallWarnMs / 1000)}s`,
     `tool silence ${Math.round(policy.toolExecMs / 60_000)}min`,
     `run ≤ ${wall}`,
     `cycles ≤ ${policy.maxCycles}`,
