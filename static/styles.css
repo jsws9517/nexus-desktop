@@ -2261,15 +2261,45 @@ label.field-label[for="model-select"]     { width: 58px; }
   word-break: break-all;
 }
 .update-hint { font-size: 12px; color: var(--text-dim); }
-/* Core-update overlay diagnostic box (Running / disabled / rollback lines):
-   same card recipe as .update-row and .pkg-card so it matches the section. */
+/* Core-update overlay diagnostic card (Running / disabled / rollback lines):
+   same card recipe as .update-row and .pkg-card so it matches the section.
+   Default view is one running line + a collapsed details toggle; the
+   per-version breakdown only shows when expanded. */
 .core-overlay-diag {
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 10px 12px;
+  padding: 6px 12px;
+  display: grid;
+  gap: 2px;
   font-size: 12px;
   line-height: 1.7;
   color: var(--text-dim);
+}
+.cod-running {
+  padding: 2px 0;
+  white-space: pre-wrap;
+}
+.cod-details {
+  padding: 2px 0;
+}
+.cod-details > summary {
+  cursor: pointer;
+  user-select: none;
+  white-space: pre-wrap;
+  list-style: none;
+}
+.cod-details > summary::-webkit-details-marker {
+  display: none;
+}
+.cod-details > summary::before {
+  content: "▸ ";
+  color: var(--text-dim);
+}
+.cod-details[open] > summary::before {
+  content: "▾ ";
+}
+.cod-group {
+  padding: 2px 0 2px 14px;
   white-space: pre-wrap;
 }
 /* Core-update status line: mirrors .update-status / .update-source. */

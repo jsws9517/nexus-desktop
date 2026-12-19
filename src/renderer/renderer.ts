@@ -9993,29 +9993,61 @@ function renderCoreOverlayDiag(target: HTMLElement): void {
     const baseVersion = typeof s.activeCoreVersion === 'string' ? s.activeCoreVersion : null;
     const disabled = readDisabledCoreDetails(s);
     const lastRollback = typeof s.lastRollback === 'string' ? s.lastRollback : null;
-    const lines: string[] = [];
+
     // Naming the bundled version next to the overlay list is what stops
     // "current core v1.2.12 / disabled 1.2.12" from reading as a contradiction:
     // the running copy is the bundle, the disabled entry is an overlay copy.
-    if (active) lines.push(t('coreUpdateOverlayActive', { version: active }));
-    else lines.push(baseVersion
-      ? t('coreUpdateOverlayBaseVersion', { version: baseVersion })
-      : t('coreUpdateOverlayBase'));
+    const running = document.createElement('div');
+    running.className = 'cod-running';
+    running.textContent = active
+      ? t('coreUpdateOverlayActive', { version: active })
+      : (baseVersion
+        ? t('coreUpdateOverlayBaseVersion', { version: baseVersion })
+        : t('coreUpdateOverlayBase'));
+    box.appendChild(running);
+
+    // Per-version breakdown lives behind a collapsed <details>: each status
+    // group (incomplete / failed / pruned) lists every disabled version
+    // exactly once, so nothing is repeated like the old flat text block.
     if (disabled.length > 0) {
-      lines.push(t('coreUpdateOverlayDisabled', { versions: disabled.map(formatCoreVersion).join(', ') }));
-      const incomplete = disabled.filter((d) => d.present && !d.usable).map((d) => d.version);
-      const pruned = disabled.filter((d) => !d.present).map((d) => d.version);
-      const failed = disabled.filter((d) => d.usable).map((d) => d.version);
-      if (incomplete.length > 0) lines.push(t('coreUpdateOverlayIncomplete', { versions: incomplete.join(', ') }));
-      if (failed.length > 0) lines.push(t('coreUpdateOverlayFailed', { versions: failed.join(', ') }));
-      if (pruned.length > 0) lines.push(t('coreUpdateOverlayPruned', { versions: pruned.join(', ') }));
+      const groups: Array<[string, DisabledCoreDetail[]]> = [
+        ['coreUpdateOverlayIncomplete', disabled.filter((d) => d.present && !d.usable)],
+        ['coreUpdateOverlayFailed', disabled.filter((d) => d.usable)],
+        ['coreUpdateOverlayPruned', disabled.filter((d) => !d.present)],
+      ];
+      const details = document.createElement('details');
+      details.className = 'cod-details';
+      const summary = document.createElement('summary');
+      summary.textContent = t('coreUpdateOverlayDisabledSummary', { count: disabled.length });
+      details.appendChild(summary);
+      for (const [key, list] of groups) {
+        if (list.length === 0) continue;
+        const group = document.createElement('div');
+        group.className = 'cod-group';
+        group.textContent = t(key, { versions: list.map(formatCoreVersion).join(', ') });
+        details.appendChild(group);
+      }
+      box.appendChild(details);
+      box.appendChild(lastRollback
+        ? makeTextLine('cod-running', t('coreUpdateOverlayRollback', { reason: lastRollback }))
+        : makeTextLine('cod-running', t('coreUpdateOverlayNoRollbackRecord')));
+    } else if (lastRollback) {
+      box.appendChild(makeTextLine('cod-running', t('coreUpdateOverlayRollback', { reason: lastRollback })));
+    } else {
+      box.appendChild(makeTextLine('cod-running', t('coreUpdateOverlayNoRollback')));
     }
-    if (lastRollback) lines.push(t('coreUpdateOverlayRollback', { reason: lastRollback }));
-    else if (disabled.length === 0) lines.push(t('coreUpdateOverlayNoRollback'));
-    else lines.push(t('coreUpdateOverlayNoRollbackRecord'));
-    if (!active && (disabled.length > 0 || lastRollback)) lines.push(t('coreUpdateOverlayAction'));
-    box.textContent = lines.join('\n');
+
+    if (!active && (disabled.length > 0 || lastRollback)) {
+      box.appendChild(makeTextLine('cod-running', t('coreUpdateOverlayAction')));
+    }
   }).catch(() => { box.remove(); });
+}
+
+function makeTextLine(className: string, text: string): HTMLElement {
+  const el = document.createElement('div');
+  el.className = className;
+  el.textContent = text;
+  return el;
 }
 
 function buildCoreUpdateSection(container?: HTMLElement): void {
