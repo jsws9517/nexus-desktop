@@ -671,6 +671,16 @@ export class AgentService {
   /** Non-zero while runTurn() owns the agent; blocks a manual resume race. */
   private runInFlight = 0;
   /**
+   * Merged delivery (bg.notifyMerge): external job notifications held for the
+   * active turn(s); flushed as ONE combined message by runTurn's finally via
+   * flushMergedNotices(). Empty when the switch is off or nothing is pending.
+   */
+  private pendingMergedNotices: Array<{
+    job: import('nexus-coder/dist/src/jobs/types.js').BgJob;
+    kind: string;
+    text: string;
+  }> = [];
+  /**
    * Restored from a persisted run when `resumeRun()` continues a crashed run:
    * the recovered run keeps its original origin (auto-resume eligibility) and
    * its original start time (the wall-clock budget is not reset).
@@ -3471,7 +3481,17 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     } finally {
       // Settled (done, user stop, security, spent budget) — nothing to recover.
       if (persistable) clearRunState(sessionId);
+      // Merged delivery (bg.notifyMerge): release the turn's queued
+      // notifications as one combined message.
+      await this.flushMergedNotices();
       this.runInFlight = Math.max(0, this.runInFlight - 1);
+      // The watcher's notification hook can fire inside the flush's own await
+      // window (a wake turn settles in the same microtask stream as its job's
+      // completion event), enqueueing an item AFTER the drain above. Without
+      // this second pass it would wait for a turn that may never come. Once
+      // the decrement above lands, new arrivals take the immediate path, so
+      // one extra pass is complete.
+      if (this.pendingMergedNotices.length > 0) await this.flushMergedNotices();
     }
   }
 
@@ -3912,6 +3932,25 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         (agent.config as { reloadMailAndBg?: () => void }).reloadMailAndBg?.();
       } catch { /* notification must never fail because of the narrow reload */ }
 
+      // Merged delivery (bg.notifyMerge): when ON, events that arrive while a
+      // turn is running are held and sent as ONE combined message when that
+      // turn ends (flushMergedNotices, called from runTurn's finally). The
+      // in-session summary above already told the user; this only defers the
+      // external push. Events with no active turn still dispatch immediately.
+      const mergeOn =
+        (agent.config as { getBgConfig?: () => { notifyMerge?: boolean } }).getBgConfig?.()?.notifyMerge === true;
+      if (mergeOn && this.runInFlight > 0) {
+        this.pendingMergedNotices.push({ job, kind, text: summaryText });
+        const result: JobNotificationResult = {
+          ...baseResult,
+          externalDelivered: false,
+          route: 'merged',
+          reason: `merged: held until the current turn ends (${this.pendingMergedNotices.length} notification(s) queued)`,
+        };
+        this.onEvent?.({ type: 'job_notification_suppressed', ...result });
+        return result;
+      }
+
       const snapshot = snapshotFromConfig(agent.config);
       const res = await dispatchJobNotification(
         snapshot,
@@ -3983,6 +4022,120 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
       };
       this.onEvent?.({ type: 'job_notification_unavailable', ...result });
       return result;
+    }
+  }
+
+  /**
+   * Merged delivery (bg.notifyMerge): dispatch everything queued by
+   * handleJobNotification() as ONE combined external message per delivery
+   * target (IM chat / mail address). Called from runTurn's finally — before
+   * the turn stops being in flight — so notifications that arrive during the
+   * flush still queue and go out with the NEXT turn (best effort: items
+   * pending when the process dies are lost). Never throws into the turn's
+   * settlement: a flush failure is reported as an event, not an error.
+   */
+  private async flushMergedNotices(): Promise<void> {
+    try {
+      await this.flushMergedNoticesInner();
+    } catch (err) {
+      this.onLog?.('warn', `[job-notify] merged flush failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private async flushMergedNoticesInner(): Promise<void> {
+    if (this.pendingMergedNotices.length === 0) return;
+    const agent = this.agent;
+    if (!agent?.config) {
+      this.pendingMergedNotices = [];
+      return;
+    }
+    // Drain atomically; late arrivals re-queue for the next turn.
+    const items = this.pendingMergedNotices;
+    this.pendingMergedNotices = [];
+
+    try {
+      (agent.config as { reloadMailAndBg?: () => void }).reloadMailAndBg?.();
+    } catch { /* notification must never fail because of the narrow reload */ }
+    const snapshot = snapshotFromConfig(agent.config);
+
+    // ONE combined message per delivery target (channel chat / mail address).
+    const groups = new Map<string, { target: import('nexus-coder/dist/src/jobs/types.js').BgJob['notify']; items: typeof items }>();
+    for (const item of items) {
+      const key = JSON.stringify(item.job.notify ?? null);
+      let g = groups.get(key);
+      if (!g) {
+        g = { target: item.job.notify, items: [] };
+        groups.set(key, g);
+      }
+      g.items.push(item);
+    }
+
+    for (const group of groups.values()) {
+      const first = group.items[0];
+      const ids = group.items.map((i) => i.job.id).join(', ');
+      const mergedText = [
+        `Background job notifications — merged delivery (${group.items.length} item${group.items.length === 1 ? '' : 's'}):`,
+        ...group.items.map((i) => i.text),
+      ].join('\n\n---\n\n');
+      // The level gate is per-kind; gate the whole group on its strictest
+      // kind (progress is the rarest, so it wins the group when mixed).
+      const gateKind = group.items.some((i) => i.kind === 'progress') ? 'progress' : first.kind;
+
+      let res: Awaited<ReturnType<typeof dispatchJobNotification>>;
+      try {
+        res = await dispatchJobNotification(
+          snapshot,
+          group.target,
+          mergedText,
+          undefined,
+          {},
+          { job: first.job, kind: gateKind },
+        );
+      } catch (err) {
+        const result: JobNotificationResult = {
+          jobId: first.job.id,
+          kind: 'merged',
+          summary: mergedText,
+          externalDelivered: false,
+          reason: `merged dispatch failed: ${err instanceof Error ? err.message : String(err)} (${ids})`,
+        };
+        this.onEvent?.({ type: 'job_notification_unavailable', ...result });
+        continue;
+      }
+
+      if (res.ok && res.route !== 'off' && res.route !== 'none') {
+        const result: JobNotificationResult = {
+          jobId: first.job.id,
+          kind: 'merged',
+          summary: mergedText,
+          externalDelivered: true,
+          route: res.route,
+          detail: `merged(${group.items.length}): ${ids}${res.detail ? ` — ${res.detail}` : ''}`,
+        };
+        this.onEvent?.({ type: 'job_notification', ...result });
+        continue;
+      }
+
+      // Same deliberate-suppression wording as the immediate path.
+      const suppressed = (res.detail || '').includes('suppressed');
+      const result: JobNotificationResult = {
+        jobId: first.job.id,
+        kind: 'merged',
+        summary: mergedText,
+        externalDelivered: false,
+        route: res.route,
+        detail: res.detail,
+        reason: res.ok
+          ? suppressed
+            ? res.detail
+            : `merged batch not delivered: route off (${ids})`
+          : res.reason || res.code || 'no usable route',
+      };
+      this.onEvent?.(
+        res.ok
+          ? { type: 'job_notification_suppressed', ...result }
+          : { type: 'job_notification_unavailable', ...result },
+      );
     }
   }
 
