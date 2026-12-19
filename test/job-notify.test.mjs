@@ -156,4 +156,76 @@ describe('JobWatcher.onJobNotification (H-2)', () => {
     // No assertion needed — the test passes if it didn't throw.
     assert.ok(true);
   });
+
+  it('tailText hook feeds the log tail into a completed summary (command + tail lines)', async () => {
+    const mgr = makeFakeManager();
+    const calls = [];
+    new JobWatcher({
+      manager: mgr,
+      emitOutOfBand: () => {},
+      emitCompletedText: false,
+      tailText: (id, opts) => {
+        calls.push({ id, lines: opts?.lines });
+        return 'traceback line A\ntraceback line B';
+      },
+      onJobNotification: (job, kind, summaryText) => {
+        calls.push({ kind, summary: summaryText });
+        return { jobId: job.id, kind, summary: summaryText };
+      },
+    });
+
+    mgr.emit({
+      type: 'completed',
+      job: {
+        id: 'j6',
+        label: 'fail-with-tail',
+        status: 'failed',
+        exitCode: 1,
+        command: 'python run_fail.py',
+        logFile: '/tmp/j6.log',
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+
+    const hookCall = calls.find((c) => c.kind === 'failed');
+    assert.ok(hookCall, 'failed notification fired');
+    assert.ok(hookCall.summary.includes('命令: python run_fail.py'), 'command line present');
+    assert.ok(hookCall.summary.includes('traceback line B'), 'log tail lines present');
+    const read = calls.find((c) => c.id === 'j6');
+    assert.equal(read.lines, 6, 'tail read with a bounded line count');
+  });
+
+  it('without tailText, a completed summary still fires (no tail section)', async () => {
+    const mgr = makeFakeManager();
+    const calls = [];
+    new JobWatcher({
+      manager: mgr,
+      emitOutOfBand: () => {},
+      emitCompletedText: false,
+      onJobNotification: (job, kind, summaryText) => {
+        calls.push({ kind, summary: summaryText });
+        return { jobId: job.id, kind, summary: summaryText };
+      },
+    });
+
+    mgr.emit({
+      type: 'completed',
+      job: {
+        id: 'j7',
+        label: 'no-tail-reader',
+        status: 'failed',
+        exitCode: 2,
+        command: 'echo boom',
+        logFile: '/tmp/j7.log',
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+
+    const hookCall = calls.find((c) => c.kind === 'failed');
+    assert.ok(hookCall, 'failed notification fired');
+    assert.ok(hookCall.summary.includes('命令: echo boom'), 'command line still present');
+    assert.ok(!hookCall.summary.includes('日志尾部'), 'no tail section without a tailText reader');
+  });
 });
