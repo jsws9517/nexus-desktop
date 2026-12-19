@@ -1156,7 +1156,7 @@ export function registerIpc(ctx: IpcContext): void {
   ipcMain.handle(CHANNELS.openFile, async (): Promise<{ canceled: boolean; paths: string[] }> => {
     const result = await dialog.showOpenDialog(ctx.getBrowserWindow()!, {
       properties: ['openFile', 'multiSelections'],
-      title: '娣诲姞闄勪欢',
+      title: 'Add attachments',
     });
     if (result.canceled || result.filePaths.length === 0) return { canceled: true, paths: [] };
     return { canceled: false, paths: result.filePaths };
@@ -1206,19 +1206,19 @@ export function registerIpc(ctx: IpcContext): void {
     }
     const filters: Electron.FileFilter[] = [];
     if (groups.supported.length) {
-      filters.push({ name: '宸叉敮鎸?(supported)', extensions: groups.supported });
+      filters.push({ name: 'Supported', extensions: groups.supported });
     }
     if (groups.unsupported.length) {
       // Naming the provider turns a dead-end group into "here is what to
       // install" 鈥?only when they all come from the same package.
       const providers = [...new Set(groups.unsupported.map((e) => groups.packageFor[e]).filter(Boolean))];
       const suffix = providers.length === 1 ? ` 路 ${providers[0]}` : '';
-      filters.push({ name: `闇€鎵╁睍鍖?(needs extractor)${suffix}`, extensions: groups.unsupported });
+      filters.push({ name: `Needs extractor${suffix}`, extensions: groups.unsupported });
     }
-    filters.push({ name: '鍏ㄩ儴鏂囦欢 (all files)', extensions: ['*.*'] });
+    filters.push({ name: 'All files', extensions: ['*.*'] });
     const result = await dialog.showOpenDialog(ctx.getBrowserWindow()!, {
       properties: ['openFile', 'multiSelections'],
-      title: '娣诲姞 RAG 闄勪欢',
+      title: 'Add RAG attachment',
       filters,
     });
     if (result.canceled || result.filePaths.length === 0) return { canceled: true, paths: [] };
@@ -1765,7 +1765,7 @@ export function registerIpc(ctx: IpcContext): void {
           : 'artifact';
       const encoding = p.encoding === 'text' ? 'text' : 'base64';
       const result = await dialog.showSaveDialog(ctx.getBrowserWindow()!, {
-        title: encoding === 'text' ? '瀵煎嚭鏂囨湰' : '瀵煎嚭浜х墿',
+        title: encoding === 'text' ? 'Export text' : 'Export artifact',
         defaultPath: join(homedir(), defaultName),
       });
       if (result.canceled || !result.filePath) return { ok: false };
@@ -1883,7 +1883,7 @@ export function registerIpc(ctx: IpcContext): void {
     }
   });
 
-  // 鈹€鈹€ Opt-in updates (鏂规鈶? manual check 鈫?manual download 鈫?manual install) 鈹€鈹€
+  // ── Opt-in updates (option 1: manual check → manual download → manual install) ──
   ipcMain.handle(CHANNELS.getUpdateState, () => updater.getState());
   ipcMain.handle(CHANNELS.getCurrentVersion, () => Updater.currentVersion());
   ipcMain.handle(CHANNELS.checkForUpdate, () => updater.check());

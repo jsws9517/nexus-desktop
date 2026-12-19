@@ -76,16 +76,14 @@ if (!gotLock) {
   // `npm run start` dev build share this same userData dir, so they contend for
   // ONE single-instance lock. A tray-resident installed instance used to swallow
   // every dev launch with exit code 0 and zero output (logging starts later),
-  // which reads as "缂栬瘧鍚庢墦涓嶅紑浜?. Say what happened, and hand focus to the
+   // which reads as "the app won't open after a build". Say what happened, and hand focus to the
   // instance that owns the lock (it gets `second-instance`).
   const msg =
-    '鍙︿竴涓?nexus-desktop 瀹炰緥鍗犵敤浜嗗悓涓€浠芥暟鎹洰褰曪紝鏈鍚姩宸查€€鍑恒€俓n' +
     'Another nexus-desktop instance already owns this data directory, so this launch exited.\n\n' +
-    `鏁版嵁鐩綍 / data dir: ${app.getPath('userData')}\n` +
-    '璇峰垏鎹㈠埌宸插湪杩愯鐨勭獥鍙ｏ紱鎴栧厛閫€鍑哄畠锛堝惈鎵樼洏鍥炬爣锛夛紝鍐嶉噸鏂板惎鍔ㄣ€俓n' +
+    `Data dir: ${app.getPath('userData')}\n` +
     'Switch to the running window, or quit it first (including the tray icon) and launch again.';
   logger.warn('single-instance lock busy; handing off to the existing instance');
-  dialog.showErrorBox('nexus-desktop 宸插湪杩愯 / already running', msg);
+  dialog.showErrorBox('nexus-desktop is already running', msg);
   app.quit();
 } else {
   app.on('second-instance', () => {
