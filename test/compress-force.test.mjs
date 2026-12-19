@@ -149,11 +149,17 @@ test('compressionMaxDepth caps recursion (config-driven, not hardcoded)', async 
     compressionMaxDepth: 3,
     provider: { complete: () => { calls.complete++; throw new Error('nope'); } },
   });
-  overflow(ctx, WINDOW * 1.2);
+  // Reachable overflow target: it exceeds the hard ceiling (so localOnly
+  // compress actually truncates) yet stays under the token-based trim ceiling
+  // (maxContextTokens * 1.1). Chasing an unreachable target (e.g. WINDOW * 1.2)
+  // makes overflow() spin to its guard cap, ballooning the trimmed-head buffer
+  // and firing the orthogonal background trimmed-head anchor — a provider call
+  // this test does not want to account for.
+  overflow(ctx, HARD_CEILING + 8000);
 
   await ctx.compress(0, true);
   await ctx.compress(0, true);
 
-  assert.equal(calls.complete, 0, 'localOnly never calls the provider');
+  assert.equal(calls.complete, 0, 'localOnly compress never calls the provider');
   assert.ok(ctx.getTokenCount() <= WINDOW * 1.5, 'bounded recursion terminates without spinning');
 });
