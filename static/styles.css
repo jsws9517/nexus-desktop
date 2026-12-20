@@ -2498,6 +2498,8 @@ label.field-label[for="model-select"]     { width: 58px; }
   color: var(--text-dim);
   font-family: var(--mono, monospace);
 }
+.proxy-url-hint { color: var(--warn); margin-top: 4px; }
+.proxy-url-hint[hidden] { display: none; }
 .spend-provider-mode {
   font-size: 11px;
   color: var(--accent);

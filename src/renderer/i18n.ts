@@ -1213,6 +1213,20 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
     'zh-CN': '代理设置保存失败',
     en: 'Failed to save the proxy settings',
   },
+  proxyUrlInvalid: {
+    'zh-CN': '代理地址格式无效（示例：127.0.0.1:7890，或 http:// 开头），该设置暂不生效',
+    en: 'Invalid proxy URL (e.g. 127.0.0.1:7890, or an http:// URL) — the setting stays inert',
+  },
+  proxySchemeUnsupported: {
+    'zh-CN':
+      '仅支持 HTTP(S) 代理：请填 v2rayN/Clash 的 HTTP（或 mixed）入站端口，而不是 SOCKS 等其它协议端口',
+    en:
+      'Only HTTP(S) proxies are supported: use the HTTP (or mixed) inbound port of v2rayN/Clash — SOCKS and other schemes are not supported',
+  },
+  proxySavedInert: {
+    'zh-CN': '已保存，但代理地址无效，暂不生效',
+    en: 'Saved, but the proxy URL is invalid — it stays inert',
+  },
   spendManual: { 'zh-CN': '手动', en: 'manual' },
   spendDefault: { 'zh-CN': '默认', en: 'default' },
   spendHostChanged: { 'zh-CN': '{mode} · {def} (host 已变)', en: '{mode} · {def} (host changed)' },

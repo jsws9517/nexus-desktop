@@ -16,6 +16,7 @@ import {
 } from '../shared/constants.js';
 import { PendingOutbox, type PendingPrompt, type PendingMode } from './pending-outbox.js';
 import { formatSpeed } from '../shared/update-sources.js';
+import { parseProxyUrl } from '../shared/proxy-policy.js';
 import { t, fmtNum, getUiLang, loadLanguage, localizeError, onI18nApplied } from './i18n.js';
 import { renderBlocks, attachCodeCopy, hydrateImages, attachMath } from './markdown.js';
 import { classify, isPreviewable } from '../shared/preview.js';
@@ -9342,6 +9343,29 @@ async function buildProxySection(container: HTMLElement, providersList: Provider
   urlRow.appendChild(urlLabel);
   block.appendChild(urlRow);
 
+  // Live validation hint. A scheme-less URL is valid (defaults to http://),
+  // but non-HTTP(S) schemes (socks5://, vmess://, ...) are not supported —
+  // point the user at v2rayN/Clash's HTTP (or mixed) inbound port instead.
+  const urlHint = document.createElement('div');
+  urlHint.className = 'startup-hint proxy-url-hint';
+  urlHint.hidden = true;
+  block.appendChild(urlHint);
+
+  const urlProblem = (value: string): string | null => {
+    const v = value.trim();
+    if (!v) return null;
+    if (parseProxyUrl(v)) return null;
+    const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(v);
+    if (scheme && !/^https?$/i.test(scheme[1])) return t('proxySchemeUnsupported');
+    return t('proxyUrlInvalid');
+  };
+  const refreshUrlHint = (): void => {
+    const msg = urlProblem(urlInput.value);
+    urlHint.textContent = msg ?? '';
+    urlHint.hidden = msg === null;
+  };
+  urlInput.addEventListener('input', refreshUrlHint);
+
   // Per-provider checkbox rows.
   const list = document.createElement('div');
   list.className = 'proxy-providers';
@@ -9381,6 +9405,7 @@ async function buildProxySection(container: HTMLElement, providersList: Provider
   void window.nexusDesktop.getProxy().then((cfg) => {
     if (!block.isConnected) return;
     urlInput.value = cfg.url || '';
+    refreshUrlHint();
     for (const [name, entry] of rowByName) {
       entry.checkbox.checked = cfg.providers?.[name] !== undefined;
     }
@@ -9391,7 +9416,10 @@ async function buildProxySection(container: HTMLElement, providersList: Provider
       url: urlInput.value.trim(),
       providers,
     }).catch(() => ({ ok: false } as { ok: boolean }));
-    settingsMsg.textContent = r.ok ? t('proxySaved') : t('proxyInvalid');
+    refreshUrlHint();
+    if (!r.ok) settingsMsg.textContent = t('proxyInvalid');
+    else if (urlProblem(urlInput.value)) settingsMsg.textContent = t('proxySavedInert');
+    else settingsMsg.textContent = t('proxySaved');
   }
 
   urlInput.addEventListener('change', () => {
