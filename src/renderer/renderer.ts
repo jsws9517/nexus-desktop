@@ -488,6 +488,10 @@ declare global {
       /** LLM stall re-remind cadence (ms) from desktop.json `runContinuity`; null = built-in default. */
       getStallRemindMs(): Promise<number | null>;
       setStallRemindMs(ms: number | null): Promise<{ ok: boolean }>;
+      /** Model egress proxy (desktop.json `proxy`): default proxy URL + which
+       *  providers' model traffic is tunneled through it. */
+      getProxy(): Promise<{ url: string; providers: Record<string, string | true> }>;
+      setProxy(p: { url?: string; providers?: Record<string, string | true> }): Promise<{ ok: boolean }>;
       openConfigWeb(): Promise<{ ok: boolean; port?: number; error?: string }>;
       setCwd(cwd: string, opts?: { sessionId?: string }): Promise<unknown>;
       getDefaultProjectDir(): Promise<{ dir: string }>;
@@ -7936,7 +7940,7 @@ function buildSettings(providersList: ProviderInfo[]): void {
   nav.setAttribute('aria-label', t('settingsNavAria'));
 
   const GROUPS: Array<{ id: string; labelKey: string; subIds: string[] }> = [
-    { id: 'model', labelKey: 'navGroupModel', subIds: ['providers', 'speech', 'vision', 'stall'] },
+    { id: 'model', labelKey: 'navGroupModel', subIds: ['providers', 'speech', 'vision', 'stall', 'proxy'] },
     { id: 'general', labelKey: 'navGroupGeneral', subIds: ['startup', 'editing', 'appearance'] },
     { id: 'security', labelKey: 'navGroupSecurity', subIds: ['permissions'] },
     { id: 'resources', labelKey: 'navGroupResources', subIds: ['resource', 'nativePackages'] },
@@ -8107,6 +8111,11 @@ function buildSettings(providersList: ProviderInfo[]): void {
   // LLM stall-warning threshold (desktop.json `runContinuity.stallWarnMs`),
   // shown on the first settings page (model tab, after vision).
   void buildStallWarnSection(sectionElements['stall']);
+
+  // Model-provider egress proxy (desktop.json `proxy`): the default proxy URL
+  // + a per-provider checkbox list; the workers' fetch wrapper applies it
+  // mtime-cached, so a save routes the selected providers on the next request.
+  void buildProxySection(sectionElements['proxy'], providersList);
 
   // Build native packages section (pdf-qa install + enable toggle)
   const nativePackagesSection = sectionElements['nativePackages'];
@@ -9290,6 +9299,108 @@ async function buildStallWarnSection(container: HTMLElement): Promise<void> {
     (ms) => window.nexusDesktop.setStallRemindMs(ms),
     (secs) => (secs < 30 || secs > 3600 ? t('stallRemindInvalid') : null),
   );
+
+  container.appendChild(block);
+}
+
+/**
+ * Model egress proxy (settings ▸ model ▸ 代理, desktop.json `proxy`): one
+ * default proxy URL + a checkbox per chat provider. Saving persists through
+ * getProxy/setProxy IPC; each worker's global-fetch wrapper re-reads the file
+ * mtime-cached, so the change routes the selected providers' model traffic on
+ * the NEXT request — no worker restart. Providers without a baseUrl (or on
+ * loopback, e.g. a local Ollama) are skipped by the resolver and stay direct.
+ */
+async function buildProxySection(container: HTMLElement, providersList: ProviderInfo[]): Promise<void> {
+  container.querySelector('#proxy-block')?.remove();
+  const block = document.createElement('div');
+  block.id = 'proxy-block';
+
+  const title = document.createElement('div');
+  title.className = 'settings-section-title';
+  title.textContent = t('proxySection');
+  block.appendChild(title);
+
+  const hint = document.createElement('div');
+  hint.className = 'startup-hint';
+  hint.textContent = t('proxyHint');
+  block.appendChild(hint);
+
+  // Default proxy URL row: label + text input, persisted on change.
+  const urlRow = document.createElement('div');
+  urlRow.className = 'startup-row';
+  const urlLabel = document.createElement('label');
+  urlLabel.className = 'startup-toggle';
+  const urlText = document.createElement('span');
+  urlText.textContent = t('proxyUrlLabel');
+  const urlInput = document.createElement('input');
+  urlInput.type = 'text';
+  urlInput.className = 'provider-field';
+  urlInput.placeholder = t('proxyUrlPlaceholder');
+  urlLabel.appendChild(urlText);
+  urlLabel.appendChild(urlInput);
+  urlRow.appendChild(urlLabel);
+  block.appendChild(urlRow);
+
+  // Per-provider checkbox rows.
+  const list = document.createElement('div');
+  list.className = 'proxy-providers';
+  const rowByName = new Map<string, { checkbox: HTMLInputElement }>();
+  for (const p of providersList) {
+    const row = document.createElement('label');
+    row.className = 'startup-toggle proxy-provider-row';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    const name = document.createElement('span');
+    name.className = 'spend-provider-name';
+    name.textContent = p.name;
+    row.appendChild(cb);
+    row.appendChild(name);
+    if (p.baseUrl) {
+      const host = document.createElement('span');
+      host.className = 'proxy-provider-host';
+      host.textContent = p.baseUrl;
+      host.title = p.baseUrl;
+      row.appendChild(host);
+    }
+    cb.addEventListener('change', () => {
+      const providers: Record<string, string | true> = {};
+      for (const [n, entry] of rowByName) {
+        if (entry.checkbox.checked) providers[n] = true;
+      }
+      void persist(providers);
+    });
+    list.appendChild(row);
+    rowByName.set(p.name, { checkbox: cb });
+  }
+  block.appendChild(list);
+
+  // Load the persisted section, then reflect it in the UI. Bailing when the
+  // block was already replaced (rebuild) keeps a slow getProxy() from writing
+  // into a detached node tree.
+  void window.nexusDesktop.getProxy().then((cfg) => {
+    if (!block.isConnected) return;
+    urlInput.value = cfg.url || '';
+    for (const [name, entry] of rowByName) {
+      entry.checkbox.checked = cfg.providers?.[name] !== undefined;
+    }
+  }).catch(() => {});
+
+  async function persist(providers: Record<string, string | true>): Promise<void> {
+    const r = await window.nexusDesktop.setProxy({
+      url: urlInput.value.trim(),
+      providers,
+    }).catch(() => ({ ok: false } as { ok: boolean }));
+    settingsMsg.textContent = r.ok ? t('proxySaved') : t('proxyInvalid');
+  }
+
+  urlInput.addEventListener('change', () => {
+    const providers: Record<string, string | true> = {};
+    for (const [n, entry] of rowByName) {
+      if (entry.checkbox.checked) providers[n] = true;
+    }
+    void persist(providers);
+  });
 
   container.appendChild(block);
 }

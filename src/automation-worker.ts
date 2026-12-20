@@ -33,6 +33,7 @@ import readline from 'node:readline';
 import { AgentService } from './agent-service.js';
 import type { AgentEvent } from './agent-service.js';
 import { logger } from './shared/logger.js';
+import { installProxyFetch, setProxyProvidersSource, refreshProxyRules } from './agent/proxy-fetch.js';
 
 type WorkerRequest =
   | { id: number; method: 'earlyInit'; params?: { cwd?: string } }
@@ -106,6 +107,20 @@ service.onMcpRequest = (op, params) =>
     throw e;
   });
 
+// Same model-egress proxy as agent-worker: scheduled headless runs must honor
+// the desktop.json `proxy` section, or a proxied provider breaks only when
+// the run is unattended.
+installProxyFetch();
+setProxyProvidersSource(() => {
+  try {
+    return Object.fromEntries(
+      service.getProviders().map((p) => [p.name, { baseUrl: p.baseUrl }]),
+    );
+  } catch {
+    return {};
+  }
+});
+
 let earlyPromise: Promise<void> | null = null;
 let earlyDone = false;
 let initPromise: Promise<void> | null = null;
@@ -130,6 +145,8 @@ async function handleRequest(line: string | Record<string, unknown>): Promise<vo
       earlyPromise = service.earlyInit((req as { params?: { cwd?: string } }).params?.cwd);
       await earlyPromise;
       earlyDone = true;
+      // Provider base URLs are known now: rebuild the proxy host map.
+      refreshProxyRules();
       respond(req.id, { ok: true, cwd: service.getCwd() });
     } catch (e) {
       earlyDone = false;

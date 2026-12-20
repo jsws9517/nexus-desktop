@@ -108,6 +108,13 @@ interface DesktopStateData {
   // `stallWarnMs` / `stallRemindMs`. The index signature keeps the worker's
   // keys alive through a main-side merge-write.
   runContinuity?: { stallWarnMs?: number; stallRemindMs?: number; [k: string]: unknown };
+  // Model-provider egress proxy (desktop.json `proxy`): the default proxy URL
+  // + which providers' model traffic is tunneled through it (provider name →
+  // `true` = use `url`, or a per-provider proxy URL). The worker's fetch
+  // wrapper (src/agent/proxy-fetch.ts) reads this mtime-cached, so a write
+  // takes effect on the NEXT request of the selected providers — every other
+  // provider stays direct. See src/shared/proxy-policy.ts for the contract.
+  proxy?: { url?: string; providers?: Record<string, string | true> };
 }
 
 export type WindowBounds = { x?: number; y?: number; width?: number; height?: number };
@@ -200,6 +207,12 @@ export interface DesktopStateAccess {
    *  null when unset (the worker falls back to its 180 s default). */
   getStallRemindMs(): number | null;
   setStallRemindMs(ms: number | null): void;
+  /** Model egress proxy (desktop.json `proxy`): default proxy URL + which
+   *  providers' model traffic is tunneled through it. Normalized through the
+   *  shared policy — `url: ''` + `providers: {}` when nothing is actionable.
+   *  The worker applies the change mtime-cached on its next request. */
+  getProxy(): { url: string; providers: Record<string, string | true> };
+  setProxy(p: { url?: string; providers?: Record<string, string | true> }): void;
 }
 
 /** Full store: the 20 IPC accessors plus the app-bootstrap helpers. */
@@ -535,6 +548,46 @@ export function createDesktopState(): DesktopStateStore {
       if (ms === null) delete block.stallRemindMs;
       else block.stallRemindMs = ms;
       write({ runContinuity: block });
+    },
+    getProxy(): { url: string; providers: Record<string, string | true> } {
+      // Return the RAW stored section (validated shape): the worker's
+      // normalizer (readProxyConfig) decides what is actionable per request,
+      // so a half-typed / scheme-less URL still shows up in the settings UI
+      // instead of silently clearing on save.
+      const s = read().proxy;
+      const url = s?.url && typeof s.url === 'string' ? s.url : '';
+      const providers: Record<string, string | true> = {};
+      const raw = s?.providers && typeof s.providers === 'object' && !Array.isArray(s.providers)
+        ? s.providers
+        : null;
+      if (raw) {
+        for (const [name, val] of Object.entries(raw)) {
+          if (val === true || (typeof val === 'string' && val.trim())) providers[name] = val as string | true;
+        }
+      }
+      return { url, providers };
+    },
+    setProxy(p: { url?: string; providers?: Record<string, string | true> }): void {
+      const url = typeof p?.url === 'string' ? p.url.trim() : '';
+      const providers: Record<string, string | true> = {};
+      const provRaw = p?.providers && typeof p.providers === 'object' && !Array.isArray(p.providers)
+        ? p.providers
+        : {};
+      for (const [name, val] of Object.entries(provRaw as Record<string, unknown>)) {
+        if (val === true || (typeof val === 'string' && val.trim())) providers[name] = val as string | true;
+      }
+      if (!url && Object.keys(providers).length === 0) {
+        // Nothing stored: clear the section entirely so a worker picking up
+        // the mtime bump routes every provider direct again.
+        write({ proxy: undefined });
+        return;
+      }
+      write({
+        proxy: {
+          ...(url ? { url } : {}),
+          ...(Object.keys(providers).length ? { providers } : {}),
+        },
+      });
     },
     getSpendMode() {
       const s = read().spendMode;

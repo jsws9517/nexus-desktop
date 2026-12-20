@@ -178,6 +178,12 @@ export const CHANNELS = {
   // LLM stall re-remind cadence (desktop.json `runContinuity.stallRemindMs`).
   getStallRemindMs: 'nexus:getStallRemindMs',
   setStallRemindMs: 'nexus:setStallRemindMs',
+  // Model-provider egress proxy (desktop.json `proxy`): the default proxy URL +
+  // which providers' model traffic is tunneled through it. The settings page
+  // persists it; each worker's global-fetch wrapper reads it mtime-cached, so
+  // a write takes effect on the NEXT request of the selected providers.
+  getProxy: 'nexus:getProxy',
+  setProxy: 'nexus:setProxy',
 
   // Native packages (desktop-owned installers, e.g. pdf-qa). Status + install
   // + the pdf-qa feature switch (persisted in desktop.json).

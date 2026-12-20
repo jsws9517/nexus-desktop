@@ -363,6 +363,14 @@ const api = {
   getStallRemindMs: () => ipcRenderer.invoke('nexus:getStallRemindMs') as Promise<number | null>,
   setStallRemindMs: (ms: number | null) =>
     ipcRenderer.invoke('nexus:setStallRemindMs', ms) as Promise<{ ok: boolean }>,
+  // Model-provider egress proxy (desktop.json `proxy`): default proxy URL +
+  // which providers' model traffic is tunneled through it. The worker's
+  // fetch wrapper applies it mtime-cached — a save takes effect on the NEXT
+  // request of the selected providers; unselected providers stay direct.
+  getProxy: () =>
+    ipcRenderer.invoke('nexus:getProxy') as Promise<{ url: string; providers: Record<string, string | true> }>,
+  setProxy: (p: { url?: string; providers?: Record<string, string | true> }) =>
+    ipcRenderer.invoke('nexus:setProxy', p) as Promise<{ ok: boolean }>,
   setProviderSpendMode: (provider: string, host: string, mode: string | null) =>
     ipcRenderer.invoke('nexus:setProviderSpendMode', { provider, host, mode }) as Promise<{ ok: boolean }>,
   // Unattended-coding relaxation floors (desktop.json `spendMode.relax`).

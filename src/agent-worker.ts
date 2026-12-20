@@ -7,6 +7,7 @@ import type { AgentEvent } from './agent-service.js';
 import { logger } from './shared/logger.js';
 import { loadExtractorPackages } from './agent/extractor-loader.js';
 import { SideServiceCache, historyBeforeLastUser } from './agent/side-service.js';
+import { installProxyFetch, setProxyProvidersSource, refreshProxyRules } from './agent/proxy-fetch.js';
 import { EARLY_METHODS } from './shared/constants.js';
 import { validateWorkerParams } from './shared/ipc-validation.js';
 import type { WorkerMethod } from './ipc/channels.js';
@@ -152,6 +153,23 @@ service.onMcpRequest = (op, params) =>
     logger.debug(`mcp proxy "${op}" failed: ${e instanceof Error ? e.message : String(e)}`);
     throw e;
   });
+
+// Model egress proxy: wrap globalThis.fetch BEFORE any LLM SDK client is
+// constructed, so the selected providers' traffic tunnels through the proxy
+// from desktop.json (settings → 代理; CONNECT implementation in
+// src/agent/proxy-fetch.ts). The provider base-URL map comes from the live
+// AgentService; the proxy section itself refreshes mtime-cached, so a
+// settings-page write takes effect on the NEXT request — no RPC, no restart.
+installProxyFetch();
+setProxyProvidersSource(() => {
+  try {
+    return Object.fromEntries(
+      service.getProviders().map((p) => [p.name, { baseUrl: p.baseUrl }]),
+    );
+  } catch {
+    return {};
+  }
+});
 
 // The main process un-gates renderer requests after a timeout even when the
 // core is still initializing (init can stall on network fetches), so requests
@@ -389,7 +407,12 @@ const HANDLERS: Record<DispatchMethod, DispatchHandler> = {
   getRateLimitStatus: () => service.getRateLimitStatus(),
   getPermissions: () => service.getPermissions(),
   getLanguage: () => service.getLanguage(),
-  reloadConfig: () => service.reloadConfig(),
+  reloadConfig: () => {
+    const r = service.reloadConfig();
+    // baseUrl edits land in the config here: recompute the proxy host map.
+    refreshProxyRules();
+    return r;
+  },
   getSpeechVisionConfig: () => service.getSpeechVisionConfig(),
   voiceTranscribe: async (req: WorkerRequest & { method: 'voiceTranscribe' }) => {
     return service.transcribeVoice(req.params.audio);
@@ -423,6 +446,8 @@ const HANDLERS: Record<DispatchMethod, DispatchHandler> = {
   getModels: (req: WorkerRequest & { method: 'getModels' }) => service.getModels(req.params?.providerName),
   saveProvider: (req: WorkerRequest & { method: 'saveProvider' }) => {
     service.saveProvider(req.params.name, req.params.fields);
+    // A new/changed baseUrl moves (or adds) the provider's host rule.
+    refreshProxyRules();
   },
   setCwd: async (req: WorkerRequest & { method: 'setCwd' }) => {
     await service.setCwd(req.params.cwd);
@@ -481,6 +506,9 @@ async function handleRequest(line: string | Record<string, unknown>): Promise<vo
       earlyPromise = service.earlyInit(req.params?.cwd);
       await earlyPromise;
       earlyDone = true;
+      // Provider base URLs are now known: rebuild the proxy host map so the
+      // fetch wrapper can route the selected providers from the next request.
+      refreshProxyRules();
       writeDiag({
         early: true,
         ok: true,

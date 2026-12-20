@@ -1195,6 +1195,24 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   stallRemindLabel: { 'zh-CN': '重提间隔秒数（30–3600）', en: 'Re-remind interval (s, 30–3600)' },
   stallRemindReset: { 'zh-CN': '已恢复默认（180 秒），下次任务生效', en: 'Reset to the 180 s default; applies from the next run' },
   stallRemindInvalid: { 'zh-CN': '取值需在 30–3600 秒之间', en: 'Value must be between 30 and 3600 seconds' },
+  // Model egress proxy (settings ▸ model ▸ 代理) — desktop.json `proxy` section.
+  proxySection: { 'zh-CN': '模型出口代理', en: 'Model egress proxy' },
+  proxyHint: {
+    'zh-CN':
+      '直连模型供应商不稳定时，可勾选指定供应商，让其模型请求经 HTTP(S) 代理发出（CONNECT 隧道，零新增依赖）。保存后下次请求即生效，无需重启；未勾选的供应商保持直连。本地回环地址（127.0.0.1 等）不会被代理。',
+    en:
+      'When a provider is unreachable directly, tick its box to tunnel its model requests through an HTTP(S) proxy (CONNECT, zero new dependencies). Applies from the NEXT request — no restart; unselected providers stay direct. Loopback hosts (127.0.0.1, ...) are never proxied.',
+  },
+  proxyUrlLabel: { 'zh-CN': '默认代理地址（http:// 或 https://）', en: 'Default proxy URL (http:// or https://)' },
+  proxyUrlPlaceholder: { 'zh-CN': 'http://127.0.0.1:7890', en: 'http://127.0.0.1:7890' },
+  proxySaved: {
+    'zh-CN': '已保存，所选供应商从下次请求起走代理',
+    en: 'Saved; selected providers route through the proxy from the next request',
+  },
+  proxyInvalid: {
+    'zh-CN': '代理设置保存失败',
+    en: 'Failed to save the proxy settings',
+  },
   spendManual: { 'zh-CN': '手动', en: 'manual' },
   spendDefault: { 'zh-CN': '默认', en: 'default' },
   spendHostChanged: { 'zh-CN': '{mode} · {def} (host 已变)', en: '{mode} · {def} (host changed)' },

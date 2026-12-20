@@ -931,6 +931,28 @@ export function registerIpc(ctx: IpcContext): void {
     ctx.setStallRemindMs(ms === null ? null : Math.round(ms));
     return { ok: true };
   });
+  // Model egress proxy (desktop.json `proxy`): the settings page persists the
+  // default proxy URL + the per-provider selection; each worker's fetch
+  // wrapper picks it up mtime-cached on the next request of a selected
+  // provider (no worker restart, no RPC fanout).
+  ipcMain.handle(
+    CHANNELS.getProxy,
+    (): { url: string; providers: Record<string, string | true> } => ctx.getProxy(),
+  );
+  ipcMain.handle(CHANNELS.setProxy, (_e, p: unknown): { ok: boolean } => {
+    if (p !== null && p !== undefined && typeof p !== 'object') return { ok: false };
+    const r = (p ?? {}) as { url?: unknown; providers?: unknown };
+    const url = typeof r.url === 'string' ? r.url.slice(0, 512) : '';
+    const providers: Record<string, string | true> = {};
+    if (r.providers && typeof r.providers === 'object' && !Array.isArray(r.providers)) {
+      for (const [name, val] of Object.entries(r.providers as Record<string, unknown>)) {
+        if (val === true) providers[name.slice(0, 128)] = true;
+        else if (typeof val === 'string' && val) providers[name.slice(0, 128)] = val.slice(0, 512);
+      }
+    }
+    ctx.setProxy({ url, providers });
+    return { ok: true };
+  });
   ipcMain.handle(
     CHANNELS.setProviderSpendMode,
     (_e, p: { provider?: unknown; host?: unknown; mode?: unknown }): { ok: boolean } => {

@@ -16,6 +16,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { clampPermissionTimeoutMs } from '../shared/permission-timeout.js';
+import { normalizeModelProxy, type ModelProxyConfig } from '../shared/proxy-policy.js';
 import type { SpendMode, SpendModeOverride } from '../shared/spend-policy.js';
 import { normalizeIdleThinkingPerTier } from '../shared/spend-policy.js';
 import { normalizeRunContinuity, type RunContinuitySettings } from '../shared/run-policy.js';
@@ -144,4 +145,33 @@ export function readIdleThinkingOverride(): {
  */
 export function readRunContinuity(): RunContinuitySettings {
   return normalizeRunContinuity(readCached().runContinuity);
+}
+
+/**
+ * Current on-disk mtime of desktop.json (-1 when the file is absent).
+ *
+ * The proxy-fetch wrapper stats this before each intercepted request so a
+ * settings-page write (main process) takes effect on the NEXT model request
+ * of the selected providers — no RPC round-trip, no worker restart.
+ */
+export function desktopConfigMtime(): number {
+  let mtime = -1;
+  try {
+    mtime = statSync(desktopPath()).mtimeMs;
+  } catch {
+    mtime = -1;
+  }
+  // Keep the shared cache coherent with the wrapper's mtime view.
+  if (mtime !== cachedMtime) readCached();
+  return mtime;
+}
+
+/**
+ * Model egress proxy section (desktop.json `proxy`): the default proxy URL +
+ * which providers' traffic is tunneled through it. Normalized through the
+ * shared policy (src/shared/proxy-policy.ts): garbage entries are dropped, and
+ * `null` means "no actionable proxy" — every provider stays direct.
+ */
+export function readProxyConfig(): ModelProxyConfig | null {
+  return normalizeModelProxy(readCached().proxy);
 }
