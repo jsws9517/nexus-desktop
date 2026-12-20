@@ -1219,9 +1219,9 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   },
   proxySchemeUnsupported: {
     'zh-CN':
-      '仅支持 HTTP(S) 代理：请填 v2rayN/Clash 的 HTTP（或 mixed）入站端口，而不是 SOCKS 等其它协议端口',
+      '仅支持 HTTP(S) 代理：请填 v2rayN/Clash 的 HTTP 或 mixed（混合）入站端口，而不是纯 SOCKS 端口（v2rayN 6+ 默认的 10808 就是 mixed 端口，可直接填；旧版 v2rayN 的 HTTP 端口为 10808+1）',
     en:
-      'Only HTTP(S) proxies are supported: use the HTTP (or mixed) inbound port of v2rayN/Clash — SOCKS and other schemes are not supported',
+      'Only HTTP(S) proxies are supported: use the HTTP or mixed inbound port of v2rayN/Clash, not a SOCKS-only port (v2rayN 6+ defaults to a mixed port 10808 — use it as-is; older v2rayN uses 10808+1 for HTTP)',
   },
   proxySavedInert: {
     'zh-CN': '已保存，但代理地址无效，暂不生效',
