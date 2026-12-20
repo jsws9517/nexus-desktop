@@ -45,7 +45,7 @@ import { installHistorySelectionCopy, installRightClickPaste } from './clipboard
 import { AtMentionController } from './at-mention.js';
 import { SlashMenuController, SLASH_COMMANDS } from './slash-menu.js';
 import { VoiceInputController, type VoiceTranscribeResult } from './voice-input.js';
-import { hydrateIcons, iconEl } from './icons.js';
+import { hydrateIcons, iconEl, type IconName } from './icons.js';
 
 interface SessionInfo {
   id: string;
@@ -7825,6 +7825,7 @@ interface ModelRowOptions {
   dataKind: 'speech' | 'vision';
   dataRole: 'stt' | 'tts' | 'vision';
   title: string;
+  icon: IconName;
   providers: Array<{ name: string; model: string; baseUrl: string; hasKey: boolean }>;
   activeName: string;
   container?: HTMLElement;
@@ -7842,9 +7843,13 @@ function buildModelRow(opts: ModelRowOptions): void {
 
   const head = document.createElement('div');
   head.className = 'settings-card-head';
+  const headIcon = document.createElement('span');
+  headIcon.className = 'settings-card-icon';
+  headIcon.appendChild(iconEl(opts.icon, 'icon icon-sm'));
   const title = document.createElement('div');
   title.className = 'settings-card-title';
   title.textContent = opts.title;
+  head.appendChild(headIcon);
   head.appendChild(title);
   block.appendChild(head);
 
@@ -7918,7 +7923,7 @@ function buildModelRow(opts: ModelRowOptions): void {
 function buildSettings(providersList: ProviderInfo[]): void {
   settingsBody.innerHTML = '';
 
-  // Create settings navigation tabs. Five grouped tabs replace the old 11-item
+  // Create settings navigation tabs. Six grouped tabs replace the old 11-item
   // flat list (which lost hierarchy as sections accumulated): each tab stacks
   // its sub-sections in a scroll panel; the sub-section builders below are
   // unchanged — they still target the per-subsection containers by id.
@@ -7930,8 +7935,9 @@ function buildSettings(providersList: ProviderInfo[]): void {
   const GROUPS: Array<{ id: string; labelKey: string; subIds: string[] }> = [
     { id: 'model', labelKey: 'navGroupModel', subIds: ['providers', 'speech', 'vision', 'stall', 'proxy'] },
     { id: 'general', labelKey: 'navGroupGeneral', subIds: ['startup', 'editing', 'appearance'] },
+    { id: 'sessions', labelKey: 'navGroupSessions', subIds: ['resource'] },
     { id: 'security', labelKey: 'navGroupSecurity', subIds: ['permissions'] },
-    { id: 'resources', labelKey: 'navGroupResources', subIds: ['resource', 'nativePackages'] },
+    { id: 'plugins', labelKey: 'navGroupPlugins', subIds: ['nativePackages'] },
     { id: 'update', labelKey: 'navGroupUpdate', subIds: ['update'] },
   ];
 
@@ -7954,7 +7960,7 @@ function buildSettings(providersList: ProviderInfo[]): void {
     groupEl.className = 'settings-section settings-group';
     groupEl.id = `settings-section-${group.id}`;
     groupEl.setAttribute('role', 'tabpanel');
-    groupEl.style.display = index === 0 ? 'block' : 'none';
+    groupEl.style.display = index === 0 ? 'flex' : 'none';
 
     for (const subId of group.subIds) {
       const subEl = document.createElement('div');
@@ -7974,7 +7980,7 @@ function buildSettings(providersList: ProviderInfo[]): void {
       contentArea.querySelectorAll<HTMLElement>('.settings-group').forEach((el) => (el.style.display = 'none'));
       navItem.classList.add('active');
       navItem.setAttribute('aria-selected', 'true');
-      groupEl.style.display = 'block';
+      groupEl.style.display = 'flex';
     });
 
     nav.appendChild(navItem);
@@ -7995,7 +8001,7 @@ function buildSettings(providersList: ProviderInfo[]): void {
   providersHead.className = 'settings-card-head';
   const providersIcon = document.createElement('span');
   providersIcon.className = 'settings-card-icon';
-  providersIcon.appendChild(iconEl('layers', 'icon icon-sm'));
+  providersIcon.appendChild(iconEl('server', 'icon icon-sm'));
   const providersTitle = document.createElement('div');
   providersTitle.className = 'settings-card-title';
   providersTitle.textContent = t('providersSection');
@@ -8050,6 +8056,7 @@ function buildSettings(providersList: ProviderInfo[]): void {
       dataKind: 'speech',
       dataRole: 'stt',
       title: t('sttLabel'),
+      icon: 'mic',
       providers: sttProviders,
       activeName: svConfig.activeSpeech,
       container: speechSection,
@@ -8061,6 +8068,7 @@ function buildSettings(providersList: ProviderInfo[]): void {
       dataKind: 'speech',
       dataRole: 'tts',
       title: t('ttsLabel'),
+      icon: 'volume',
       providers: ttsProviders,
       activeName: svConfig.activeTts,
       container: speechSection,
@@ -8079,6 +8087,7 @@ function buildSettings(providersList: ProviderInfo[]): void {
       dataKind: 'vision',
       dataRole: 'vision',
       title: t('visionLabel'),
+      icon: 'eye',
       providers: svConfig.visionProviders,
       activeName: svConfig.activeVision,
       container: visionSection,
@@ -8101,7 +8110,8 @@ function buildSettings(providersList: ProviderInfo[]): void {
   const permissionsSection = sectionElements['permissions'];
   void buildPermissionsSection(permissionsSection);
 
-  // Build resource section
+  // Resource & session settings live on the Sessions tab (the Plugins tab
+  // is reserved for packages / marketplace content).
   const resourceSection = sectionElements['resource'];
   buildResourceSection(resourceSection);
   buildSpendModeSection(resourceSection);
@@ -8553,6 +8563,8 @@ function buildMarketplaceRow(p: {
 }): HTMLElement {
   const row = document.createElement('div');
   row.className = 'pkg-marketplace-row';
+  const head = document.createElement('div');
+  head.className = 'pkg-marketplace-head';
   const left = document.createElement('div');
   left.className = 'pkg-marketplace-info';
   const name = document.createElement('span');
@@ -8563,15 +8575,19 @@ function buildMarketplaceRow(p: {
   mp.textContent = '@' + p.marketplace;
   left.appendChild(name);
   left.appendChild(mp);
-  const desc = document.createElement('div');
-  desc.className = 'pkg-desc';
-  desc.textContent = p.description;
-  row.appendChild(left);
-  row.appendChild(desc);
+  const actions = document.createElement('div');
+  actions.className = 'pkg-marketplace-actions';
   const badge = document.createElement('span');
   badge.className = 'pkg-badge ' + (p.installed ? 'pkg-badge-on' : 'pkg-badge-off');
   badge.textContent = p.installed ? t('mcpCatalogInstalled') : t('mcpCatalogNotInstalled');
-  row.appendChild(badge);
+  actions.appendChild(badge);
+  head.appendChild(left);
+  head.appendChild(actions);
+  row.appendChild(head);
+  const desc = document.createElement('div');
+  desc.className = 'pkg-desc';
+  desc.textContent = p.description;
+  row.appendChild(desc);
   const rowMsg = document.createElement('div');
   rowMsg.className = 'pkg-msg pkg-row-msg';
   row.appendChild(rowMsg);
@@ -8602,7 +8618,7 @@ function buildMarketplaceRow(p: {
         btn.textContent = t('marketplaceInstallBtn');
       }
     });
-    row.appendChild(btn);
+    actions.appendChild(btn);
   }
   return row;
 }
@@ -8823,32 +8839,13 @@ function buildRulesSection(container?: HTMLElement): void {
   target.appendChild(actions);
 }
 
-/** Convert a config string[] to one-entry-per-line textarea text. */
-function permArrayToText(v: unknown): string {
-  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').join('\n') : '';
-}
-
-/** Convert textarea text to a string[] (blank lines dropped). */
-function permTextToArray(s: string): string[] {
-  return s.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-}
-
 /**
- * Security & Permissions settings (T1-4). Reads the live `permissions` subtree
- * via getConfig() and writes back through the whitelisting IPC, leaving every
- * other config key untouched.
+ * Security & Permissions settings (T1-4). Only boolean (switch-style) safety
+ * rules are surfaced here; list/JSON fields stay in the full config Web UI.
+ * Toggles persist immediately through the whitelisting IPC.
  */
 async function buildPermissionsSection(container?: HTMLElement): Promise<void> {
   const target = container || settingsBody;
-  const title = document.createElement('div');
-  title.className = 'settings-section-title';
-  title.textContent = t('permissionsSection');
-  target.appendChild(title);
-
-  const hint = document.createElement('div');
-  hint.className = 'startup-hint';
-  hint.textContent = t('permissionsModeHint');
-  target.appendChild(hint);
 
   let perms: Record<string, unknown> = {};
   try {
@@ -8857,135 +8854,84 @@ async function buildPermissionsSection(container?: HTMLElement): Promise<void> {
       perms = cfg.permissions as Record<string, unknown>;
     }
   } catch {
-    // keep defaults — the form still lets the user save a fresh config
+    // keep defaults — the switches still render and can be saved
   }
 
-  const form = document.createElement('div');
-  form.className = 'permissions-form';
-  target.appendChild(form);
+  const modeValue = typeof perms.mode === 'string' && perms.mode ? perms.mode : 'prompt';
+  const rules = perms.safetyRules && typeof perms.safetyRules === 'object' && !Array.isArray(perms.safetyRules)
+    ? (perms.safetyRules as Record<string, unknown>)
+    : {};
 
-  function addArea(labelKey: string, value: string, rows = 3): HTMLTextAreaElement {
-    const row = document.createElement('div');
-    row.className = 'permissions-field';
-    const lab = document.createElement('label');
-    lab.textContent = t(labelKey);
-    const area = document.createElement('textarea');
-    area.rows = rows;
-    area.value = value;
-    lab.appendChild(area);
-    row.appendChild(lab);
-    form.appendChild(row);
-    return area;
-  }
+  const card = document.createElement('div');
+  card.className = 'settings-card permissions-card';
 
-  // Mode is session-level only — show the current global value read-only.
-  const modeRow = document.createElement('div');
-  modeRow.className = 'permissions-field';
-  const modeLabel = document.createElement('label');
-  modeLabel.textContent = t('permissionsGlobalMode');
-  const modeVal = document.createElement('span');
-  modeVal.className = 'permissions-mode-value';
-  modeVal.textContent = typeof perms.mode === 'string' ? perms.mode : 'prompt';
-  modeLabel.appendChild(modeVal);
-  modeRow.appendChild(modeLabel);
-  const modeNote = document.createElement('div');
-  modeNote.className = 'startup-hint';
-  modeNote.textContent = t('permissionsSessionModeNote');
-  modeRow.appendChild(modeNote);
-  form.appendChild(modeRow);
+  // Header: shield + title + current global mode pill.
+  const head = document.createElement('div');
+  head.className = 'settings-card-head';
+  const headIcon = document.createElement('span');
+  headIcon.className = 'settings-card-icon';
+  headIcon.appendChild(iconEl('shield', 'icon icon-sm'));
+  const title = document.createElement('div');
+  title.className = 'settings-card-title';
+  title.textContent = t('permissionsSection');
+  const modeBadge = document.createElement('span');
+  modeBadge.className = 'permissions-mode-badge';
+  modeBadge.textContent = modeValue;
+  modeBadge.title = t('permissionsGlobalMode');
+  head.appendChild(headIcon);
+  head.appendChild(title);
+  head.appendChild(modeBadge);
+  card.appendChild(head);
 
-  // Path-boundary clarification: granting a specific project directory is not
-  // the same as switching permission mode. auto/prompt only changes prompting;
-  // the security boundary follows projectDir / authorized roots.
-  const boundaryNote = document.createElement('div');
-  boundaryNote.className = 'startup-hint';
-  boundaryNote.textContent = t('permissionsPathBoundaryNote');
-  form.appendChild(boundaryNote);
+  const list = document.createElement('div');
+  list.className = 'permissions-switches';
 
-  const mcpAllowlist = addArea('permissionsMcpAllowlist', permArrayToText(perms.mcpAllowlist));
-  const allowlist = addArea('permissionsAllowlist', permArrayToText(perms.allowlist));
-
-  // execPermission: enum select, or read-only text for an unknown value (AC-4).
-  const execRow = document.createElement('div');
-  execRow.className = 'permissions-field';
-  const execLabel = document.createElement('label');
-  execLabel.textContent = t('permissionsExecPermission');
-  const execValues = ['auto', 'prompt', 'deny'];
-  let execInput: HTMLSelectElement | HTMLInputElement;
-  if (typeof perms.execPermission === 'string' && execValues.includes(perms.execPermission)) {
-    const sel = document.createElement('select');
-    for (const v of execValues) {
-      const o = document.createElement('option');
-      o.value = v; o.textContent = v; sel.appendChild(o);
-    }
-    sel.value = perms.execPermission;
-    execInput = sel;
-  } else {
-    const txt = document.createElement('input');
-    txt.type = 'text';
-    txt.readOnly = true;
-    txt.value = typeof perms.execPermission === 'string' ? perms.execPermission : 'auto';
-    execInput = txt;
-  }
-  execLabel.appendChild(execInput);
-  execRow.appendChild(execLabel);
-  form.appendChild(execRow);
-
-  const safePaths = addArea('permissionsSafePaths', permArrayToText(perms.safePaths));
-  const safetyRules = addArea(
-    'permissionsSafetyRules',
-    JSON.stringify(perms.safetyRules ?? {}, null, 2),
-    5,
-  );
-
-  const errEl = document.createElement('div');
-  errEl.className = 'permissions-error hidden';
-  form.appendChild(errEl);
-
-  const actions = document.createElement('div');
-  actions.className = 'startup-row rules-actions';
-  const saveBtn = document.createElement('button');
-  saveBtn.className = 'btn primary small';
-  saveBtn.textContent = t('permissionsSave');
-  actions.appendChild(saveBtn);
-  form.appendChild(actions);
-
-  const showError = (msg: string): void => {
-    errEl.textContent = msg;
-    errEl.classList.remove('hidden');
+  const addSwitch = (labelKey: string, ruleKey: 'requireGitCheckpoint' | 'autoCheckpoint'): void => {
+    const row = document.createElement('label');
+    row.className = 'permissions-switch-row';
+    const text = document.createElement('span');
+    text.className = 'permissions-switch-label';
+    text.textContent = t(labelKey);
+    const control = document.createElement('span');
+    control.className = 'permissions-switch';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.setAttribute('role', 'switch');
+    cb.checked = rules[ruleKey] === true;
+    const track = document.createElement('span');
+    track.className = 'permissions-switch-track';
+    control.appendChild(cb);
+    control.appendChild(track);
+    row.appendChild(text);
+    row.appendChild(control);
+    cb.addEventListener('change', () => {
+      const v = cb.checked;
+      cb.disabled = true;
+      void window.nexusDesktop.updatePermissionsConfig({ safetyRules: { [ruleKey]: v } })
+        .then((res) => {
+          if (!res.ok) {
+            cb.checked = !v;
+            settingsMsg.textContent = `⚠️ ${res.error || t('permissionsSaveFailed')}`;
+          } else {
+            settingsMsg.textContent = '';
+          }
+        })
+        .catch((err: unknown) => {
+          cb.checked = !v;
+          settingsMsg.textContent = `⚠️ ${errText(err)}`;
+        })
+        .finally(() => {
+          cb.disabled = false;
+        });
+    });
+    list.appendChild(row);
   };
 
-  saveBtn.addEventListener('click', () => {
-    errEl.classList.add('hidden');
-    let rulesObj: Record<string, unknown>;
-    try {
-      const parsed = JSON.parse(safetyRules.value);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
-      rulesObj = parsed as Record<string, unknown>;
-    } catch {
-      showError(t('permissionsInvalidJson'));
-      return;
-    }
-    const patch: Record<string, unknown> = {
-      allowlist: permTextToArray(allowlist.value),
-      safePaths: permTextToArray(safePaths.value),
-      mcpAllowlist: permTextToArray(mcpAllowlist.value),
-      execPermission: execInput.value,
-      safetyRules: rulesObj,
-    };
-    saveBtn.disabled = true;
-    void window.nexusDesktop.updatePermissionsConfig(patch).then((res) => {
-      if (!res.ok) {
-        showError(res.code === 'config_web_open' ? t('permissionsConfigWebOpen') : (res.error || t('permissionsSaveFailed')));
-        return;
-      }
-      settingsMsg.textContent = t('permissionsSaved');
-    }).catch(() => {
-      showError(t('permissionsSaveFailed'));
-    }).finally(() => {
-      saveBtn.disabled = false;
-    });
-  });
+  addSwitch('permissionsRequireGitCheckpoint', 'requireGitCheckpoint');
+  addSwitch('permissionsAutoCheckpoint', 'autoCheckpoint');
+  card.appendChild(list);
+
+  target.appendChild(card);
 }
 
 /** Render a labeled checkbox settings row that persists immediately on change. */
@@ -9046,48 +8992,164 @@ function resourceStatusInfo(s: ResourceStateInfo): { key: string; cls: 'paused' 
 
 function buildResourceSection(container?: HTMLElement): void {
   const target = container || settingsBody;
+
+  const card = document.createElement('div');
+  card.className = 'settings-card sessions-card';
+
+  const head = document.createElement('div');
+  head.className = 'settings-card-head';
+  const headIcon = document.createElement('span');
+  headIcon.className = 'settings-card-icon';
+  headIcon.appendChild(iconEl('activity', 'icon icon-sm'));
   const title = document.createElement('div');
-  title.className = 'settings-section-title';
+  title.className = 'settings-card-title';
   title.textContent = t('resourceSection');
-  target.appendChild(title);
+  head.appendChild(headIcon);
+  head.appendChild(title);
+  card.appendChild(head);
 
-  buildToggle(t('monitorEnabledLabel'), t('monitorEnabledHint'), window.nexusDesktop.getMonitorEnabled(), (v) => {
-    return window.nexusDesktop.setMonitorEnabled(v);
-  }, target);
+  const list = document.createElement('div');
+  list.className = 'sessions-list';
+  card.appendChild(list);
 
-  target.appendChild(buildNumberRow(t('maxTabsLabel'), t('maxTabsHint'), 1, 20, window.nexusDesktop.getMaxTabs(), (v) => {
-    return window.nexusDesktop.setMaxTabs(v);
-  }));
+  const addRow = (labelText: string, hintText: string, control: HTMLElement): void => {
+    const row = document.createElement('div');
+    row.className = 'sessions-row';
+    const text = document.createElement('div');
+    text.className = 'sessions-row-text';
+    const label = document.createElement('div');
+    label.className = 'sessions-row-label';
+    label.textContent = labelText;
+    const hint = document.createElement('div');
+    hint.className = 'sessions-row-hint';
+    hint.textContent = hintText;
+    text.appendChild(label);
+    text.appendChild(hint);
+    row.appendChild(text);
+    row.appendChild(control);
+    list.appendChild(row);
+  };
 
-  buildToggle(t('lazyWorkerLabel'), t('lazyWorkerHint'), window.nexusDesktop.getLazyWorker(), (v) => {
-    return window.nexusDesktop.setLazyWorker(v);
-  }, target);
+  const makeSwitch = (
+    initial: Promise<boolean> | boolean,
+    onToggle: (v: boolean) => Promise<{ ok: boolean }>,
+  ): HTMLElement => {
+    const wrap = document.createElement('span');
+    wrap.className = 'permissions-switch sessions-switch';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.setAttribute('role', 'switch');
+    const track = document.createElement('span');
+    track.className = 'permissions-switch-track';
+    wrap.appendChild(cb);
+    wrap.appendChild(track);
+    Promise.resolve(initial).then((v) => { cb.checked = v === true; }).catch(() => {});
+    cb.addEventListener('change', () => {
+      const v = cb.checked;
+      cb.disabled = true;
+      Promise.resolve(onToggle(v))
+        .then((res) => {
+          if (res && res.ok === false) {
+            cb.checked = !v;
+            settingsMsg.textContent = `⚠️ ${t('permissionsSaveFailed')}`;
+          } else {
+            settingsMsg.textContent = '';
+          }
+        })
+        .catch((err: unknown) => {
+          cb.checked = !v;
+          settingsMsg.textContent = `⚠️ ${errText(err)}`;
+        })
+        .finally(() => {
+          cb.disabled = false;
+        });
+    });
+    return wrap;
+  };
+
+  const makeNumber = (
+    initial: Promise<number>,
+    min: number,
+    max: number,
+    onCommit: (v: number) => Promise<{ ok: boolean }>,
+  ): HTMLElement => {
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.className = 'sessions-number';
+    input.min = String(min);
+    input.max = String(max);
+    Promise.resolve(initial).then((v) => { input.value = String(v); }).catch(() => {});
+    input.addEventListener('change', () => {
+      const parsed = Number(input.value);
+      if (!Number.isFinite(parsed)) return;
+      const val = Math.max(min, Math.min(max, Math.round(parsed)));
+      input.value = String(val);
+      input.disabled = true;
+      Promise.resolve(onCommit(val))
+        .then((res) => {
+          if (res && res.ok === false) {
+            settingsMsg.textContent = `⚠️ ${t('permissionsSaveFailed')}`;
+          } else {
+            settingsMsg.textContent = '';
+          }
+        })
+        .catch((err: unknown) => {
+          settingsMsg.textContent = `⚠️ ${errText(err)}`;
+        })
+        .finally(() => {
+          input.disabled = false;
+        });
+    });
+    return input;
+  };
+
+  addRow(
+    t('monitorEnabledLabel'),
+    t('monitorEnabledHint'),
+    makeSwitch(window.nexusDesktop.getMonitorEnabled(), (v) => window.nexusDesktop.setMonitorEnabled(v)),
+  );
+
+  addRow(
+    t('maxTabsLabel'),
+    t('maxTabsHint'),
+    makeNumber(window.nexusDesktop.getMaxTabs(), 1, 20, (v) => window.nexusDesktop.setMaxTabs(v)),
+  );
+
+  addRow(
+    t('lazyWorkerLabel'),
+    t('lazyWorkerHint'),
+    makeSwitch(window.nexusDesktop.getLazyWorker(), (v) => window.nexusDesktop.setLazyWorker(v)),
+  );
 
   // Idle auto-collapse delay for the sidebar + file-browser panels (seconds).
-  target.appendChild(buildNumberRow(
+  addRow(
     t('panelIdleLabel'),
     t('panelIdleHint'),
-    5,
-    300,
-    window.nexusDesktop.getPanelIdleMs().then((ms) => Math.round(ms / 1000)),
-    (v) => {
-      applyPanelIdleMs(v * 1000);
-      return window.nexusDesktop.setPanelIdleMs(v * 1000);
-    },
-  ));
+    makeNumber(
+      window.nexusDesktop.getPanelIdleMs().then((ms) => Math.round(ms / 1000)),
+      5,
+      300,
+      (v) => {
+        applyPanelIdleMs(v * 1000);
+        return window.nexusDesktop.setPanelIdleMs(v * 1000);
+      },
+    ),
+  );
 
   // H2: how long a permission card may wait before it auto-denies (minutes,
   // 1–60; absent/invalid → the 10-minute default). Applies to the NEXT card.
-  target.appendChild(buildNumberRow(
+  addRow(
     t('permTimeoutLabel'),
     t('permTimeoutHint'),
-    1,
-    60,
-    window.nexusDesktop.getPermissionTimeoutMs().then((ms) => Math.round(ms / 60000)),
-    (v) => {
-      return window.nexusDesktop.setPermissionTimeoutMs(v * 60000);
-    },
-  ));
+    makeNumber(
+      window.nexusDesktop.getPermissionTimeoutMs().then((ms) => Math.round(ms / 60000)),
+      1,
+      60,
+      (v) => window.nexusDesktop.setPermissionTimeoutMs(v * 60000),
+    ),
+  );
+
+  target.appendChild(card);
 }
 
 /**
@@ -9099,6 +9161,7 @@ function buildSpendModeSection(container: HTMLElement): void {
   container.querySelector('#spend-mode-block')?.remove();
   const block = document.createElement('div');
   block.id = 'spend-mode-block';
+  block.className = 'settings-card spend-card';
 
   const MODES: Array<{ value: string; label: string }> = [
     { value: 'token', label: t('spendModeToken') },
@@ -9106,25 +9169,31 @@ function buildSpendModeSection(container: HTMLElement): void {
     { value: 'free', label: t('spendModeFree') },
   ];
 
+  const head = document.createElement('div');
+  head.className = 'settings-card-head';
+  const headIcon = document.createElement('span');
+  headIcon.className = 'settings-card-icon';
+  headIcon.appendChild(iconEl('wallet', 'icon icon-sm'));
   const title = document.createElement('div');
-  title.className = 'settings-section-title';
+  title.className = 'settings-card-title';
   title.textContent = t('spendMode');
-  block.appendChild(title);
+  head.appendChild(headIcon);
+  head.appendChild(title);
+  block.appendChild(head);
 
   const hint = document.createElement('div');
-  hint.className = 'startup-hint';
+  hint.className = 'startup-hint settings-card-hint';
   hint.textContent = t('spendModeHint');
   block.appendChild(hint);
 
   // Global default selector.
   const row = document.createElement('div');
-  row.className = 'startup-row';
-  const label = document.createElement('label');
-  label.className = 'startup-toggle';
-  const text = document.createElement('span');
-  text.textContent = t('spendGlobalDefault');
+  row.className = 'spend-default-row';
+  const label = document.createElement('span');
+  label.className = 'spend-default-label';
+  label.textContent = t('spendGlobalDefault');
   const sel = document.createElement('select');
-  sel.className = 'provider-field';
+  sel.className = 'spend-select';
   for (const m of MODES) {
     const opt = document.createElement('option');
     opt.value = m.value;
@@ -9134,46 +9203,43 @@ function buildSpendModeSection(container: HTMLElement): void {
   sel.addEventListener('change', () => {
     void window.nexusDesktop.setSpendModeDefault(sel.value).then(() => {
       settingsMsg.textContent = '';
-      if (sel.parentElement?.parentElement?.id === 'spend-mode-block') {
-        buildSpendModeSection(sel.parentElement.parentElement as HTMLElement);
-      }
+      buildSpendModeSection(container);
     });
   });
-  label.appendChild(text);
-  label.appendChild(sel);
   row.appendChild(label);
+  row.appendChild(sel);
   block.appendChild(row);
 
   // Per-provider memory.
   const list = document.createElement('div');
-  list.className = 'spend-providers';
+  list.className = 'spend-provider-list';
   block.appendChild(list);
+
+  container.appendChild(block);
 
   // Idle-thinking warning override: a per-tier threshold + a master
   // off-switch, persisted to desktop.json `spendMode` and applied on the next
-  // turn. Lives in the spend section because it is a spend-policy knob.
-  buildIdleThinkingBlock(block);
-
-  container.appendChild(block);
+  // turn. Lives below the spend card as its own card.
+  buildIdleThinkingBlock(container);
 
   void window.nexusDesktop.getSpendMode().then((st) => {
     sel.value = MODES.some((m) => m.value === st.default) ? st.default : 'token';
     const provs = Object.entries(st.providers ?? {});
     if (provs.length === 0) {
       const empty = document.createElement('div');
-      empty.className = 'startup-hint';
+      empty.className = 'spend-empty';
       empty.textContent = t('spendNoProviders');
       list.appendChild(empty);
       return;
     }
     for (const [name, entry] of provs) {
       const prow = document.createElement('div');
-      prow.className = 'startup-row spend-provider-row';
+      prow.className = 'spend-provider-row';
       const nameEl = document.createElement('span');
       nameEl.className = 'spend-provider-name';
       nameEl.textContent = name;
       const modeEl = document.createElement('span');
-      modeEl.className = 'spend-provider-mode';
+      modeEl.className = `spend-provider-mode mode-${entry.mode}`;
       modeEl.textContent = entry.mode;
       const clearBtn = document.createElement('button');
       clearBtn.className = 'spend-clear-btn';
@@ -9181,7 +9247,7 @@ function buildSpendModeSection(container: HTMLElement): void {
       clearBtn.addEventListener('click', () => {
         void window.nexusDesktop.setProviderSpendMode(name, entry.host ?? '', null).then(() => {
           prow.remove();
-          if (list.childElementCount === 0) buildSpendModeSection(block.parentElement as HTMLElement);
+          if (list.childElementCount === 0) buildSpendModeSection(container);
         });
       });
       prow.appendChild(nameEl);
@@ -9212,7 +9278,7 @@ async function buildStallWarnSection(container: HTMLElement): Promise<void> {
   head.className = 'settings-card-head';
   const headIcon = document.createElement('span');
   headIcon.className = 'settings-card-icon';
-  headIcon.appendChild(iconEl('sliders', 'icon icon-sm'));
+  headIcon.appendChild(iconEl('hourglass', 'icon icon-sm'));
   const title = document.createElement('div');
   title.className = 'settings-card-title';
   title.textContent = t('stallWarn');
@@ -9512,72 +9578,222 @@ async function buildProxySection(container: HTMLElement, providersList: Provider
  */
 function buildIdleThinkingBlock(container: HTMLElement): void {
   container.querySelector('#idle-thinking-block')?.remove();
-  const block = document.createElement('div');
-  block.id = 'idle-thinking-block';
 
-  // One input row per tier; a stored value is used, otherwise the tier default
-  // is shown (an unset tier has no override key yet, so the display is a hint
-  // only — the key is written only when the user actually changes the value).
-  const TIERS: Array<{ value: string; label: string; def: number }> = [
-    { value: 'token', label: t('spendModeToken'), def: 2500 },
-    { value: 'coding', label: t('spendModeCoding'), def: 4000 },
-    { value: 'free', label: t('spendModeFree'), def: 4000 },
+  // One card for all three tiers: header + single reset-all action, a master
+  // switch, then a compact slider + numeric value per tier.
+  const TIERS: Array<{ value: string; labelKey: string; def: number }> = [
+    { value: 'token', labelKey: 'idleThinkingTierToken', def: 2500 },
+    { value: 'coding', labelKey: 'idleThinkingTierCoding', def: 4000 },
+    { value: 'free', labelKey: 'idleThinkingTierFree', def: 4000 },
   ];
   // Keep in sync with shared/spend-policy MAX_IDLE_THINKING (the authoritative
   // clamp lives server-side; this is only the input's display ceiling).
   const MAX = 1_000_000;
+  const RANGE_MAX = 20_000;
 
   const cfgPromise = window.nexusDesktop.getIdleThinkingConfig();
 
-  const sub = document.createElement('div');
-  sub.className = 'settings-section-title';
-  sub.style.marginTop = '14px';
-  sub.textContent = t('idleThinkingSection');
-  block.appendChild(sub);
+  const block = document.createElement('div');
+  block.id = 'idle-thinking-block';
+  block.className = 'settings-card idle-thinking-card';
 
-  const tierInputs: Array<HTMLInputElement> = [];
-  const setInputsDisabled = (off: boolean): void => {
-    for (const el of tierInputs) el.disabled = off;
+  const head = document.createElement('div');
+  head.className = 'settings-card-head';
+  const headIcon = document.createElement('span');
+  headIcon.className = 'settings-card-icon';
+  headIcon.appendChild(iconEl('timer', 'icon icon-sm'));
+  const title = document.createElement('div');
+  title.className = 'settings-card-title';
+  title.textContent = t('idleThinkingSection');
+  const resetAll = document.createElement('button');
+  resetAll.className = 'idle-reset-btn';
+  resetAll.textContent = t('idleThinkingReset');
+  resetAll.title = t('idleThinkingResetAllTitle');
+  head.appendChild(headIcon);
+  head.appendChild(title);
+  head.appendChild(resetAll);
+  block.appendChild(head);
+
+  const masterRow = document.createElement('label');
+  masterRow.className = 'idle-master-row';
+  const masterText = document.createElement('span');
+  masterText.className = 'idle-master-label';
+  masterText.textContent = t('idleThinkingMaster');
+  const switchWrap = document.createElement('span');
+  switchWrap.className = 'permissions-switch';
+  const masterCb = document.createElement('input');
+  masterCb.type = 'checkbox';
+  masterCb.setAttribute('role', 'switch');
+  const masterTrack = document.createElement('span');
+  masterTrack.className = 'permissions-switch-track';
+  switchWrap.appendChild(masterCb);
+  switchWrap.appendChild(masterTrack);
+  masterRow.appendChild(masterText);
+  masterRow.appendChild(switchWrap);
+  block.appendChild(masterRow);
+
+  const hint = document.createElement('div');
+  hint.className = 'startup-hint idle-thinking-hint';
+  hint.textContent = t('idleThinkingTiersHint');
+  block.appendChild(hint);
+
+  const list = document.createElement('div');
+  list.className = 'idle-tier-list';
+  block.appendChild(list);
+
+  const tierControls: Array<{ range: HTMLInputElement; num: HTMLInputElement; def: number }> = [];
+  const setControlsDisabled = (off: boolean): void => {
+    for (const c of tierControls) {
+      c.range.disabled = off;
+      c.num.disabled = off;
+    }
+    block.classList.toggle('is-off', off);
   };
-  void cfgPromise.then((c) => setInputsDisabled(!c.enabled));
 
-  buildToggle(
-    t('idleThinkingMaster'),
-    t('idleThinkingMasterHint'),
-    cfgPromise.then((c) => c.enabled),
-    (v) =>
-      window.nexusDesktop
-        .setIdleWarningEnabled(v)
-        .then(() => {
-          setInputsDisabled(!v);
-        }),
-    block,
-  );
+  const syncRangeFill = (range: HTMLInputElement): void => {
+    const min = Number(range.min) || 0;
+    const max = Number(range.max) || 1;
+    const v = Number(range.value) || 0;
+    const pct = max > min ? ((v - min) / (max - min)) * 100 : 0;
+    range.style.setProperty('--fill', `${Math.max(0, Math.min(100, pct))}%`);
+  };
+
+  const saveTier = (tierValue: string, val: number): void => {
+    void window.nexusDesktop.setIdleThinkingPerTier(tierValue, val)
+      .then((res) => {
+        if (!res.ok) settingsMsg.textContent = `⚠️ ${t('permissionsSaveFailed')}`;
+        else settingsMsg.textContent = '';
+      })
+      .catch((err: unknown) => {
+        settingsMsg.textContent = `⚠️ ${errText(err)}`;
+      });
+  };
 
   for (const tier of TIERS) {
-    const row = buildNumberRow(
-      `${t('idleThinkingTier')} (${tier.label})`,
-      t('idleThinkingTierHint'),
-      0,
-      MAX,
-      cfgPromise.then((c) => c.perTier[tier.value] ?? tier.def),
-      (v) => window.nexusDesktop.setIdleThinkingPerTier(tier.value, v),
-    );
-    const input = row.querySelector('input') as HTMLInputElement | null;
-    if (input) tierInputs.push(input);
-    // "Reset to default" clears this tier's override key (back to the tier
-    // default) and re-seeds the input to that default.
-    const reset = document.createElement('button');
-    reset.className = 'spend-clear-btn';
-    reset.textContent = t('idleThinkingReset');
-    reset.addEventListener('click', () => {
-      void window.nexusDesktop.setIdleThinkingPerTier(tier.value, null).then(() => {
-        if (input) input.value = String(tier.def);
-      });
+    const row = document.createElement('div');
+    row.className = 'idle-tier-row';
+    const top = document.createElement('div');
+    top.className = 'idle-tier-top';
+    const label = document.createElement('span');
+    label.className = 'idle-tier-label';
+    label.textContent = t(tier.labelKey);
+    const unit = document.createElement('span');
+    unit.className = 'idle-tier-unit';
+    unit.textContent = 'tokens';
+    const num = document.createElement('input');
+    num.type = 'number';
+    num.className = 'idle-tier-number';
+    num.min = '0';
+    num.max = String(MAX);
+    num.step = '100';
+    const range = document.createElement('input');
+    range.type = 'range';
+    range.className = 'idle-tier-range';
+    range.min = '0';
+    range.max = String(RANGE_MAX);
+    range.step = '100';
+    top.appendChild(label);
+    top.appendChild(num);
+    top.appendChild(unit);
+    row.appendChild(top);
+    row.appendChild(range);
+    list.appendChild(row);
+    tierControls.push({ range, num, def: tier.def });
+
+    const applyValue = (raw: number, syncNum: boolean, syncRange: boolean): number => {
+      const val = Math.max(0, Math.min(MAX, Math.round(raw)));
+      if (syncNum) num.value = String(val);
+      if (syncRange) {
+        // Grow the slider ceiling when an explicit value exceeds the default
+        // display range so the thumb always reflects the stored value.
+        if (val > RANGE_MAX) range.max = String(Math.ceil(val / 1000) * 1000);
+        else range.max = String(RANGE_MAX);
+        range.value = String(Math.min(val, Number(range.max)));
+        syncRangeFill(range);
+      }
+      return val;
+    };
+
+    range.addEventListener('input', () => {
+      const val = applyValue(Number(range.value), true, false);
+      syncRangeFill(range);
+      num.value = String(val);
     });
-    row.appendChild(reset);
-    block.appendChild(row);
+    range.addEventListener('change', () => {
+      const val = applyValue(Number(range.value), true, true);
+      saveTier(tier.value, val);
+    });
+    num.addEventListener('change', () => {
+      const parsed = Number(num.value);
+      if (!Number.isFinite(parsed)) {
+        num.value = String(tier.def);
+        applyValue(tier.def, true, true);
+        return;
+      }
+      const val = applyValue(parsed, true, true);
+      saveTier(tier.value, val);
+    });
+
+    void cfgPromise.then((c) => {
+      const initial = c.perTier[tier.value] ?? tier.def;
+      applyValue(initial, true, true);
+    }).catch(() => {
+      applyValue(tier.def, true, true);
+    });
   }
+
+  masterCb.addEventListener('change', () => {
+    const v = masterCb.checked;
+    masterCb.disabled = true;
+    void window.nexusDesktop.setIdleWarningEnabled(v)
+      .then((res) => {
+        if (!res.ok) {
+          masterCb.checked = !v;
+          settingsMsg.textContent = `⚠️ ${t('permissionsSaveFailed')}`;
+          return;
+        }
+        setControlsDisabled(!v);
+        settingsMsg.textContent = '';
+      })
+      .catch((err: unknown) => {
+        masterCb.checked = !v;
+        settingsMsg.textContent = `⚠️ ${errText(err)}`;
+      })
+      .finally(() => {
+        masterCb.disabled = false;
+      });
+  });
+
+  resetAll.addEventListener('click', () => {
+    resetAll.disabled = true;
+    void Promise.all(TIERS.map((tier) => window.nexusDesktop.setIdleThinkingPerTier(tier.value, null)))
+      .then((results) => {
+        if (results.some((r) => !r.ok)) {
+          settingsMsg.textContent = `⚠️ ${t('permissionsSaveFailed')}`;
+          return;
+        }
+        TIERS.forEach((tier, i) => {
+          const c = tierControls[i];
+          if (!c) return;
+          c.num.value = String(tier.def);
+          c.range.max = String(RANGE_MAX);
+          c.range.value = String(tier.def);
+          syncRangeFill(c.range);
+        });
+        settingsMsg.textContent = '';
+      })
+      .catch((err: unknown) => {
+        settingsMsg.textContent = `⚠️ ${errText(err)}`;
+      })
+      .finally(() => {
+        resetAll.disabled = false;
+      });
+  });
+
+  void cfgPromise.then((c) => {
+    masterCb.checked = c.enabled;
+    setControlsDisabled(!c.enabled);
+  }).catch(() => {});
 
   container.appendChild(block);
 }

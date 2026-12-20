@@ -573,8 +573,9 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   // Grouped settings tabs (5-tab nav): labels for the tab rail itself.
   navGroupModel: { 'zh-CN': '模型', en: 'Models' },
   navGroupGeneral: { 'zh-CN': '通用', en: 'General' },
+  navGroupSessions: { 'zh-CN': '会话', en: 'Sessions' },
   navGroupSecurity: { 'zh-CN': '安全', en: 'Security' },
-  navGroupResources: { 'zh-CN': '资源', en: 'Resources' },
+  navGroupPlugins: { 'zh-CN': '插件', en: 'Plugins' },
   navGroupUpdate: { 'zh-CN': '更新', en: 'Updates' },
   settingsNavAria: { 'zh-CN': '设置导航', en: 'Settings navigation' },
   inputRowsLabel: { 'zh-CN': '输入框行数', en: 'Input box rows' },
@@ -625,11 +626,10 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   // Native packages — desktop-owned installers (pdf-qa first). No CLI/
   // CATALOG involvement: the whole install + toggle lives here so a
   // CLI-agnostic desktop user can enable PDF visual QA without the coder CLI.
-  nativePackagesSection: { 'zh-CN': '原生包', en: 'Native Packages' },
+  nativePackagesSection: { 'zh-CN': '插件', en: 'Plugins' },
   nativePackagesHint: {
-    'zh-CN':
-      '原生包是桌面端自持安装的扩展能力，一键安装、无需 CLI / npm。安装后 render_inspect 等工具即可用它。',
-    en: 'Native packages are desktop-owned extension capabilities: one-click install, no CLI / npm required. Once installed, tools like render_inspect can use them.',
+    'zh-CN': '桌面端扩展能力，一键安装，无需 CLI / npm。',
+    en: 'Desktop-owned extensions — one-click install, no CLI / npm.',
   },
   pdfQaLabel: { 'zh-CN': 'PDF 视觉 QA（pdf-qa）', en: 'PDF visual QA (pdf-qa)' },
   pdfQaHint: {
@@ -665,8 +665,8 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   // ── One-click MCP catalog + marketplace skills/plugins ──
   mcpCatalogTitle: { 'zh-CN': 'MCP 目录（一键安装）', en: 'MCP catalog (one-click install)' },
   mcpCatalogHint: {
-    'zh-CN': '核心内置 MCP 服务器目录。安装会写入 ~/.nexus/config.json 并自动连接，无需重启。',
-    en: 'Built-in MCP server catalog. Installing writes ~/.nexus/config.json and connects the server live — no restart needed.',
+    'zh-CN': '内置 MCP 目录，一键安装并自动连接。',
+    en: 'Built-in MCP catalog — one-click install and live connect.',
   },
   mcpCatalogKind: { 'zh-CN': 'MCP', en: 'MCP' },
   mcpCatalogInstalled: { 'zh-CN': '已安装', en: 'Installed' },
@@ -677,8 +677,8 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   mcpCatalogListFailed: { 'zh-CN': '无法列出 MCP 目录：', en: 'Could not list MCP catalog: ' },
   marketplaceTitle: { 'zh-CN': '技能 / 插件市场（name@marketplace）', en: 'Skill / plugin marketplaces (name@marketplace)' },
   marketplaceHint: {
-    'zh-CN': '已注册市场里的技能与插件，安装后写入 ~/.nexus/native/plugins/。自由安装框仅支持已注册市场（新市场可用下方「注册市场」添加）；未列出的条目可按 名称@市场 语法安装。',
-    en: 'Skills & plugins from registered marketplaces, installed into ~/.nexus/native/plugins/. The free-form input only accepts registered markets (register new ones below); unlisted entries can be installed with the name@marketplace syntax.',
+    'zh-CN': '已注册市场的技能与插件，安装到 ~/.nexus/native/plugins/。',
+    en: 'Skills & plugins from registered markets, installed to ~/.nexus/native/plugins/.',
   },
   marketplaceSpecPlaceholder: {
     'zh-CN': '如 git@anthropics 或 filesystem（仅支持已注册市场）',
@@ -719,30 +719,11 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
     en: 'Writes .docx / .pptx / .pdf: powers docx.write / pptx.write / pdf.write. Shared core package (also installable via CLI).',
   },
 
-  // T1-4 security & permissions settings.
+  // T1-4 security & permissions settings (switch-style rules only).
   permissionsSection: { 'zh-CN': '安全与权限', en: 'Security & Permissions' },
-  permissionsModeHint: {
-    'zh-CN': '此处编辑全局权限配置（~/.nexus/config.json 的 permissions 子树），保存后下次工具调用生效；只修改权限，不影响 Provider / MCP / 技能等其它配置。',
-    en: 'Edit the global permission config here (the permissions subtree of ~/.nexus/config.json); changes take effect on the next tool call. Only permissions are touched — providers, MCP, skills and other config are left intact.',
-  },
-  permissionsGlobalMode: { 'zh-CN': '全局模式（只读）', en: 'Global mode (read-only)' },
-  permissionsSessionModeNote: {
-    'zh-CN': '输入框旁的会话级模式选择器只影响当前会话，不修改此处的全局配置。',
-    en: 'The per-session mode selector next to the composer affects only the current session; it does not change the global config here.',
-  },
-  permissionsPathBoundaryNote: {
-    'zh-CN': '授权路径请指向具体项目目录（例如 C:\\agent_test），不要授权磁盘根目录（例如 C:\\）。切换 basic / prompt / auto / unattended 只改变授权方式，不会改变路径边界；越界写入仍会被安全门拒绝。',
-    en: 'Grant a specific project directory (e.g. C:\\agent_test), never a drive root (e.g. C:\\). Switching basic / prompt / auto / unattended only changes how tools are authorized — it does not change the path boundary; out-of-root writes stay denied.',
-  },
-  permissionsMcpAllowlist: { 'zh-CN': 'MCP 白名单（每行一个 mcp:<server> 或工具名）', en: 'MCP allowlist (one mcp:<server> or tool name per line)' },
-  permissionsAllowlist: { 'zh-CN': '工具白名单（每行一个工具名，或 *）', en: 'Tool allowlist (one tool name per line, or *)' },
-  permissionsExecPermission: { 'zh-CN': 'Exec 模式', en: 'Exec mode' },
-  permissionsSafePaths: { 'zh-CN': 'Exec 安全路径（每行一个目录）', en: 'Exec safe paths (one directory per line)' },
-  permissionsSafetyRules: { 'zh-CN': '安全规则（JSON）', en: 'Safety rules (JSON)' },
-  permissionsSave: { 'zh-CN': '保存权限配置', en: 'Save permissions' },
-  permissionsSaved: { 'zh-CN': '已保存，下次工具调用生效', en: 'Saved — takes effect on the next tool call' },
-  permissionsInvalidJson: { 'zh-CN': '安全规则不是合法 JSON 对象，请修正后再保存', en: 'Safety rules is not a valid JSON object — fix it before saving' },
-  permissionsConfigWebOpen: { 'zh-CN': '请先关闭配置网页再保存', en: 'Please close the config web UI before saving' },
+  permissionsGlobalMode: { 'zh-CN': '全局模式', en: 'Global mode' },
+  permissionsRequireGitCheckpoint: { 'zh-CN': '操作前需要 Git 检查点', en: 'Require Git checkpoint before risky actions' },
+  permissionsAutoCheckpoint: { 'zh-CN': '自动创建 Git 检查点', en: 'Auto-create Git checkpoint' },
   permissionsSaveFailed: { 'zh-CN': '保存失败', en: 'Failed to save' },
 
   rulesSection: { 'zh-CN': '全局规则', en: 'Rules' },
@@ -1184,8 +1165,8 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   // Spend mode (消费模式) — sidebar chip + settings section + suggestion chip.
   spendMode: { 'zh-CN': '消费模式', en: 'Spend Mode' },
   spendModeHint: {
-    'zh-CN': '控制 harness 的空转 / 限速 / 扇出策略。全局默认 + 每个 provider 的记忆；会话内可用 /billing 切换。',
-    en: 'Paces the harness (idle / RPM / fan-out). Global default + per-provider memory; switch in-session with /billing.',
+    'zh-CN': '全局默认与各 provider 的记忆；会话内可用 /billing 切换。',
+    en: 'Global default + per-provider memory; switch in-session with /billing.',
   },
   spendGlobalDefault: { 'zh-CN': '全局默认', en: 'Global default' },
   spendModeToken: { 'zh-CN': 'Token（按量，省额度）', en: 'Token (metered)' },
@@ -1277,11 +1258,15 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
     en: 'When off, the idle-thinking reminder is suppressed for every tier; the loop guard still fires.',
   },
   idleThinkingTier: { 'zh-CN': '空闲阈值', en: 'Idle threshold' },
-  idleThinkingTierHint: {
-    'zh-CN': '该档空闲思考阈值（token）；0 = 该档关闭。缺省：token 2500 / coding·free 4000。',
-    en: 'This tier\'s idle-thinking threshold (tokens); 0 = off for the tier. Defaults: token 2500 / coding·free 4000.',
+  idleThinkingTierToken: { 'zh-CN': 'Token（按量）', en: 'Token (metered)' },
+  idleThinkingTierCoding: { 'zh-CN': 'Coding Plan（包月）', en: 'Coding plan (subscription)' },
+  idleThinkingTierFree: { 'zh-CN': 'Free（免费 / 本地）', en: 'Free (free tier / local)' },
+  idleThinkingTiersHint: {
+    'zh-CN': '拖动滑块调整阈值；0 = 该档关闭。默认 token 2500 / coding·free 4000。',
+    en: 'Drag to adjust the threshold; 0 disables the tier. Defaults: token 2500 / coding·free 4000.',
   },
   idleThinkingReset: { 'zh-CN': '恢复默认', en: 'Reset' },
+  idleThinkingResetAllTitle: { 'zh-CN': '将三档阈值恢复为默认值', en: 'Reset all three tiers to defaults' },
 
   // Rate-limit status chips in the session-info panel (RPM row + toast).
   rateBackoff: { 'zh-CN': '退避中', en: 'Backoff' },
