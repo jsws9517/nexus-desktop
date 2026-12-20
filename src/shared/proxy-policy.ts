@@ -47,14 +47,20 @@ export interface ParsedProxy {
  * Parse a proxy URL. Only `http://` and `https://` egress proxies are supported
  * (anything else — socks, garbage, missing port>65535 — yields null so the
  * provider simply stays DIRECT instead of breaking).
+ *
+ * Scheme-less entries default to `http://`: `127.0.0.1:7890`,
+ * `localhost:10809`, `user:pass@host:1080` — the way v2rayN / Clash / hand-
+ * typed endpoints are usually written. An explicit different scheme
+ * (`socks5://...`) is left untouched and rejected below.
  */
 export function parseProxyUrl(raw: unknown): ParsedProxy | null {
   if (typeof raw !== 'string') return null;
   const s = raw.trim();
   if (!s) return null;
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s) ? s : `http://${s}`;
   let u: URL;
   try {
-    u = new URL(s);
+    u = new URL(withScheme);
   } catch {
     return null;
   }

@@ -1199,12 +1199,12 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   proxySection: { 'zh-CN': '模型出口代理', en: 'Model egress proxy' },
   proxyHint: {
     'zh-CN':
-      '直连模型供应商不稳定时，可勾选指定供应商，让其模型请求经 HTTP(S) 代理发出（CONNECT 隧道，零新增依赖）。保存后下次请求即生效，无需重启；未勾选的供应商保持直连。本地回环地址（127.0.0.1 等）不会被代理。',
+      '直连模型供应商不稳定时，可勾选指定供应商，让其模型请求经 HTTP(S) 代理发出（CONNECT 隧道，零新增依赖）。保存后下次请求即生效，无需重启；未勾选的供应商保持直连。本地回环地址（127.0.0.1 等）不会被代理。地址可省略 http://（默认按 http 处理）。',
     en:
-      'When a provider is unreachable directly, tick its box to tunnel its model requests through an HTTP(S) proxy (CONNECT, zero new dependencies). Applies from the NEXT request — no restart; unselected providers stay direct. Loopback hosts (127.0.0.1, ...) are never proxied.',
+      'When a provider is unreachable directly, tick its box to tunnel its model requests through an HTTP(S) proxy (CONNECT, zero new dependencies). Applies from the NEXT request — no restart; unselected providers stay direct. Loopback hosts (127.0.0.1, ...) are never proxied. The URL may omit http:// (defaults to http).',
   },
-  proxyUrlLabel: { 'zh-CN': '默认代理地址（http:// 或 https://）', en: 'Default proxy URL (http:// or https://)' },
-  proxyUrlPlaceholder: { 'zh-CN': 'http://127.0.0.1:7890', en: 'http://127.0.0.1:7890' },
+  proxyUrlLabel: { 'zh-CN': '默认代理地址（可省略 http://）', en: 'Default proxy URL (http:// optional)' },
+  proxyUrlPlaceholder: { 'zh-CN': '127.0.0.1:7890', en: '127.0.0.1:7890' },
   proxySaved: {
     'zh-CN': '已保存，所选供应商从下次请求起走代理',
     en: 'Saved; selected providers route through the proxy from the next request',

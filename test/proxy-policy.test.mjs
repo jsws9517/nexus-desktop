@@ -63,6 +63,19 @@ test('parseProxyUrl: unsupported or garbage URLs yield null (provider stays dire
   assert.equal(parseProxyUrl({}), null);
 });
 
+test('parseProxyUrl: scheme-less entries default to http:// (v2rayN-style input)', () => {
+  assert.deepEqual(parseProxyUrl('127.0.0.1:7890'), { host: '127.0.0.1', port: 7890, secure: false });
+  assert.deepEqual(parseProxyUrl('localhost:10809'), { host: 'localhost', port: 10809, secure: false });
+  const withAuth = parseProxyUrl('user:pass@127.0.0.1:1080');
+  assert.equal(withAuth.host, '127.0.0.1');
+  assert.equal(withAuth.port, 1080);
+  assert.equal(withAuth.user, 'user');
+  assert.equal(withAuth.pass, 'pass');
+  // Explicit schemes are never rewritten: https stays TLS, socks stays rejected.
+  assert.equal(parseProxyUrl('https://127.0.0.1:7890').secure, true);
+  assert.equal(parseProxyUrl('HTTP://127.0.0.1:7890').secure, false);
+});
+
 // ===========================================================================
 // normalizeModelProxy: raw desktop.json section -> validated config
 // ===========================================================================
@@ -118,7 +131,7 @@ test('normalizeModelProxy: no valid effective proxy anywhere -> null', () => {
   assert.equal(normalizeModelProxy({ providers: { p: 'not a url' } }), null);
   assert.equal(
     normalizeModelProxy({
-      url: 'garbage',
+      url: 'socks5://x:1', // unsupported scheme: the `true` entry falls back to it
       providers: { a: true, b: 'also garbage' },
     }),
     null,
@@ -132,11 +145,12 @@ test('normalizeModelProxy: no valid effective proxy anywhere -> null', () => {
 test('proxyUrlFor: true -> default url, string -> own url, unknown provider -> null', () => {
   const cfg = {
     url: 'http://127.0.0.1:7890',
-    providers: { a: true, b: 'http://10.0.0.5:1080', c: 'nope' },
+    providers: { a: true, b: 'http://10.0.0.5:1080', c: 'socks5://nope:1', d: '10.0.0.9:3128' },
   };
   assert.equal(proxyUrlFor(cfg, 'a'), 'http://127.0.0.1:7890');
   assert.equal(proxyUrlFor(cfg, 'b'), 'http://10.0.0.5:1080');
   assert.equal(proxyUrlFor(cfg, 'c'), null, 'invalid effective url');
+  assert.equal(proxyUrlFor(cfg, 'd'), '10.0.0.9:3128', 'scheme-less stays raw and is valid');
   assert.equal(proxyUrlFor(cfg, 'zzz'), null, 'unselected provider');
 });
 

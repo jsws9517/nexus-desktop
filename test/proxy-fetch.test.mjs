@@ -213,16 +213,22 @@ installProxyFetch();
     targetHits === hitsBefore,
     `targetHits=${targetHits} (expect unchanged ${hitsBefore})`,
   );
-  // restore: keep only the live proxy for testllm
+  // restore: keep only the live proxy for testllm — scheme-less on purpose:
+  // the settings UI accepts "127.0.0.1:7890" and it must default to http://.
+  const connectsBefore = connects.length;
   fs.writeFileSync(
     path.join(sandbox, 'desktop.json'),
     JSON.stringify({
-      proxy: { url: `http://127.0.0.1:${PROXY_PORT}`, providers: { testllm: true } },
+      proxy: { url: `127.0.0.1:${PROXY_PORT}`, providers: { testllm: true } },
     }),
   );
   // no explicit refresh: the wrapper's mtime check must pick this up
   const res = await fetch(`http://0.0.0.0:${PORT}/v1/after-mtime-bump`);
-  check('mtime bump re-routes without RPC', res.status === 200);
+  check(
+    'mtime bump + scheme-less URL re-routes without RPC',
+    res.status === 200 && connects.length === connectsBefore + 1,
+    `status=${res.status} connects=${connects.length} (expect ${connectsBefore + 1})`,
+  );
 }
 
 // 6) clear the proxy section => everything direct again (mtime) ---------------
