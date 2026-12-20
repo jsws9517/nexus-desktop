@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, Notification, Tray } from 'electron';
+import { app, BrowserWindow, Menu, nativeImage, nativeTheme, Notification, Tray } from 'electron';
 import { createRequire } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -72,18 +72,13 @@ function logf(msg: string): void {
 // lock also guarantees automations are not double-triggered.
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
-  // Never exit silently: the installed build (`C:\Program Files\nexus`) and a
-  // `npm run start` dev build share this same userData dir, so they contend for
-  // ONE single-instance lock. A tray-resident installed instance used to swallow
-  // every dev launch with exit code 0 and zero output (logging starts later),
-   // which reads as "the app won't open after a build". Say what happened, and hand focus to the
-  // instance that owns the lock (it gets `second-instance`).
-  const msg =
-    'Another nexus-desktop instance already owns this data directory, so this launch exited.\n\n' +
-    `Data dir: ${app.getPath('userData')}\n` +
-    'Switch to the running window, or quit it first (including the tray icon) and launch again.';
+  // No alert: the owning instance receives `second-instance` and focuses its
+  // existing window (showMainWindow restores/shows it), so this launch just
+  // exits quietly and hands focus over to the already-running instance. The
+  // warn keeps a log trace — an installed build and a dev build share the same
+  // userData dir, so a dev launch can look like "the app won't open" when a
+  // tray-resident installed instance is actually running.
   logger.warn('single-instance lock busy; handing off to the existing instance');
-  dialog.showErrorBox('nexus-desktop is already running', msg);
   app.quit();
 } else {
   app.on('second-instance', () => {
