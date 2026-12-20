@@ -9316,32 +9316,46 @@ async function buildProxySection(container: HTMLElement, providersList: Provider
   container.querySelector('#proxy-block')?.remove();
   const block = document.createElement('div');
   block.id = 'proxy-block';
+  block.className = 'proxy-block';
 
+  // Header: icon + title + live status pill (how many providers are active).
+  const head = document.createElement('div');
+  head.className = 'proxy-head';
+  const headIcon = document.createElement('span');
+  headIcon.className = 'proxy-head-icon';
+  headIcon.appendChild(iconEl('route', 'icon icon-sm'));
   const title = document.createElement('div');
-  title.className = 'settings-section-title';
+  title.className = 'proxy-title';
   title.textContent = t('proxySection');
-  block.appendChild(title);
+  const badge = document.createElement('span');
+  badge.className = 'proxy-badge';
+  head.appendChild(headIcon);
+  head.appendChild(title);
+  head.appendChild(badge);
+  block.appendChild(head);
 
   const hint = document.createElement('div');
-  hint.className = 'startup-hint';
+  hint.className = 'startup-hint proxy-hint';
   hint.textContent = t('proxyHint');
   block.appendChild(hint);
 
-  // Default proxy URL row: label + text input, persisted on change.
-  const urlRow = document.createElement('div');
-  urlRow.className = 'startup-row';
+  // Default proxy URL: label above a full-width field (its own inset group).
+  const field = document.createElement('div');
+  field.className = 'proxy-url-field';
   const urlLabel = document.createElement('label');
-  urlLabel.className = 'startup-toggle';
-  const urlText = document.createElement('span');
-  urlText.textContent = t('proxyUrlLabel');
+  urlLabel.className = 'proxy-url-label';
+  urlLabel.htmlFor = 'proxy-url-input';
+  urlLabel.textContent = t('proxyUrlLabel');
   const urlInput = document.createElement('input');
+  urlInput.id = 'proxy-url-input';
   urlInput.type = 'text';
-  urlInput.className = 'provider-field';
+  urlInput.className = 'proxy-url-input';
   urlInput.placeholder = t('proxyUrlPlaceholder');
-  urlLabel.appendChild(urlText);
-  urlLabel.appendChild(urlInput);
-  urlRow.appendChild(urlLabel);
-  block.appendChild(urlRow);
+  urlInput.spellcheck = false;
+  urlInput.autocomplete = 'off';
+  field.appendChild(urlLabel);
+  field.appendChild(urlInput);
+  block.appendChild(field);
 
   // Live validation hint. A scheme-less URL is valid (defaults to http://),
   // but non-HTTP(S) schemes (socks5://, vmess://, ...) are not supported —
@@ -9364,19 +9378,45 @@ async function buildProxySection(container: HTMLElement, providersList: Provider
     urlHint.textContent = msg ?? '';
     urlHint.hidden = msg === null;
   };
-  urlInput.addEventListener('input', refreshUrlHint);
 
-  // Per-provider checkbox rows.
+  // Provider selection: caption + bordered list; checked rows get an accent
+  // rail so the chosen set reads as one block.
+  const listHead = document.createElement('div');
+  listHead.className = 'proxy-list-head';
+  listHead.textContent = t('proxyProvidersLabel');
+  block.appendChild(listHead);
+
   const list = document.createElement('div');
   list.className = 'proxy-providers';
-  const rowByName = new Map<string, { checkbox: HTMLInputElement }>();
+  const rowByName = new Map<string, { checkbox: HTMLInputElement; row: HTMLElement }>();
+  /** Per-provider custom proxy URLs present in the stored config (hand-edited
+   *  desktop.json); the UI only writes `true` overrides. */
+  let customUrls: Record<string, string> = {};
+
+  const activeCount = (): number => {
+    const def = urlInput.value.trim();
+    const defOk = parseProxyUrl(def) !== null;
+    let n = 0;
+    for (const [name, entry] of rowByName) {
+      if (!entry.checkbox.checked) continue;
+      const custom = customUrls[name];
+      if (custom ? parseProxyUrl(custom) !== null : defOk) n += 1;
+    }
+    return n;
+  };
+  const refreshBadge = (): void => {
+    const n = activeCount();
+    badge.classList.toggle('on', n > 0);
+    badge.textContent = n > 0 ? t('proxyBadgeOn', { n }) : t('proxyBadgeOff');
+  };
+
   for (const p of providersList) {
     const row = document.createElement('label');
-    row.className = 'startup-toggle proxy-provider-row';
+    row.className = 'proxy-provider-row';
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     const name = document.createElement('span');
-    name.className = 'spend-provider-name';
+    name.className = 'proxy-provider-name';
     name.textContent = p.name;
     row.appendChild(cb);
     row.appendChild(name);
@@ -9388,6 +9428,8 @@ async function buildProxySection(container: HTMLElement, providersList: Provider
       row.appendChild(host);
     }
     cb.addEventListener('change', () => {
+      row.classList.toggle('checked', cb.checked);
+      refreshBadge();
       const providers: Record<string, string | true> = {};
       for (const [n, entry] of rowByName) {
         if (entry.checkbox.checked) providers[n] = true;
@@ -9395,9 +9437,14 @@ async function buildProxySection(container: HTMLElement, providersList: Provider
       void persist(providers);
     });
     list.appendChild(row);
-    rowByName.set(p.name, { checkbox: cb });
+    rowByName.set(p.name, { checkbox: cb, row });
   }
   block.appendChild(list);
+
+  urlInput.addEventListener('input', () => {
+    refreshUrlHint();
+    refreshBadge();
+  });
 
   // Load the persisted section, then reflect it in the UI. Bailing when the
   // block was already replaced (rebuild) keeps a slow getProxy() from writing
@@ -9405,10 +9452,16 @@ async function buildProxySection(container: HTMLElement, providersList: Provider
   void window.nexusDesktop.getProxy().then((cfg) => {
     if (!block.isConnected) return;
     urlInput.value = cfg.url || '';
+    customUrls = {};
+    for (const [name, val] of Object.entries(cfg.providers ?? {})) {
+      if (typeof val === 'string' && val.trim()) customUrls[name] = val;
+    }
     refreshUrlHint();
     for (const [name, entry] of rowByName) {
       entry.checkbox.checked = cfg.providers?.[name] !== undefined;
+      entry.row.classList.toggle('checked', entry.checkbox.checked);
     }
+    refreshBadge();
   }).catch(() => {});
 
   async function persist(providers: Record<string, string | true>): Promise<void> {
@@ -9416,7 +9469,9 @@ async function buildProxySection(container: HTMLElement, providersList: Provider
       url: urlInput.value.trim(),
       providers,
     }).catch(() => ({ ok: false } as { ok: boolean }));
+    if (r.ok) customUrls = {}; // every checked provider is saved as `true`
     refreshUrlHint();
+    refreshBadge();
     if (!r.ok) settingsMsg.textContent = t('proxyInvalid');
     else if (urlProblem(urlInput.value)) settingsMsg.textContent = t('proxySavedInert');
     else settingsMsg.textContent = t('proxySaved');
@@ -9430,6 +9485,7 @@ async function buildProxySection(container: HTMLElement, providersList: Provider
     void persist(providers);
   });
 
+  refreshBadge();
   container.appendChild(block);
 }
 

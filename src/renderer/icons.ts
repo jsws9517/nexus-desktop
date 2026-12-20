@@ -52,6 +52,9 @@ const ICONS = {
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 8h.01M11 12h1v4h1"/>',
   // Two arrows pointing inward — the compact-context action in the composer.
   compress: '<path d="M8 7 3 12l5 5M3 12h6M16 7l5 5-5 5M21 12h-6"/>',
+  // Route — two nodes on a curved path (egress proxy card).
+  route:
+    '<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>',
 } as const;
 
 export type IconName = keyof typeof ICONS;
