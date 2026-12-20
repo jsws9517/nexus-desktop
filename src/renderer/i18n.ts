@@ -437,6 +437,15 @@ ragReasonError: { 'zh-CN': '提取失败', en: 'extraction failed' },
   manualSpecified: { 'zh-CN': '── 全量清单 ──', en: '── full list ──' },
   projectDir: { 'zh-CN': '📁 项目目录: {cwd}', en: '📁 Project directory: {cwd}' },
   advancedConfig: { 'zh-CN': '打开完整配置', en: 'Open full config' },
+  // Compact, read-only provider list in settings: the full config Web UI is
+  // where endpoints / keys are actually edited, so this area lists names only.
+  providersSection: { 'zh-CN': '模型供应商', en: 'Model providers' },
+  providersHint: {
+    'zh-CN': '此处仅列出已配置的供应商名称，当前激活项带徽标。API Key、Base URL 等请通过下方「打开完整配置」修改。',
+    en: 'Configured providers are listed by name; the active one carries a badge. Edit API keys, base URLs, etc. via “Open full config” below.',
+  },
+  providersEmpty: { 'zh-CN': '配置中暂无供应商', en: 'No providers configured yet' },
+  providerActivateHint: { 'zh-CN': '点击设为当前', en: 'Click to make active' },
   speechSection: { 'zh-CN': '语音模型 Speech', en: 'Speech Models' },
   visionSection: { 'zh-CN': '视觉模型 Vision', en: 'Vision Models' },
   sttLabel: { 'zh-CN': '语音识别 STT', en: 'Speech-to-Text (STT)' },

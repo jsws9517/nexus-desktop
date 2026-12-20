@@ -7822,110 +7822,97 @@ function buildProviderRow(p: ProviderInfo): void {
 
 interface ModelRowOptions {
   className: string;
-  dataKind: string;
-  dataRole: string;
+  dataKind: 'speech' | 'vision';
+  dataRole: 'stt' | 'tts' | 'vision';
   title: string;
   providers: Array<{ name: string; model: string; baseUrl: string; hasKey: boolean }>;
   activeName: string;
-  showCategory?: boolean;
   container?: HTMLElement;
 }
 
+/**
+ * Compact speech/vision roster: names + an active badge, same visual language
+ * as the chat-provider list. Clicking a name switches the active provider for
+ * that role immediately (no base URL / key fields to edit here — those live in
+ * the full config Web UI).
+ */
 function buildModelRow(opts: ModelRowOptions): void {
-  const row = document.createElement('div');
-  row.className = `provider-row ${opts.className}`;
-  row.dataset.kind = opts.dataKind;
-  row.dataset.role = opts.dataRole;
+  const block = document.createElement('div');
+  block.className = `settings-card compact-model-card ${opts.className}`;
 
   const head = document.createElement('div');
-  head.className = 'row-head';
-  const title = document.createElement('b');
+  head.className = 'settings-card-head';
+  const title = document.createElement('div');
+  title.className = 'settings-card-title';
   title.textContent = opts.title;
-  const active = document.createElement('span');
-  active.className = 'active-tag';
-  active.style.color = 'var(--ok)';
-  active.textContent = opts.activeName ? t('activeNow') : '';
   head.appendChild(title);
-  head.appendChild(active);
-  row.appendChild(head);
+  block.appendChild(head);
 
-  const grid = document.createElement('div');
-  grid.className = 'row-grid';
-
-  const sel = document.createElement('select');
-  sel.dataset.field = 'provider';
-  for (const p of opts.providers) {
-    const opt = document.createElement('option');
-    opt.value = p.name;
-    opt.textContent = p.name;
-    opt.selected = p.name === opts.activeName;
-    sel.appendChild(opt);
-  }
+  const list = document.createElement('div');
+  list.className = 'settings-name-list';
   if (opts.providers.length === 0) {
-    const opt = document.createElement('option');
-    opt.value = '';
-    opt.textContent = '—';
-    sel.appendChild(opt);
-  }
-  const selLbl = document.createElement('label');
-  selLbl.textContent = t('active');
-  selLbl.appendChild(sel);
-  grid.appendChild(selLbl);
-
-  const current = opts.providers.find((p) => p.name === opts.activeName);
-  const modelField = document.createElement('input');
-  modelField.value = current?.model ?? '';
-  modelField.dataset.field = 'model';
-  const modelLbl = document.createElement('label');
-  modelLbl.textContent = t('model');
-  modelLbl.appendChild(modelField);
-  grid.appendChild(modelLbl);
-
-  const baseUrlField = document.createElement('input');
-  baseUrlField.value = current?.baseUrl ?? '';
-  baseUrlField.placeholder = 'https://api.example.com/v1';
-  baseUrlField.dataset.field = 'baseUrl';
-  const baseUrlLbl = document.createElement('label');
-  baseUrlLbl.textContent = t('baseUrlOptional');
-  baseUrlLbl.appendChild(baseUrlField);
-  grid.appendChild(baseUrlLbl);
-
-  const apiKeyField = document.createElement('input');
-  apiKeyField.placeholder = current?.hasKey ? t('apiKeyKeep') : t('apiKeyEnter');
-  apiKeyField.dataset.field = 'apiKey';
-  const apiKeyLbl = document.createElement('label');
-  apiKeyLbl.textContent = t('apiKey');
-  apiKeyLbl.appendChild(apiKeyField);
-  grid.appendChild(apiKeyLbl);
-
-  if (opts.showCategory) {
-    const catField = document.createElement('input');
-    catField.value = opts.dataRole === 'stt' ? 'stt' : 'tts';
-    catField.dataset.field = 'category';
-    const catLbl = document.createElement('label');
-    catLbl.textContent = t('type');
-    catLbl.appendChild(catField);
-    grid.appendChild(catLbl);
+    const empty = document.createElement('div');
+    empty.className = 'settings-name-empty';
+    empty.textContent = t('providersEmpty');
+    list.appendChild(empty);
   }
 
-  row.appendChild(grid);
-
-  const fill = (name: string): void => {
-    const p = opts.providers.find((x) => x.name === name);
-    modelField.value = p?.model ?? '';
-    baseUrlField.value = p?.baseUrl ?? '';
-    apiKeyField.value = '';
-    apiKeyField.placeholder = p?.hasKey ? t('apiKeyKeep') : t('apiKeyEnter');
-    active.textContent = name === opts.activeName ? t('activeNow') : '';
+  let activeName = opts.activeName;
+  const rows = new Map<string, { row: HTMLElement; badge: HTMLElement }>();
+  const paint = (name: string): void => {
+    for (const [entry, ui] of rows) {
+      const on = entry === name;
+      ui.row.classList.toggle('active', on);
+      ui.badge.hidden = !on;
+      ui.badge.textContent = on ? t('active') : '';
+    }
   };
-  sel.addEventListener('change', () => fill(sel.value));
-  grid.querySelectorAll('input').forEach((el) => {
-    el.addEventListener('input', () => {
-      settingsDirty = true;
-      settingsMsg.textContent = '';
-    });
-  });
-  (opts.container || settingsBody).appendChild(row);
+
+  for (const p of opts.providers) {
+    const row = document.createElement('div');
+    row.className = 'settings-name-row clickable';
+    row.title = t('providerActivateHint');
+    const name = document.createElement('span');
+    name.className = 'settings-name';
+    name.textContent = p.name;
+    const badge = document.createElement('span');
+    badge.className = 'settings-active-badge';
+    row.appendChild(name);
+    row.appendChild(badge);
+    row.addEventListener('click', () => void activate(p.name));
+    list.appendChild(row);
+    rows.set(p.name, { row, badge });
+  }
+  paint(activeName);
+  block.appendChild(list);
+  (opts.container || settingsBody).appendChild(block);
+
+  async function activate(name: string): Promise<void> {
+    if (name === activeName) return;
+    try {
+      if (opts.dataKind === 'speech') {
+        if (opts.dataRole === 'stt') {
+          await window.nexusDesktop.setActiveSpeechProvider(name);
+          svConfig.activeSpeech = name;
+        } else {
+          await window.nexusDesktop.setActiveTtsProvider(name);
+          svConfig.activeTts = name;
+        }
+      } else {
+        await window.nexusDesktop.setActiveVisionProvider(name);
+        svConfig.activeVision = name;
+      }
+      activeName = name;
+      paint(name);
+      syncVoiceAvailability();
+      void refreshSidebarModels();
+      settingsMsg.style.color = 'var(--ok)';
+      settingsMsg.textContent = t('saved');
+    } catch (err) {
+      settingsMsg.style.color = 'var(--danger)';
+      settingsMsg.textContent = errText(err);
+    }
+  }
 }
 
 function buildSettings(providersList: ProviderInfo[]): void {
@@ -7997,44 +7984,56 @@ function buildSettings(providersList: ProviderInfo[]): void {
   settingsBody.appendChild(nav);
   settingsBody.appendChild(contentArea);
 
-  // Build providers section
+  // Build providers section. Endpoint/key editing moved to the full config Web
+  // UI, so this is a compact, read-only roster: name + an "active" badge only.
+  // Deliberately NOT `.provider-row` — the Save button only collects editable
+  // provider rows by that class, so opening Settings can never rewrite config.
   const providersSection = sectionElements['providers'];
+  const providersCard = document.createElement('div');
+  providersCard.className = 'settings-card providers-card';
+  const providersHead = document.createElement('div');
+  providersHead.className = 'settings-card-head';
+  const providersIcon = document.createElement('span');
+  providersIcon.className = 'settings-card-icon';
+  providersIcon.appendChild(iconEl('layers', 'icon icon-sm'));
+  const providersTitle = document.createElement('div');
+  providersTitle.className = 'settings-card-title';
+  providersTitle.textContent = t('providersSection');
+  providersHead.appendChild(providersIcon);
+  providersHead.appendChild(providersTitle);
+  providersCard.appendChild(providersHead);
+
+  const providersHint = document.createElement('div');
+  providersHint.className = 'startup-hint settings-card-hint';
+  providersHint.textContent = t('providersHint');
+  providersCard.appendChild(providersHint);
+
+  const providersListEl = document.createElement('div');
+  providersListEl.className = 'settings-name-list';
+  if (providersList.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'settings-name-empty';
+    empty.textContent = t('providersEmpty');
+    providersListEl.appendChild(empty);
+  }
   for (const p of providersList) {
     const row = document.createElement('div');
-    row.className = 'provider-row';
-    row.dataset.kind = p.name;
-    const title = document.createElement('div');
-    title.className = 'provider-title';
-    title.textContent = p.name;
-    row.appendChild(title);
-    const fields = document.createElement('div');
-    fields.className = 'provider-fields';
-
-    const baseUrlLabel = document.createElement('label');
-    baseUrlLabel.textContent = t('baseUrlOptional');
-    const baseUrlInput = document.createElement('input');
-    baseUrlInput.type = 'text';
-    baseUrlInput.className = 'provider-field';
-    baseUrlInput.dataset.field = 'baseUrl';
-    baseUrlInput.value = p.baseUrl || '';
-    baseUrlInput.placeholder = 'https://api.example.com/v1';
-
-    const apiKeyLabel = document.createElement('label');
-    apiKeyLabel.textContent = t('apiKey');
-    const apiKeyInput = document.createElement('input');
-    apiKeyInput.type = 'password';
-    apiKeyInput.className = 'provider-field';
-    apiKeyInput.dataset.field = 'apiKey';
-    apiKeyInput.value = p.hasKey ? '••••••••' : '';
-    apiKeyInput.placeholder = p.hasKey ? t('apiKeyKeep') : t('apiKeyEnter');
-
-    fields.appendChild(baseUrlLabel);
-    fields.appendChild(baseUrlInput);
-    fields.appendChild(apiKeyLabel);
-    fields.appendChild(apiKeyInput);
-    row.appendChild(fields);
-    providersSection.appendChild(row);
+    const isActive = p.name === status.provider;
+    row.className = `settings-name-row${isActive ? ' active' : ''}`;
+    const name = document.createElement('span');
+    name.className = 'settings-name';
+    name.textContent = p.name;
+    row.appendChild(name);
+    if (isActive) {
+      const badge = document.createElement('span');
+      badge.className = 'settings-active-badge';
+      badge.textContent = t('active');
+      row.appendChild(badge);
+    }
+    providersListEl.appendChild(row);
   }
+  providersCard.appendChild(providersListEl);
+  providersSection.appendChild(providersCard);
 
   // Build speech section
   const speechSection = sectionElements['speech'];
@@ -8053,7 +8052,6 @@ function buildSettings(providersList: ProviderInfo[]): void {
       title: t('sttLabel'),
       providers: sttProviders,
       activeName: svConfig.activeSpeech,
-      showCategory: true,
       container: speechSection,
     });
   }
@@ -8065,7 +8063,6 @@ function buildSettings(providersList: ProviderInfo[]): void {
       title: t('ttsLabel'),
       providers: ttsProviders,
       activeName: svConfig.activeTts,
-      showCategory: true,
       container: speechSection,
     });
   }
@@ -9207,16 +9204,30 @@ async function buildStallWarnSection(container: HTMLElement): Promise<void> {
   container.querySelector('#stall-warn-block')?.remove();
   const block = document.createElement('div');
   block.id = 'stall-warn-block';
+  block.className = 'settings-card stall-card';
 
+  // Same card shell as the egress-proxy section, so the model tab reads as a
+  // stack of bounded feature cards rather than loose rows.
+  const head = document.createElement('div');
+  head.className = 'settings-card-head';
+  const headIcon = document.createElement('span');
+  headIcon.className = 'settings-card-icon';
+  headIcon.appendChild(iconEl('sliders', 'icon icon-sm'));
   const title = document.createElement('div');
-  title.className = 'settings-section-title';
+  title.className = 'settings-card-title';
   title.textContent = t('stallWarn');
-  block.appendChild(title);
+  head.appendChild(headIcon);
+  head.appendChild(title);
+  block.appendChild(head);
 
   const hint = document.createElement('div');
-  hint.className = 'startup-hint';
+  hint.className = 'startup-hint settings-card-hint';
   hint.textContent = t('stallWarnHint');
   block.appendChild(hint);
+
+  const fields = document.createElement('div');
+  fields.className = 'settings-card-fields';
+  block.appendChild(fields);
 
   // Row builder shared by both knobs: label + seconds input (min/max/step/
   // placeholder) + a change handler that persists via the given setter and
@@ -9232,6 +9243,7 @@ async function buildStallWarnSection(container: HTMLElement): Promise<void> {
     getSaved: () => Promise<number | null>,
     setSaved: (ms: number | null) => Promise<{ ok: boolean }>,
     validate: (secs: number) => string | null,
+    target: HTMLElement,
   ): HTMLElement => {
     const row = document.createElement('div');
     row.className = 'startup-row';
@@ -9249,7 +9261,7 @@ async function buildStallWarnSection(container: HTMLElement): Promise<void> {
     label.appendChild(text);
     label.appendChild(input);
     row.appendChild(label);
-    block.appendChild(row);
+    target.appendChild(row);
     void (async () => {
       // Reflect the persisted value (null = built-in default → placeholder).
       const saved = await getSaved().catch(() => null);
@@ -9287,6 +9299,7 @@ async function buildStallWarnSection(container: HTMLElement): Promise<void> {
     () => window.nexusDesktop.getStallWarnMs(),
     (ms) => window.nexusDesktop.setStallWarnMs(ms),
     (secs) => (secs < 10 || secs > 3600 ? t('stallWarnInvalid') : null),
+    fields,
   );
   addSecondsRow(
     t('stallRemindLabel'),
@@ -9299,6 +9312,7 @@ async function buildStallWarnSection(container: HTMLElement): Promise<void> {
     () => window.nexusDesktop.getStallRemindMs(),
     (ms) => window.nexusDesktop.setStallRemindMs(ms),
     (secs) => (secs < 30 || secs > 3600 ? t('stallRemindInvalid') : null),
+    fields,
   );
 
   container.appendChild(block);
@@ -9316,32 +9330,32 @@ async function buildProxySection(container: HTMLElement, providersList: Provider
   container.querySelector('#proxy-block')?.remove();
   const block = document.createElement('div');
   block.id = 'proxy-block';
-  block.className = 'proxy-block';
+  block.className = 'proxy-block settings-card';
 
   // Header: icon + title + live status pill (how many providers are active).
   const head = document.createElement('div');
-  head.className = 'proxy-head';
+  head.className = 'proxy-head settings-card-head';
   const headIcon = document.createElement('span');
-  headIcon.className = 'proxy-head-icon';
+  headIcon.className = 'proxy-head-icon settings-card-icon';
   headIcon.appendChild(iconEl('route', 'icon icon-sm'));
   const title = document.createElement('div');
-  title.className = 'proxy-title';
+  title.className = 'proxy-title settings-card-title';
   title.textContent = t('proxySection');
   const badge = document.createElement('span');
-  badge.className = 'proxy-badge';
+  badge.className = 'proxy-badge settings-card-badge';
   head.appendChild(headIcon);
   head.appendChild(title);
   head.appendChild(badge);
   block.appendChild(head);
 
   const hint = document.createElement('div');
-  hint.className = 'startup-hint proxy-hint';
+  hint.className = 'startup-hint proxy-hint settings-card-hint';
   hint.textContent = t('proxyHint');
   block.appendChild(hint);
 
   // Default proxy URL: label above a full-width field (its own inset group).
   const field = document.createElement('div');
-  field.className = 'proxy-url-field';
+  field.className = 'proxy-url-field settings-card-fields';
   const urlLabel = document.createElement('label');
   urlLabel.className = 'proxy-url-label';
   urlLabel.htmlFor = 'proxy-url-input';
@@ -10480,14 +10494,6 @@ function closeSettingsOverlay(): void {
   settingsOverlay.classList.add('hidden');
 }
 
-function makeFieldValues(row: HTMLElement): Record<string, string> {
-  const fields: Record<string, string> = {};
-  row.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-field]').forEach((el) => {
-    fields[el.dataset.field!] = el.value;
-  });
-  return fields;
-}
-
 $('#btn-settings').addEventListener('click', () => void openSettings());
 
 /** Global keyboard shortcuts for preview. */
@@ -10623,30 +10629,17 @@ $('#settings-web').addEventListener('click', () => {
 });
 
 $('#settings-save').addEventListener('click', async () => {
-  const rows = settingsBody.querySelectorAll<HTMLElement>('.provider-row');
+  // Provider rosters are read-only / click-to-activate now; the only editable
+  // `.provider-row` left is the legacy buildProviderRow() shape (data-name).
+  // Speech/vision switches are persisted on click, so Save never rewrites them.
+  const rows = settingsBody.querySelectorAll<HTMLElement>('.provider-row[data-name]');
   for (const row of rows) {
-    const kind = row.dataset.kind;
-    if (!kind) {
-      const name = row.dataset.name!;
-      const fields: Record<string, string> = {};
-      row.querySelectorAll<HTMLInputElement>('input[data-field]').forEach((input) => {
-        fields[input.dataset.field!] = input.value;
-      });
-      await window.nexusDesktop.saveProvider(name, fields);
-      continue;
-    }
-    const fields = makeFieldValues(row);
-    const providerName = fields.provider;
-    if (!providerName) continue;
-    const role = row.dataset.role!;
-    if (kind === 'speech') {
-      await window.nexusDesktop.saveSpeechProvider(providerName, fields);
-      if (role === 'stt') await window.nexusDesktop.setActiveSpeechProvider(providerName);
-      else if (role === 'tts') await window.nexusDesktop.setActiveTtsProvider(providerName);
-    } else if (kind === 'vision') {
-      await window.nexusDesktop.saveVisionProvider(providerName, fields);
-      await window.nexusDesktop.setActiveVisionProvider(providerName);
-    }
+    const name = row.dataset.name!;
+    const fields: Record<string, string> = {};
+    row.querySelectorAll<HTMLInputElement>('input[data-field]').forEach((input) => {
+      fields[input.dataset.field!] = input.value;
+    });
+    await window.nexusDesktop.saveProvider(name, fields);
   }
   providers = await window.nexusDesktop.getProviders();
   // Stay scoped to the active tab: an unscoped getStatus() reads the GLOBAL
