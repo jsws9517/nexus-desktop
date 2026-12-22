@@ -1388,10 +1388,10 @@ export class AgentService {
                 'generate_video is always asynchronous — the finished file is pushed to the chat automatically; use media_task ' +
                 '(status | wait | list | cancel) only when the result is needed in this same turn, and never poll in a loop.\n' +
                 '2. Cross-platform file operations:\n' +
-                '   - To empty/truncate a file: use Node.js `fs.truncateSync(path, 0)` or `writeFileSync(path, "")` via exec_command\n' +
-                '   - On Windows: use `fs.truncateSync()` or `echo. > file` in cmd\n' +
-                '   - On Unix: `cp /dev/null file` or `> file` or `truncate -s 0 file`\n' +
-                '   - Preferred universal method: write a one-line script `require("fs").truncateSync("path", 0)` and run it\n' +
+                '   - To empty/truncate a file: prefer Node.js via exec_command: `node -e "require(\'fs\').writeFileSync(\'path\',\'\')"` (works on all platforms).\n' +
+                '   - On Windows PowerShell (pwsh, the default shell here): NEVER redirect to `nul` (`>nul`, `2>nul`, `> nul`). In pwsh/bash `nul` is a literal filename, so this creates a stray `nul` file in the working directory. Use `$null` instead (`2>$null`, `| Out-Null`, `*>$null`).\n' +
+                '   - On cmd.exe only (not used here): `> nul` targets the NUL device; do not copy that pattern into pwsh commands.\n' +
+                '   - On Unix shells: use `/dev/null` (e.g. `>/dev/null 2>&1`).\n' +
                 '3. Tool-call budget discipline: each response has a limited output-token budget. Issue at most 2 tool calls per response and NEVER batch 3+ parallel calls in one response — large parallel batches (e.g. several read_media_file / read_text_file calls at once) overflow that budget and get their JSON arguments cut off mid-stream, which breaks the whole turn. Do one or two per response and continue in the next response.\n' +
                 '4. Office / document capability: when the task is to create, generate, edit, complete, beautify, re-layout, or visually accept an Office deliverable (Word, PPT/PowerPoint, Excel, PDF), first call `skills_index` or `skills_search` and then `skills_load` for the matching skill. For PPT, load `office-tools` and follow its workflow for existing .pptx files. After creating or changing a .docx / .pptx / HTML deck, run `render_inspect` on the real deliverable and fix blocking findings before reporting success. Never invent an underscored office tool name; the native tools use dots (`docx.write`, `pptx.write`, `pdf.write`).\n' +
                 '\nDesktop-specific tools (not in core):\n' +

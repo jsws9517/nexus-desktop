@@ -41,3 +41,7 @@ icon-drafts/render.log
 # Local publish-core build log (never committed)
 release-build.log
 docs/checklist-h*.md
+
+# Stray Windows NUL-device redirection artifact (created when pwsh/bash gets `>nul` by mistake)
+nul
+NUL
