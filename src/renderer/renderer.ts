@@ -43,7 +43,7 @@ import { findPreviewablePaths, partitionPreviewPaths, findRawPathHits } from './
 import { registerPreviewPaths } from './preview/register.js';
 import { installHistorySelectionCopy, installRightClickPaste } from './clipboard-behavior.js';
 import { AtMentionController } from './at-mention.js';
-import { SlashMenuController, SLASH_COMMANDS } from './slash-menu.js';
+import { SlashMenuController, SLASH_COMMANDS, slashCommandsFor } from './slash-menu.js';
 import { VoiceInputController, type VoiceTranscribeResult } from './voice-input.js';
 import { hydrateIcons, iconEl, type IconName } from './icons.js';
 
@@ -448,6 +448,7 @@ declare global {
       renameSession(id: string, name: string): Promise<unknown>;
       getConfig(): Promise<Record<string, unknown>>;
       getIntentRecognition(): Promise<{ intentRecognition: boolean; intentRollback: boolean }>;
+      getOrchestrationEnabled(): Promise<boolean>;
       getProviders(): Promise<ProviderInfo[]>;
       getStatus(opts?: { sessionId?: string }): Promise<StatusInfo>;
       getPermissions(): Promise<PermissionsInfo>;
@@ -11690,6 +11691,19 @@ const slashMenu = new SlashMenuController({
 });
 onI18nApplied(() => slashMenu.applyLanguage());
 
+// `/spec` + `/base` are offered only while core config `orchestration.enabled`
+// is on — the same gate the core registry uses for /manual and dispatch. The
+// config Web UI owns the switch, so refresh on boot and after it closes.
+async function refreshOrchestrationSlashCommands(): Promise<void> {
+  let enabled = false;
+  try {
+    enabled = await window.nexusDesktop.getOrchestrationEnabled();
+  } catch {
+    enabled = false;
+  }
+  slashMenu.setCommands(slashCommandsFor(enabled));
+}
+
 // ---------- voice input picker ----------
 // Read-only view of the configured STT provider: the panel never switches it.
 // One click starts recording; trailing silence auto-transcribes and inserts the
@@ -12010,6 +12024,7 @@ document.getElementById('language-select')?.addEventListener('change', (e) => {
 window.nexusDesktop.onConfigWindowClosed(async () => {
   await window.nexusDesktop.reloadConfig();
   await refreshIntentToggles();
+  await refreshOrchestrationSlashCommands();
   // The config web UI owns `includeAcpSessions`; the main-process list read
   // picks the new value up on its next call, so repaint the sidebar here.
   void refreshSessions(currentSessionId).catch(() => {});
@@ -12113,6 +12128,7 @@ window.nexusDesktop.onTabsChanged((open) => {
     void refreshSessions().catch(() => {});
     void window.nexusDesktop.getInputRows().then((r) => applyInputRows(r)).catch(() => {});
     void refreshIntentToggles();
+    void refreshOrchestrationSlashCommands();
     status = await window.nexusDesktop.getStatus();
     providers = await window.nexusDesktop.getProviders();
     if (providers.length === 0) {

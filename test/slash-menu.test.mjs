@@ -24,6 +24,8 @@ const {
   filterSlashCommands,
   SlashMenuController,
   SLASH_COMMANDS,
+  ORCHESTRATION_SLASH_COMMANDS,
+  slashCommandsFor,
   DEFAULT_SLASH_CAP,
   MAX_SLASH_QUERY,
 } = await import(pathToFileURL(join(dist, 'renderer', 'slash-menu.js')));
@@ -100,6 +102,28 @@ test('filterSlashCommands matches canonical names, then aliases, and respects ca
   assert.deepEqual(filterSlashCommands(SLASH_COMMANDS, 'b').map((c) => c.insert), ['bypass', 'billing', 'bg']);
   assert.equal(filterSlashCommands(SLASH_COMMANDS, '', 2).length, 2);
   assert.deepEqual(filterSlashCommands(SLASH_COMMANDS, 'zzzz').map((c) => c.insert), []);
+});
+
+test('spec-first commands are offered only while orchestration is enabled', () => {
+  assert.equal(ORCHESTRATION_SLASH_COMMANDS.length, 2);
+  const off = slashCommandsFor(false);
+  const on = slashCommandsFor(true);
+  assert.equal(off, SLASH_COMMANDS);
+  assert.ok(!off.some((c) => c.name === 'spec' || c.name === 'base'));
+  const names = on.map((c) => c.name);
+  const planIdx = names.indexOf('plan');
+  assert.ok(planIdx >= 0);
+  // Inserted inside the Tasks group right after /plan, before /go.
+  assert.deepEqual(names.slice(planIdx, planIdx + 4), ['plan', 'spec', 'base', 'go']);
+  assert.deepEqual(
+    filterSlashCommands(on, 'sp').map((c) => [c.insert, c.command.category, c.command.descKey]),
+    [['spec', 'tasks', 'slashDescSpec']],
+  );
+  assert.deepEqual(
+    filterSlashCommands(on, 'ba').map((c) => c.insert),
+    ['base'],
+  );
+  assert.deepEqual(filterSlashCommands(off, 'bsp'), []);
 });
 
 test('desktop-only and core commands are both present; CLI-only names are absent', () => {
@@ -189,6 +213,25 @@ test('clicking an option completes it; typing args or ordinary text closes the m
   type(input, '/model set');
   assert.equal(controller.isOpen(), false);
   type(input, 'hello world');
+  assert.equal(controller.isOpen(), false);
+  controller.dispose();
+});
+
+test('setCommands refreshes an open panel when orchestration flips on', () => {
+  const { input, panel, controller } = setup();
+  type(input, '/b');
+  assert.deepEqual(
+    [...panel.querySelectorAll('.slash-menu-name')].map((e) => e.textContent),
+    ['/bypass', '/billing', '/bg'],
+  );
+  controller.setCommands(slashCommandsFor(true));
+  assert.deepEqual(
+    [...panel.querySelectorAll('.slash-menu-name')].map((e) => e.textContent),
+    ['/bypass', '/billing', '/base', '/bg'],
+  );
+  // Turning it off removes /base again (query /ba no longer has candidates → closes).
+  controller.setCommands(slashCommandsFor(false));
+  type(input, '/ba');
   assert.equal(controller.isOpen(), false);
   controller.dispose();
 });

@@ -5,7 +5,10 @@
  * is allowed because the worker trims input before parsing) and offers the
  * commands this desktop client can actually execute. The list is a curated
  * static set: core registry commands that are served to desktop clients plus
- * the desktop-only commands handled by AgentService.handleDagCommand().
+ * the desktop-only commands handled by AgentService.handleDagCommand(). The
+ * core's spec-first commands (/spec, /base) are added by slashCommandsFor()
+ * only while `orchestration.enabled` is on in config.json (matching the core
+ * registry, which hides them from /manual and dispatch when it is off).
  * CLI-only core names that desktop does not take over are deliberately absent.
  *
  * Pure helpers (parseSlashToken / filterSlashCommands) are exported so token
@@ -60,9 +63,9 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   // Tasks
   { name: 'plan', usage: '/plan <request>', category: 'tasks', descKey: 'slashDescPlan' },
   { name: 'go', usage: '/go [redo] [--loop=N]', category: 'tasks', descKey: 'slashDescGo' },
-  { name: 'tasks', usage: '/tasks [id]', category: 'tasks', descKey: 'slashDescTasks' },
+  { name: 'tasks', usage: '/tasks [id|-step <id>|graphId]', category: 'tasks', descKey: 'slashDescTasks' },
   { name: 'runs', usage: '/runs [id]', category: 'tasks', descKey: 'slashDescRuns' },
-  { name: 'jobs', aliases: ['bg'], usage: '/jobs <action> [args]', category: 'tasks', descKey: 'slashDescJobs' },
+  { name: 'jobs', aliases: ['bg'], usage: '/jobs <launch|list|status|tail|kill|remove> [args] -- [command]', category: 'tasks', descKey: 'slashDescJobs' },
   { name: 'revise', usage: '/revise [request]', category: 'tasks', descKey: 'slashDescRevise' },
   { name: 'commit', usage: '/commit', category: 'tasks', descKey: 'slashDescCommit' },
   // Other
@@ -74,6 +77,28 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: 'manual', aliases: ['help'], usage: '/manual', category: 'other', descKey: 'slashDescManual' },
   { name: 'compact', usage: '/compact', category: 'other', descKey: 'slashDescCompact' },
 ];
+
+/**
+ * Spec-first (NexusGo orchestration) commands, gated by the core's
+ * `orchestration.enabled` switch exactly like the core slash registry's
+ * NG_COMMANDS (which renders `/manual` and dispatches them). Inserted after
+ * `/plan` so they stay inside the Tasks group.
+ */
+export const ORCHESTRATION_SLASH_COMMANDS: readonly SlashCommand[] = [
+  { name: 'spec', usage: '/spec <requirement>', category: 'tasks', descKey: 'slashDescSpec' },
+  { name: 'base', usage: '/base', category: 'tasks', descKey: 'slashDescBase' },
+];
+
+/** Full command list for the current orchestration setting. */
+export function slashCommandsFor(orchestrationEnabled: boolean): readonly SlashCommand[] {
+  if (!orchestrationEnabled) return SLASH_COMMANDS;
+  const out: SlashCommand[] = [];
+  for (const command of SLASH_COMMANDS) {
+    out.push(command);
+    if (command.name === 'plan') out.push(...ORCHESTRATION_SLASH_COMMANDS);
+  }
+  return out;
+}
 
 export interface SlashToken {
   /** Index of the `/` in the textarea value. */
@@ -157,7 +182,7 @@ export function filterSlashCommands(
 export class SlashMenuController {
   private readonly input: HTMLTextAreaElement;
   private readonly panel: HTMLElement;
-  private readonly commands: readonly SlashCommand[];
+  private commands: readonly SlashCommand[];
   private readonly labels: SlashMenuLabels;
   private readonly cap: number;
 
@@ -216,6 +241,20 @@ export class SlashMenuController {
   /** Rebuild an open panel after a runtime language switch. */
   applyLanguage(): void {
     if (this.openState) this.renderPanel();
+  }
+
+  /** Swap the offered command list at runtime (e.g. `orchestration.enabled`
+   *  flipped in the config window) and refresh an already-open panel. */
+  setCommands(commands: readonly SlashCommand[]): void {
+    this.commands = commands;
+    if (!this.openState || !this.token) return;
+    this.candidates = filterSlashCommands(commands, this.token.query, this.cap);
+    this.active = 0;
+    if (this.candidates.length === 0) {
+      this.close();
+      return;
+    }
+    this.renderPanel();
   }
 
   private handleInput(): void {

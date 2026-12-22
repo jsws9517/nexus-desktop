@@ -200,6 +200,7 @@ const api = {
   installNativeSpec: (spec: string, params?: Record<string, string>) =>
     ipcRenderer.invoke('nexus:installNativeSpec', spec, params),
   getIntentRecognition: () => ipcRenderer.invoke('nexus:getIntentRecognition') as Promise<boolean>,
+  getOrchestrationEnabled: () => ipcRenderer.invoke('nexus:getOrchestrationEnabled') as Promise<boolean>,
   getPinned: () => ipcRenderer.invoke('nexus:getPinned'),
   setPinned: (ids: string[]) => ipcRenderer.invoke('nexus:setPinned', ids),
   getMinimizeToTray: () => ipcRenderer.invoke('nexus:getMinimizeToTray'),

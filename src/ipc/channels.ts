@@ -116,6 +116,7 @@ export const CHANNELS = {
   getRenderPdfQa: 'nexus:getRenderPdfQa',
   setRenderPdfQa: 'nexus:setRenderPdfQa',
   getIntentRecognition: 'nexus:getIntentRecognition',
+  getOrchestrationEnabled: 'nexus:getOrchestrationEnabled',
   getPinned: 'nexus:getPinned',
   setPinned: 'nexus:setPinned',
   getMinimizeToTray: 'nexus:getMinimizeToTray',

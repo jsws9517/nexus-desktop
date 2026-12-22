@@ -587,6 +587,21 @@ export function registerIpc(ctx: IpcContext): void {
       return { intentRecognition: true, intentRollback: false };
     }
   });
+  // Read `orchestration.enabled` (NexusGo spec-first mode) straight from
+  // config.json: the slash menu needs it early to offer /spec and /base the
+  // same way the core registry gates them in /manual and dispatch. The worker
+  // is gated behind fullReady, so do not route this through it.
+  ipcMain.handle(CHANNELS.getOrchestrationEnabled, async (): Promise<boolean> => {
+    try {
+      const cfgPath = join(nexusRoot(), 'config.json');
+      await access(cfgPath);
+      const raw = await readFile(cfgPath, 'utf-8');
+      const cfg = JSON.parse(raw) as { orchestration?: { enabled?: unknown } };
+      return cfg.orchestration?.enabled === true;
+    } catch {
+      return false;
+    }
+  });
   ipcMain.handle(CHANNELS.getSpeechVisionConfig, call('getSpeechVisionConfig'));
   // Voice transcription is routed to the worker (not handled in main): main
   // stays free of any core STT import and only forwards the request.
