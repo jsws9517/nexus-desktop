@@ -60,6 +60,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: 'mcp', usage: '/mcp', category: 'tools', descKey: 'slashDescMcp' },
   { name: 'plugins', usage: '/plugins', category: 'tools', descKey: 'slashDescPlugins' },
   { name: 'skills', usage: '/skills', category: 'tools', descKey: 'slashDescSkills' },
+  { name: 'chsh', usage: '/chsh [<id>|auto|reset]', category: 'tools', descKey: 'slashDescChsh' },
   // Tasks
   { name: 'plan', usage: '/plan <request>', category: 'tasks', descKey: 'slashDescPlan' },
   { name: 'go', usage: '/go [redo] [--loop=N]', category: 'tasks', descKey: 'slashDescGo' },
