@@ -247,6 +247,51 @@ const DESKTOP_ROUTING: Record<string, ToolRouting> = {
     keywords: ['渲染对比', '视觉回归', '前后对比', '改动前后', '对比验收', 'render diff', 'visual regression', 'compare'],
   },
 
+  // Browser panel perception (agent-facing tools over the live Browser tab)
+  browser_tabs: {
+    group: 'web',
+    readOnly: true,
+    keywords: ['browser', '浏览器', '页签', '标签页', 'tab', 'tabs', '浏览器页签', '浏览器标签页', 'browser tab', '打开的网页', '当前网页', 'webview'],
+  },
+  browser_inspect: {
+    group: 'web',
+    readOnly: true,
+    keywords: [
+      'browser', '浏览器', '网页', '页面', '页签', 'tab', 'dom', 'css', '样式', '样式表', '计算样式',
+      'computed style', 'body', 'html', '检查元素', 'inspect', '元素查看', '前端', 'ui', '界面',
+      '可视化交互', '改进建议', 'browser panel', 'webview', 'dev 模式', 'dev模式', '开发模式',
+    ],
+  },
+  browser_open: {
+    group: 'web',
+    keywords: [
+      'browser', '浏览器', '打开', 'open', '打开网页', '打开 html', '打开html', '预览', 'preview',
+      'html', '网页', '网址', 'url', '页签', 'tab', 'browser panel', 'webview',
+    ],
+  },
+  browser_click: {
+    group: 'web',
+    keywords: [
+      'browser', '浏览器', '网页', '页签', 'tab', 'click', '点击', '按钮', 'button',
+      '交互', 'visual interaction', 'webview',
+    ],
+  },
+  browser_hover: {
+    group: 'web',
+    keywords: [
+      'browser', '浏览器', '网页', '页签', 'tab', 'hover', '悬停', '鼠标', 'mouse',
+      'css', '样式', ':hover', 'webview',
+    ],
+  },
+  browser_scroll: {
+    group: 'web',
+    readOnly: true,
+    keywords: [
+      'browser', '浏览器', '网页', '页签', 'tab', 'scroll', '滚动', '下滑', '翻页', 'scroll to',
+      'webview',
+    ],
+  },
+
   inline_search: { group: 'fs', keywords: ['inline', '搜索', '查找', 'search'] },
 };
 

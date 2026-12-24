@@ -290,6 +290,17 @@ const api = {
     ipcRenderer.invoke('nexus:webviewClose', { viewId }) as Promise<{ ok: boolean; error?: string }>,
   webviewBounds: (bounds: { x: number; y: number; width: number; height: number }, hidden?: boolean) =>
     ipcRenderer.invoke('nexus:webviewBounds', { bounds, hidden }) as Promise<{ ok: boolean }>,
+  // Browser panel snapshot sync + main -> renderer inspect requests for local
+  // HTML tabs (the agent's browser_* tools consume these).
+  browserSyncTabs: (tabs: Array<{
+    id: string; name: string; url: string; kind: 'local' | 'external';
+    viewId?: string; active: boolean; loading: boolean;
+  }>) => ipcRenderer.invoke('nexus:browserSyncTabs', { tabs }) as Promise<{ ok: boolean; error?: string }>,
+  browserResponse: (id: number, result: unknown) =>
+    ipcRenderer.send('nexus:browserResponse', { id, result }),
+  onBrowserRequest: (cb: (req: { id: number; op: string; params?: Record<string, unknown> }) => void) => {
+    ipcRenderer.on('nexus:browserRequest', (_e, req) => cb(req));
+  },
 
   // T6 automation control plane (main-process owned; store lives in the
   // automation DB, no worker round-trip).

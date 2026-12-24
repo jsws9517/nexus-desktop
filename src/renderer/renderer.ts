@@ -603,7 +603,15 @@ declare global {
         bounds: { x: number; y: number; width: number; height: number },
         viewId?: string,
         hidden?: boolean,
-      ): Promise<{ ok: boolean; viewId?: string; error?: string }>;
+      ): Promise<{
+        ok: boolean;
+        viewId?: string;
+        url?: string;
+        title?: string;
+        canGoBack?: boolean;
+        canGoForward?: boolean;
+        error?: string;
+      }>;
       webviewBack(viewId: string): Promise<{ ok: boolean; error?: string }>;
       webviewForward(viewId: string): Promise<{ ok: boolean; error?: string }>;
       webviewReload(viewId: string): Promise<{ ok: boolean; error?: string }>;
@@ -612,6 +620,21 @@ declare global {
         bounds: { x: number; y: number; width: number; height: number },
         hidden?: boolean,
       ): Promise<{ ok: boolean }>;
+      browserSyncTabs(
+        tabs: Array<{
+          id: string;
+          name: string;
+          url: string;
+          kind: 'local' | 'external';
+          viewId?: string;
+          active: boolean;
+          loading: boolean;
+        }>,
+      ): Promise<{ ok: boolean; error?: string }>;
+      browserResponse(id: number, result: unknown): void;
+      onBrowserRequest(
+        cb: (req: { id: number; op: string; params?: Record<string, unknown> }) => void,
+      ): void;
       onWebviewEvent(
         cb: (ev: {
           viewId: string;
@@ -1091,7 +1114,7 @@ function ragReasonLabel(reason?: string, pkg?: string): string {
   if (reason === 'not-allowed') return t('ragReasonNotAllowed');
   return t('ragReasonError');
 }
-const mcpToggle = $('#mcp-toggle input') as HTMLInputElement;
+const mcpToggle = $('#mcp-toggle') as HTMLButtonElement;
 const mcpStatusEl = $('#mcp-status');
 const mcpBoxEl = $('#mcp-box');
 const mcpServersBtn = $('#mcp-servers-btn');
@@ -1957,6 +1980,7 @@ function showOnboarding(): void {
   renderStep();
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
+  positionOverlayToRenderArea(overlay);
   trapFocus(modal);
 }
 
@@ -4288,6 +4312,7 @@ function confirmDialog(msg: string): Promise<boolean> {
     const msgEl = $('#confirm-msg') as HTMLElement;
     msgEl.textContent = msg;
     overlay.classList.remove('hidden');
+    positionOverlayToRenderArea(overlay);
     trapFocus(overlay.querySelector('.modal')!);
     const cleanup = (val: boolean) => {
       overlay.classList.add('hidden');
@@ -4309,6 +4334,7 @@ function promptDialog(title: string, initial: string): Promise<string | null> {
     h3.textContent = title;
     input.value = initial;
     overlay.classList.remove('hidden');
+    positionOverlayToRenderArea(overlay);
     trapFocus(overlay.querySelector('.modal')!);
     input.focus();
     input.select();
@@ -5257,6 +5283,7 @@ async function manageWorktreesForTab(sessionId: string): Promise<void> {
   };
   render(res.worktrees);
   overlay.classList.remove('hidden');
+  positionOverlayToRenderArea(overlay);
   trapFocus(overlay.querySelector('.modal') as HTMLElement);
   const onKey = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') cleanup();
@@ -7009,25 +7036,27 @@ function saveMcpPrefs(): void {
   } catch {}
 }
 function sessionPrefs(sessionId: string): Record<string, boolean> {
-  if (!mcpPrefs[sessionId]) mcpPrefs[sessionId] = { __master: true };
+  if (!mcpPrefs[sessionId]) mcpPrefs[sessionId] = {};
   return mcpPrefs[sessionId];
 }
 async function applyMcpPref(sessionId: string): Promise<void> {
   if (!sessionId) return;
   const prefs = sessionPrefs(sessionId);
-  const master = prefs.__master ?? true;
-  mcpToggle.checked = master;
-  mcpToggle.disabled = true;
+  // Migrate away from the retired master switch: an old `__master: false`
+  // (from the misleading toggle that disconnected external servers while
+  // built-in MCP tools stayed active) must not pin this session off.
+  if ('__master' in prefs) {
+    delete prefs.__master;
+    saveMcpPrefs();
+  }
   try {
-    if (!master) {
-      await window.nexusDesktop.setMcpEnabled(false);
-    } else {
-      await applyServerPrefs(prefs);
+    const status = await window.nexusDesktop.getMcpStatus();
+    if (status && status.enabled === false) {
+      await window.nexusDesktop.setMcpEnabled(true);
     }
+    await applyServerPrefs(prefs);
   } catch {
     mcpStatusEl.textContent = '✗';
-  } finally {
-    mcpToggle.disabled = false;
   }
   await refreshMcpStatus();
   await loadMcpServersList();
@@ -7043,10 +7072,13 @@ async function applyServerPrefs(prefs: Record<string, boolean>): Promise<void> {
 async function refreshMcpStatus(): Promise<void> {
   try {
     const s = await window.nexusDesktop.getMcpStatus();
-    mcpStatusEl.textContent = s.enabled ? t('mcpCount', { n: s.servers.length }) : t('mcpDisabled');
+    // MCP has no global off state: built-in servers are always mounted and
+    // external servers are toggled individually in the picker. Show the live
+    // server count instead of a misleading "Disabled" label.
+    mcpStatusEl.textContent = t('mcpCount', { n: s.servers.length });
     const label = $('#mcp-toggle');
-    label.classList.toggle('on', s.enabled);
-    label.classList.toggle('off', !s.enabled);
+    label.classList.add('on');
+    label.classList.remove('off');
   } catch {}
 }
 function mcpPopoverOpen(): boolean {
@@ -7056,6 +7088,7 @@ function setMcpPopover(open: boolean): void {
   mcpPopoverEl.classList.toggle('hidden', !open);
   mcpServersBtn.classList.toggle('open', open);
   mcpServersBtn.setAttribute('aria-expanded', String(open));
+  mcpToggle.setAttribute('aria-expanded', String(open));
 }
 async function loadMcpServersList(): Promise<void> {
   try {
@@ -7137,27 +7170,10 @@ mcpServersBtn.addEventListener('click', (e) => {
   setMcpPopover(!mcpPopoverOpen());
   if (mcpPopoverOpen()) void loadMcpServersList();
 });
-mcpToggle.addEventListener('change', async () => {
-  const enabled = mcpToggle.checked;
-  const prefs = sessionPrefs(currentSessionId);
-  prefs.__master = enabled;
-  saveMcpPrefs();
-  mcpToggle.disabled = true;
-  try {
-    if (enabled) {
-      await applyServerPrefs(prefs);
-      setMcpPopover(true); // unfold the server list when enabling
-      await loadMcpServersList();
-    } else {
-      await window.nexusDesktop.setMcpEnabled(false);
-    }
-  } catch (err) {
-    addSystem(`⚠️ MCP: ${errText(err)}`);
-  } finally {
-    mcpToggle.disabled = false;
-  }
-  await refreshMcpStatus();
-  void refreshSidebarSession();
+mcpToggle.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setMcpPopover(!mcpPopoverOpen());
+  if (mcpPopoverOpen()) void loadMcpServersList();
 });
 
 // Permission-mode picker: the trigger toggles the popover; each option switches
@@ -7692,6 +7708,62 @@ const permQuestion = $('#perm-question');
 const permBatch: { id: string; question: string; sessionId?: string }[] = [];
 let permTimer: ReturnType<typeof setTimeout> | null = null;
 
+/** Visible chat/rendering area rect (excludes sidebars when they overlay). */
+function getRenderAreaRect(): { left: number; top: number; width: number; height: number } | null {
+  const chatEl = document.getElementById('chat-panel') ?? document.getElementById('layout');
+  if (!chatEl) return null;
+  const cr = chatEl.getBoundingClientRect();
+  let left = Math.max(0, cr.left);
+  let top = Math.max(0, cr.top);
+  let right = Math.min(window.innerWidth, cr.right);
+  let bottom = Math.min(window.innerHeight, cr.bottom);
+  // Narrow breakpoints promote sidebars to absolute overlays above the chat;
+  // clip them out so the card sits center of what is actually visible. When
+  // they are in the flex flow the chat rect already excludes them.
+  const rs = document.getElementById('right-sidebar');
+  if (rs) {
+    const r = rs.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && r.left >= left + 1 && r.left < right) {
+      right = Math.min(right, r.left);
+    }
+  }
+  const ls = document.getElementById('sidebar');
+  if (ls) {
+    const l = ls.getBoundingClientRect();
+    if (l.width > 0 && l.height > 0 && l.right > left + 1 && l.right <= right) {
+      left = Math.max(left, l.right);
+    }
+  }
+  const width = Math.max(0, right - left);
+  const height = Math.max(0, bottom - top);
+  if (width < 1 || height < 1) return null;
+  return { left, top, width, height };
+}
+
+/** Position a modal overlay so it covers the real rendering area (not the full
+ *  viewport), keeping the modal card centered within that area. */
+function positionOverlayToRenderArea(overlay: HTMLElement): void {
+  if (overlay.classList.contains('hidden')) return;
+  const rect = getRenderAreaRect();
+  if (!rect) return;
+  overlay.style.left = `${rect.left}px`;
+  overlay.style.top = `${rect.top}px`;
+  overlay.style.width = `${rect.width}px`;
+  overlay.style.height = `${rect.height}px`;
+  overlay.style.right = 'auto';
+  overlay.style.bottom = 'auto';
+}
+
+function positionPermOverlay(): void {
+  positionOverlayToRenderArea(permOverlay);
+}
+
+function positionVisibleModalOverlays(): void {
+  document.querySelectorAll<HTMLElement>('.overlay[aria-modal="true"]:not(.hidden), .automation-form-overlay').forEach((el) => {
+    positionOverlayToRenderArea(el);
+  });
+}
+
 function showPermission(req: { id: string; question: string; sessionId?: string }): void {
   permBatch.push(req);
   // AUDIT: record every card at ingress so the count is reconcilable against
@@ -7699,6 +7771,7 @@ function showPermission(req: { id: string; question: string; sessionId?: string 
   console.log(`showPermission: [id=${req.id}] ${req.question.slice(0, 200)}`);
   if (permOverlay.classList.contains('hidden')) {
     permOverlay.classList.remove('hidden');
+    positionPermOverlay();
     trapFocus(permOverlay.querySelector('.modal')!);
   }
   if (permTimer !== null) clearTimeout(permTimer);
@@ -7708,6 +7781,7 @@ function showPermission(req: { id: string; question: string; sessionId?: string 
 function flushPermBatch(): void {
   if (permTimer !== null) { clearTimeout(permTimer); permTimer = null; }
   if (permBatch.length === 0) return;
+  positionPermOverlay();
   const count = permBatch.length;
   if (count > 1) {
     permCount.classList.remove('hidden');
@@ -7753,6 +7827,43 @@ async function answerPermission(answer: string): Promise<void> {
 $('#perm-allow').addEventListener('click', () => void answerPermission('y'));
 $('#perm-always').addEventListener('click', () => void answerPermission('a'));
 $('#perm-deny').addEventListener('click', () => void answerPermission('n'));
+
+// Keep modal cards centered in the visible chat/rendering area while the window
+// resizes, the right/left sidebar is dragged, or a sidebar collapses/expands.
+window.addEventListener('resize', positionVisibleModalOverlays);
+if (typeof ResizeObserver !== 'undefined') {
+  const modalLayoutObserver = new ResizeObserver(() => positionVisibleModalOverlays());
+  for (const id of ['chat-panel', 'layout', 'right-sidebar', 'sidebar']) {
+    const node = document.getElementById(id);
+    if (node) modalLayoutObserver.observe(node);
+  }
+}
+
+// Position modal overlays into the real rendering area when they appear/show.
+// Covers static overlays toggled via class and dynamic overlays appended to body.
+if (typeof MutationObserver !== 'undefined') {
+  const modalOverlayObserver = new MutationObserver((records) => {
+    for (const r of records) {
+      if (r.type === 'childList') {
+        r.addedNodes.forEach((n) => {
+          if (!(n instanceof HTMLElement)) return;
+          if ((n.classList.contains('overlay') && n.getAttribute('aria-modal') === 'true') || n.classList.contains('automation-form-overlay')) {
+            if (!n.classList.contains('hidden')) positionOverlayToRenderArea(n);
+          }
+          n.querySelectorAll<HTMLElement>('.overlay[aria-modal="true"], .automation-form-overlay').forEach((el) => {
+            if (!el.classList.contains('hidden')) positionOverlayToRenderArea(el);
+          });
+        });
+      } else if (r.type === 'attributes') {
+        const el = r.target as HTMLElement;
+        if ((el.classList.contains('overlay') && el.getAttribute('aria-modal') === 'true') || el.classList.contains('automation-form-overlay')) {
+          if (!el.classList.contains('hidden')) positionOverlayToRenderArea(el);
+        }
+      }
+    }
+  });
+  modalOverlayObserver.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+}
 
 // ---------- settings modal ----------
 const settingsOverlay = $('#settings-overlay');
@@ -10679,6 +10790,7 @@ async function runUpdateCheck(btn: HTMLButtonElement): Promise<void> {
 
 async function openSettings(): Promise<void> {
   settingsOverlay.classList.remove('hidden');
+  positionOverlayToRenderArea(settingsOverlay);
   settingsMsg.textContent = '';
   trapFocus(settingsOverlay.querySelector('.modal')!);
   try {
@@ -11205,6 +11317,25 @@ loadRightSidebarState();
 let rsideTabs: RsideTabsHandle | null = null;
 let browserTabs: BrowserTabs | null = null;
 
+/** Programmatically surface the Browser panel (agent browser_open/activate):
+ *  expand the right sidebar if collapsed, switch to the 浏览器 tab, and sync
+ *  the main-side WebContentsView bounds. No collapse animation so layout
+ *  coordinates are stable immediately for native clicks. */
+function ensureBrowserPanelVisible(): void {
+  if (rightSidebarEl.classList.contains('collapsed')) {
+    rightSidebarEl.classList.remove('collapsed');
+    rightSidebarAutoCollapsed = false;
+    saveRightSidebarState(false);
+    syncCollapseHints();
+  }
+  // Drop any in-flight collapse/expand transition class so the sidebar width
+  // is final immediately (native click coordinates depend on the stage rect).
+  rightSidebarEl.classList.remove('collapsing');
+  rsideTabs?.set('browser');
+  syncRsideVisibilityForCollapse();
+  browserTabs?.syncBounds();
+}
+
 /** Route a preview request by kind: html → 浏览器 tab iframe, everything else
  *  previewable → document dock. Returns true when in-app preview mounted, so
  *  the caller's external-app fallback is only reachable on real failure. */
@@ -11256,6 +11387,7 @@ async function openPreviewPath(path: string): Promise<boolean> {
       getLang: getUiLang,
       notify: (msg) => showToast(msg),
       onActiveChanged: () => { browserTabs?.syncBounds(); },
+      onNeedPanel: () => ensureBrowserPanelVisible(),
     });
   }
 }

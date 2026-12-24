@@ -241,7 +241,10 @@ test('dock: dispose revokes tokens; closeAll removes every viewer', async () => 
 function fakeBrowserIpc() {
   const calls = { open: [], back: [], forward: [], reload: [], close: [], bounds: [] };
   const handlers = [];
+  const requestHandlers = [];
+  const pendingRequests = new Map();
   let viewSeq = 0;
+  let reqSeq = 0;
   const ipc = {
     webviewOpen: async (url, bounds, viewId, hidden) => {
       const id = viewId ?? `webview-${++viewSeq}`;
@@ -257,6 +260,20 @@ function fakeBrowserIpc() {
     webviewClose: async (viewId) => { calls.close.push(viewId); return { ok: true }; },
     webviewBounds: async (bounds, hidden) => { calls.bounds.push({ bounds, hidden }); return { ok: true }; },
     onWebviewEvent: (cb) => { handlers.push(cb); },
+    browserSyncTabs: async () => ({ ok: true }),
+    onBrowserRequest: (cb) => { requestHandlers.push(cb); },
+    browserResponse: (id, result) => {
+      const resolve = pendingRequests.get(id);
+      if (resolve) {
+        pendingRequests.delete(id);
+        resolve(result);
+      }
+    },
+    request: (op, params) => new Promise((resolve) => {
+      const id = ++reqSeq;
+      pendingRequests.set(id, resolve);
+      for (const h of requestHandlers) h({ id, op, params });
+    }),
   };
   ipc.calls = calls;
   ipc.emit = (ev) => { for (const h of handlers) h(ev); };
@@ -373,4 +390,182 @@ test('browser: dispose closes every view and removes the DOM', async () => {
   bt.dispose();
   assert.equal(ipc.calls.close.length - closesBefore, 2);
   assert.equal(root.querySelector('.browser-tab-strip'), null);
+});
+
+test('browser: syncs tab snapshots to main and tags local iframes for inspect', async () => {
+  const root = el('div', 'browser-tab-root');
+  const base = fakeBrowserIpc();
+  const syncs = [];
+  const ipc = {
+    ...base,
+    browserSyncTabs: async (tabs) => { syncs.push(tabs); return { ok: true }; },
+  };
+  const bt = mountBrowserTabs({ root, getLang: () => 'en', ipc, notify: () => {} });
+  await bt.openUrl('https://sync.example.com');
+  let last = syncs.at(-1);
+  assert.equal(last.length, 1);
+  assert.equal(last[0].kind, 'external');
+  assert.equal(last[0].active, true);
+  assert.ok(last[0].viewId, 'snapshot carries the main-side viewId');
+
+  await bt.openLocalFile('C:\\work\\sync.html');
+  const frame = root.querySelector('.browser-local-frame');
+  assert.ok(frame.src.includes('nexusInspect=1'), 'local iframe requests the inspect bridge');
+  last = syncs.at(-1);
+  assert.equal(last.length, 2);
+  assert.equal(last.find((t) => t.kind === 'local').active, true);
+  bt.dispose();
+});
+
+test('browser: reload keeps the inspect bridge and agent open requests surface the panel', async () => {
+  const root = el('div', 'browser-tab-root');
+  const ipc = fakeBrowserIpc();
+  let needPanel = 0;
+  const bt = mountBrowserTabs({
+    root,
+    getLang: () => 'en',
+    ipc,
+    notify: () => {},
+    onNeedPanel: () => { needPanel++; },
+  });
+  await bt.openLocalFile('C:\\work\\local.html');
+  const frame = root.querySelector('.browser-local-frame');
+  frame.dispatchEvent(new win.Event('load'));
+  bt.reload();
+  assert.ok(frame.src.includes('nexusInspect=1'), 'reload keeps the inspect bridge query');
+  frame.dispatchEvent(new win.Event('load'));
+
+  const res = await ipc.request('open', {
+    kind: 'external',
+    target: 'https://agent.example.com/demo',
+    timeoutMs: 500,
+  });
+  assert.equal(needPanel, 1);
+  assert.equal(res.ok, true);
+  assert.equal(res.data.ready, true);
+  assert.equal(res.data.kind, 'external');
+  assert.equal(res.data.url, 'https://agent.example.com/demo');
+  assert.equal(bt.active().id, res.data.tabId);
+  assert.equal(bt.active().url, 'https://agent.example.com/demo');
+  assert.equal(ipc.calls.open.at(-1).url, 'https://agent.example.com/demo');
+  assert.equal(res.data.tabs.length, 2);
+  bt.dispose();
+});
+
+test('browser: agent open request for a local HTML file waits for load', async () => {
+  const root = el('div', 'browser-tab-root');
+  const ipc = fakeBrowserIpc();
+  let needPanel = 0;
+  const bt = mountBrowserTabs({
+    root,
+    getLang: () => 'en',
+    ipc,
+    notify: () => {},
+    onNeedPanel: () => { needPanel++; },
+  });
+  const pending = ipc.request('open', {
+    kind: 'local',
+    target: 'C:\\work\\agent.html',
+    timeoutMs: 500,
+  });
+  await flush();
+  await flush();
+  const frame = root.querySelector('.browser-local-frame');
+  assert.ok(frame, 'iframe mounted');
+  assert.ok(frame.src.includes('nexusInspect=1'));
+  frame.dispatchEvent(new win.Event('load'));
+  const res = await pending;
+  assert.equal(needPanel, 1);
+  assert.equal(res.ok, true);
+  assert.equal(res.data.kind, 'local');
+  assert.equal(res.data.ready, true);
+  assert.equal(res.data.url, 'C:\\work\\agent.html');
+  assert.equal(bt.active().id, res.data.tabId);
+  assert.equal(res.data.tabs.find((t) => t.id === res.data.tabId).active, true);
+  bt.dispose();
+});
+
+test('browser: local inspect/click/hover/scroll requests use iframe bridge and native point', async () => {
+  const root = el('div', 'browser-tab-root');
+  const ipc = fakeBrowserIpc();
+  const bt = mountBrowserTabs({ root, getLang: () => 'en', ipc, notify: () => {} });
+  await bt.openLocalFile('C:\\work\\interactive.html');
+  const frame = root.querySelector('.browser-local-frame');
+  frame.dispatchEvent(new win.Event('load'));
+  const postLog = [];
+  const fakeFrameWin = {
+    postMessage(msg) {
+      postLog.push(msg);
+      let result;
+      if (msg.op === 'locate') {
+        result = { ok: true, data: { ok: true, visible: true, point: { x: 30, y: 40, cssX: 30, cssY: 40 } } };
+      } else if (msg.op === 'inspect') {
+        result = { ok: true, data: { title: 'T', url: 'nexus-preview://x' } };
+      } else {
+        result = { ok: true, data: { ok: true, input: 'synthetic-js' } };
+      }
+      setTimeout(() => {
+        win.dispatchEvent(
+          new win.MessageEvent('message', {
+            data: { __nexusBrowserRpcResult: msg.__nexusBrowserRpc, result },
+            source: fakeFrameWin,
+          }),
+        );
+      }, 0);
+    },
+  };
+  Object.defineProperty(frame, 'contentWindow', { value: fakeFrameWin, configurable: true });
+  const rectVisible = () => ({
+    left: 100, top: 50, width: 400, height: 300, right: 500, bottom: 350, x: 100, y: 50, toJSON() {},
+  });
+  frame.getBoundingClientRect = rectVisible;
+  const origEfp = document.elementFromPoint;
+  document.elementFromPoint = () => frame;
+  try {
+    const tabId = bt.active().id;
+    const clicked = await ipc.request('click', {
+      tabId,
+      spec: { selector: '#tab2', index: 0, waitMs: 0 },
+    });
+    assert.equal(clicked.ok, true);
+    assert.deepEqual(clicked.data.needsNativeInput, { op: 'click', x: 130, y: 90 });
+    assert.equal(clicked.data.input, undefined, 'main labels the replay as native-mouse');
+
+    // Non-visible iframe falls back to the in-page DOM click.
+    frame.getBoundingClientRect = () => ({
+      left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON() {},
+    });
+    const fallback = await ipc.request('click', {
+      tabId,
+      spec: { selector: '#tab2', index: 0, waitMs: 0 },
+    });
+    assert.equal(fallback.ok, true);
+    assert.equal(fallback.data.input, 'synthetic-js');
+
+    frame.getBoundingClientRect = rectVisible;
+    const hovered = await ipc.request('hover', {
+      tabId,
+      spec: { selector: '#tab2', index: 0, waitMs: 0 },
+    });
+    assert.deepEqual(hovered.data.needsNativeInput, { op: 'hover', x: 130, y: 90 });
+
+    const scrolled = await ipc.request('scroll', {
+      tabId,
+      spec: { direction: 'down', amount: 300, waitMs: 0 },
+    });
+    assert.equal(scrolled.ok, true);
+    const inspected = await ipc.request('inspect', { tabId, spec: { selector: 'body' } });
+    assert.equal(inspected.ok, true);
+    assert.equal(inspected.data.title, 'T');
+    assert.ok(postLog.some((m) => m.op === 'locate'));
+    // Visible click/hover ask main for a trusted native event instead of
+    // synthesizing a DOM event inside the iframe.
+    assert.equal(postLog.filter((m) => m.op === 'hover').length, 0);
+    assert.ok(postLog.some((m) => m.op === 'click'), 'hidden fallback used DOM click');
+    assert.ok(postLog.some((m) => m.op === 'scroll'));
+    assert.ok(postLog.some((m) => m.op === 'inspect'));
+  } finally {
+    document.elementFromPoint = origEfp;
+    bt.dispose();
+  }
 });

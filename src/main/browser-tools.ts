@@ -1,0 +1,573 @@
+/**
+ * In-process `browser` MCP tool family — the agent-facing surface of the
+ * desktop Browser panel (right sidebar).
+ *
+ * Tools:
+ *   browser_tabs     list the open Browser tabs (active tab marked)
+ *   browser_open     open a local HTML file or http(s) URL in the Browser panel
+ *   browser_inspect  read the active/selected tab's title, body text/HTML,
+ *                    scroll state and computed CSS (whole body or selector)
+ *   browser_click    click an element (native trusted mouse on external pages
+ *                    and visible local tabs; JS click fallback)
+ *   browser_hover    move the mouse over an element (CSS :hover on external
+ *                    pages / visible local tabs; synthetic events fallback)
+ *   browser_scroll   scroll the page or an element into view
+ *
+ * External http(s) tabs are inspected/clicked in their WebContentsView
+ * (src/main/webview-manager.ts). Local HTML tabs are opaque-origin sandboxed
+ * iframes, so they run the same DOM helper injected by the preview protocol
+ * and are queried through the renderer bridge (src/main/browser-bridge.ts).
+ */
+
+import { fileURLToPath } from 'node:url';
+import {
+  normalizeClickSpec,
+  normalizeHoverSpec,
+  normalizeInspectSpec,
+  normalizeScrollSpec,
+  type BrowserClickSpec,
+  type BrowserHoverSpec,
+  type BrowserInspectSpec,
+  type BrowserScrollSpec,
+} from '../shared/browser-inspect.js';
+import {
+  findBrowserTab,
+  getBrowserTabSnapshots,
+  requestBrowserRenderer,
+  sendNativeWindowInput,
+  updateBrowserTabSnapshots,
+  type BrowserTabSnapshot,
+} from './browser-bridge.js';
+
+export type BrowserToolResult = { content: string; isError: boolean };
+
+export const BROWSER_TOOLS = new Set([
+  'browser_tabs',
+  'browser_open',
+  'browser_inspect',
+  'browser_click',
+  'browser_hover',
+  'browser_scroll',
+]);
+
+export interface BrowserToolDef {
+  name: string;
+  description: string;
+  inputSchema: unknown;
+  server: string;
+}
+
+const TAB_ID_DESC =
+  'Optional Browser panel tab id from browser_tabs. Omit to target the currently active tab.';
+
+export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
+  {
+    name: 'browser_tabs',
+    description:
+      'List the tabs open in the desktop Browser panel (right sidebar), including each tab id, title, URL, kind (local HTML file or external website), and which tab is active. ' +
+      'Call this before browser_inspect/browser_click when you need to pick a specific tab; browser_inspect/click/hover/scroll default to the active tab.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+    server: 'browser',
+  },
+  {
+    name: 'browser_open',
+    description:
+      'Open a local HTML file or an http(s) URL in the desktop Browser panel (right sidebar). ' +
+      'Switches the right sidebar to the Browser tab, makes the opened page the active tab, and waits for it to finish loading (default up to 10s) so a following browser_inspect sees the rendered page. ' +
+      'Use this to open an HTML prototype/file you created or a website you want to inspect, then call browser_inspect / browser_click / browser_scroll to explore it. ' +
+      'Local files must be absolute paths (a file:// URL is also accepted) inside a preview-allowed root (e.g. the project working directory or a user-attached folder). ' +
+      'URLs must be http/https (bare domains like "example.com" are prefixed with https://).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Absolute path (or file:// URL) of a local HTML file to open in the Browser panel.',
+        },
+        url: {
+          type: 'string',
+          description: 'http(s) URL to open in the Browser panel (bare domain allowed, e.g. "example.com").',
+        },
+        timeoutMs: {
+          type: 'number',
+          description: 'How long to wait for the page to finish loading, in milliseconds (1000-20000, default 10000).',
+        },
+      },
+    },
+    server: 'browser',
+  },
+  {
+    name: 'browser_inspect',
+    description:
+      'Inspect the live DOM/CSS of a tab in the desktop Browser panel (defaults to the active tab). ' +
+      'Returns page title/URL, viewport size, scroll position, body text, optional body HTML, the computed style summary of <body>, and when `selector` is given, up to maxElements matches with their tag/id/classes/rect, text, computed CSS (layout, colors, typography, flex/grid, borders, overflow, etc.) and optional outerHTML. ' +
+      'Use it to see exactly how a rendered page or local HTML prototype looks in the Browser tab and to produce concrete UI/CSS improvement suggestions without guessing. ' +
+      'Works for both external websites and local HTML files opened in the Browser tab.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'string', description: TAB_ID_DESC },
+        selector: {
+          type: 'string',
+          description:
+            'Optional CSS selector to inspect (e.g. "header", ".hero button", "#app > main"). Omit to get the body summary only.',
+        },
+        includeHtml: {
+          type: 'boolean',
+          description: 'Include body innerHTML (and matched elements outerHTML). Default false; truncated by maxChars.',
+        },
+        includeText: {
+          type: 'boolean',
+          description: 'Include body visible text. Default true.',
+        },
+        maxChars: {
+          type: 'number',
+          description: 'Character cap for body text/HTML per field (500-30000, default 6000).',
+        },
+        maxElements: {
+          type: 'number',
+          description: 'Maximum selector matches to describe (1-20, default 5).',
+        },
+        waitMs: {
+          type: 'number',
+          description: 'Delay before reading, in milliseconds (0-5000, default 0) to let async rendering settle.',
+        },
+      },
+    },
+    server: 'browser',
+  },
+  {
+    name: 'browser_click',
+    description:
+      'Click an element matching a CSS selector in the desktop Browser panel tab (defaults to the active tab). ' +
+      'Scrolls the element into view, then performs a real trusted mouse click (mouseMove + mouseDown + mouseUp) so SPA handlers, links, toggles and page-internal tabs respond like a human click. ' +
+      'For local HTML iframes the renderer attempts the same trusted click through the app window when the iframe is visible, and falls back to a DOM click otherwise. ' +
+      'Waits briefly (waitMs, default 250ms) after clicking so handlers/re-renders settle; call browser_inspect afterwards to verify the resulting DOM/CSS.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'string', description: TAB_ID_DESC },
+        selector: { type: 'string', description: 'CSS selector of the element to click.' },
+        index: {
+          type: 'number',
+          description: 'Zero-based index among selector matches (default 0).',
+        },
+        waitMs: {
+          type: 'number',
+          description: 'Delay after clicking before returning, in milliseconds (0-5000, default 250).',
+        },
+      },
+      required: ['selector'],
+    },
+    server: 'browser',
+  },
+  {
+    name: 'browser_hover',
+    description:
+      'Move the mouse over an element matching a CSS selector in the desktop Browser panel tab (defaults to the active tab). ' +
+      'External pages and visible local HTML iframes receive a real mouseMove (so CSS :hover styles apply); hidden local tabs fall back to synthetic mouseover/mousemove events. ' +
+      'Use it to inspect hover-revealed menus, tooltips or :hover CSS states with browser_inspect afterwards.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'string', description: TAB_ID_DESC },
+        selector: { type: 'string', description: 'CSS selector of the element to hover.' },
+        index: {
+          type: 'number',
+          description: 'Zero-based index among selector matches (default 0).',
+        },
+        waitMs: {
+          type: 'number',
+          description: 'Delay after hovering before returning, in milliseconds (0-5000, default 120).',
+        },
+      },
+      required: ['selector'],
+    },
+    server: 'browser',
+  },
+  {
+    name: 'browser_scroll',
+    description:
+      'Scroll the page in the desktop Browser panel tab (defaults to the active tab). ' +
+      'Provide `selector` to scroll that element into view — and, if it is a scrollable container, scroll its contents by `direction`/`amount` — or omit it and use `direction` ("down"/"up" by `amount` pixels, or "top"/"bottom" for whole-page jumps). ' +
+      'Returns the resulting scroll position and page height so you can inspect content below the fold.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'string', description: TAB_ID_DESC },
+        selector: { type: 'string', description: 'Optional CSS selector to scroll into view (overrides direction).' },
+        direction: {
+          type: 'string',
+          enum: ['up', 'down', 'top', 'bottom'],
+          description: 'Scroll direction when selector is omitted (default "down").',
+        },
+        amount: {
+          type: 'number',
+          description: 'Pixels to scroll for direction up/down (1-20000, default 600).',
+        },
+        waitMs: {
+          type: 'number',
+          description: 'Delay after scrolling before returning, in milliseconds (0-5000, default 100).',
+        },
+      },
+    },
+    server: 'browser',
+  },
+];
+
+function errMsg(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Validate/normalize an http(s) URL for browser_open (bare domains get https). */
+export function normalizeHttpUrl(raw: string): string | null {
+  const u = raw.trim();
+  if (!u || u.length > 4096 || /[\0\r\n]/.test(u)) return null;
+  try {
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(u)) {
+      const parsed = new URL(u);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      if (!parsed.hostname) return null;
+      return parsed.toString();
+    }
+    if (/\s/.test(u) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u) && !/^(?:localhost|\[[0-9a-fA-F:]+\]|[^:/\s]+)(?::\d+)?(?:[/?#]|$)/.test(u)) {
+      return null;
+    }
+    const parsed = new URL('https://' + u);
+    if (parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** Validate/normalize a local file path for browser_open. */
+export function normalizeLocalPath(raw: string): string | null {
+  let p = raw.trim();
+  if (!p || p.length > 4096 || /[\0\r\n]/.test(p)) return null;
+  if (/^file:\/\//i.test(p)) {
+    try {
+      p = fileURLToPath(p);
+    } catch {
+      return null;
+    }
+  }
+  if (!(/^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\') || p.startsWith('/'))) return null;
+  return p;
+}
+
+/** Browser panel local tabs can only be inspected when they are HTML. */
+export function isHtmlPath(p: string): boolean {
+  try {
+    const clean = p.split(/[?#]/, 1)[0];
+    return /\.(?:html?|xhtml)$/i.test(clean);
+  } catch {
+    return false;
+  }
+}
+
+export type OpenTarget =
+  | { ok: true; kind: 'local' | 'external'; target: string }
+  | { ok: false; error: string };
+
+/** Decide whether browser_open opens a local file or an external URL. */
+export function normalizeOpenTarget(args: Record<string, unknown>): OpenTarget {
+  const rawPath =
+    typeof args.path === 'string' && args.path.trim()
+      ? args.path
+      : typeof args.file === 'string' && args.file.trim()
+        ? args.file
+        : '';
+  const rawUrl = typeof args.url === 'string' && args.url.trim() ? args.url : '';
+  if (rawPath && rawUrl) return { ok: false, error: 'provide only one of path or url' };
+  if (rawPath) {
+    const p = normalizeLocalPath(rawPath);
+    if (!p) {
+      return {
+        ok: false,
+        error: 'path must be an absolute local file path (or file:// URL) — relative paths are not supported',
+      };
+    }
+    if (!isHtmlPath(p)) {
+      return { ok: false, error: 'path must point to an HTML file (.html/.htm/.xhtml)' };
+    }
+    return { ok: true, kind: 'local', target: p };
+  }
+  if (rawUrl) {
+    const u = normalizeHttpUrl(rawUrl);
+    if (!u) return { ok: false, error: 'url must be an http:// or https:// URL (bare domains are allowed)' };
+    return { ok: true, kind: 'external', target: u };
+  }
+  // Convenience alias: `target` auto-detects URL vs local path.
+  const rawTarget = typeof args.target === 'string' ? args.target.trim() : '';
+  if (!rawTarget) return { ok: false, error: 'path or url is required for browser_open' };
+  if (
+    /^(?:https?:\/\/|www\.)/i.test(rawTarget) ||
+    /^localhost(?::\d+)?(?:[/?#]|$)/i.test(rawTarget) ||
+    /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:[/?#]|$)/.test(rawTarget)
+  ) {
+    const u = normalizeHttpUrl(rawTarget);
+    if (u) return { ok: true, kind: 'external', target: u };
+  }
+  const p = normalizeLocalPath(rawTarget);
+  if (p && isHtmlPath(p)) return { ok: true, kind: 'local', target: p };
+  return { ok: false, error: 'target must be an http(s) URL or an absolute local HTML file path' };
+}
+
+function publicTab(t: BrowserTabSnapshot): Record<string, unknown> {
+  return {
+    id: t.id,
+    title: t.name,
+    url: t.url,
+    kind: t.kind,
+    active: t.active,
+    loading: t.loading,
+  };
+}
+
+function noTabResult(tabId?: string): BrowserToolResult {
+  const tabs = getBrowserTabSnapshots();
+  const note = tabs.length === 0
+    ? 'No tabs are open in the Browser panel. Call browser_open with a local HTML path or URL first.'
+    : tabId
+      ? `No Browser tab with id "${tabId}". Use browser_tabs to list open tabs.`
+      : 'No active Browser tab. Call browser_open first or pass tabId from browser_tabs.';
+  return {
+    content: JSON.stringify({ ok: false, error: note, tabs: tabs.map(publicTab) }),
+    isError: true,
+  };
+}
+
+interface Envelope {
+  ok?: boolean;
+  data?: unknown;
+  error?: string;
+}
+
+type PanelOp = 'inspect' | 'click' | 'hover' | 'scroll';
+
+async function callInTab(
+  args: Record<string, unknown>,
+  op: PanelOp,
+  spec: BrowserInspectSpec | BrowserClickSpec | BrowserHoverSpec | BrowserScrollSpec,
+): Promise<{ result: BrowserToolResult }> {
+  const tabId = typeof args.tabId === 'string' && args.tabId.trim() ? args.tabId.trim() : undefined;
+  let tab = findBrowserTab(tabId);
+  if (!tab) return { result: noTabResult(tabId) };
+
+  // Best-effort: surface the target tab in the Browser panel before acting so
+  // the user can watch the interaction and native mouse coordinates are valid.
+  try {
+    const rawAct = await requestBrowserRenderer('activate', { tabId: tab.id }, 4000);
+    const act = (rawAct && typeof rawAct === 'object' ? rawAct : {}) as Envelope;
+    const actData = (act.data && typeof act.data === 'object' ? act.data : {}) as { tabs?: unknown };
+    if (Array.isArray(actData.tabs)) updateBrowserTabSnapshots(actData.tabs);
+  } catch { /* renderer bridge unavailable (headless tests / window closing) */ }
+  tab = findBrowserTab(tab.id) ?? tab;
+
+  let res: Envelope;
+  if (tab.kind === 'external') {
+    if (!tab.viewId) {
+      return {
+        result: {
+          content: JSON.stringify({ ok: false, error: 'Browser tab has no live webview (still opening or closed).' }),
+          isError: true,
+        },
+      };
+    }
+    // Lazy import: webview-manager pulls Electron's WebContentsView, which keeps
+    // mcp-hub importable in headless tests that only stub ipcMain.
+    const wv = await import('./webview-manager.js');
+    if (op === 'inspect') res = await wv.inspectWebview(tab.viewId, spec as BrowserInspectSpec);
+    else if (op === 'click') res = await wv.clickWebview(tab.viewId, spec as BrowserClickSpec);
+    else if (op === 'hover') res = await wv.hoverWebview(tab.viewId, spec as BrowserHoverSpec);
+    else res = await wv.scrollWebview(tab.viewId, spec as BrowserScrollSpec);
+  } else {
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(tab.id)) {
+      return {
+        result: { content: JSON.stringify({ ok: false, error: 'invalid tab id' }), isError: true },
+      };
+    }
+    try {
+      const raw = await requestBrowserRenderer(op, { tabId: tab.id, spec });
+      res = (raw && typeof raw === 'object' ? raw : { ok: false, error: 'empty renderer response' }) as Envelope;
+      // A visible local iframe returns the iframe-relative point and asks main
+      // to replay a trusted mouse event on the app window.
+      if (res.ok && res.data && typeof res.data === 'object') {
+        const d = res.data as Record<string, unknown>;
+        const ni = d.needsNativeInput as { op?: unknown; x?: unknown; y?: unknown } | undefined;
+        if (ni && typeof ni === 'object') {
+          const inputOp = ni.op === 'hover' ? 'hover' : 'click';
+          const native = sendNativeWindowInput({ op: inputOp, x: Number(ni.x), y: Number(ni.y) });
+          if (!native.ok) {
+            res = { ok: false, error: native.error || 'native input failed' };
+          } else {
+            const rest = { ...d };
+            delete rest.needsNativeInput;
+            res = {
+              ok: true,
+              data: {
+                ...rest,
+                input: inputOp === 'click' ? 'native-mouse' : 'native-mouse-move',
+                displayPoint: { x: native.x, y: native.y },
+              },
+            };
+          }
+        }
+      }
+    } catch (err) {
+      res = { ok: false, error: errMsg(err) };
+    }
+  }
+
+  if (!res.ok) {
+    return {
+      result: {
+        content: JSON.stringify({ ok: false, tab: publicTab(tab), error: res.error || `${op} failed` }),
+        isError: true,
+      },
+    };
+  }
+  return {
+    result: {
+      content: JSON.stringify(
+        op === 'inspect'
+          ? { ok: true, tab: publicTab(tab), inspection: res.data }
+          : { ok: true, tab: publicTab(tab), action: res.data },
+      ),
+      isError: false,
+    },
+  };
+}
+
+export async function callBrowserTool(name: string, args: unknown): Promise<BrowserToolResult> {
+  const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+  switch (name) {
+    case 'browser_tabs': {
+      const tabs = getBrowserTabSnapshots();
+      return {
+        content: JSON.stringify({
+          ok: true,
+          count: tabs.length,
+          activeTabId: tabs.find((t) => t.active)?.id ?? null,
+          tabs: tabs.map(publicTab),
+          ...(tabs.length === 0
+            ? { note: 'No Browser panel tabs are open yet. Use browser_open with a local HTML path or URL first.' }
+            : {}),
+        }),
+        isError: false,
+      };
+    }
+    case 'browser_open': {
+      const target = normalizeOpenTarget(a);
+      if (!target.ok) {
+        return {
+          content: JSON.stringify({ ok: false, error: target.error }),
+          isError: true,
+        };
+      }
+      const timeoutRaw = typeof a.timeoutMs === 'number' && Number.isFinite(a.timeoutMs) ? a.timeoutMs : 10000;
+      const timeoutMs = Math.max(1000, Math.min(20000, Math.round(timeoutRaw)));
+      try {
+        const raw = await requestBrowserRenderer(
+          'open',
+          { kind: target.kind, target: target.target, timeoutMs },
+          timeoutMs + 5000,
+        );
+        const res = (raw && typeof raw === 'object' ? raw : { ok: false, error: 'empty renderer response' }) as Envelope;
+        const data = (res.data && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
+        if (Array.isArray(data.tabs)) updateBrowserTabSnapshots(data.tabs);
+        if (!res.ok) {
+          return {
+            content: JSON.stringify({
+              ok: false,
+              error: res.error || 'failed to open in the Browser panel',
+              request: { kind: target.kind, target: target.target },
+            }),
+            isError: true,
+          };
+        }
+        const tabId = typeof data.tabId === 'string' ? data.tabId : '';
+        const snap: BrowserTabSnapshot =
+          getBrowserTabSnapshots().find((t) => t.id === tabId) ?? {
+            id: tabId,
+            name: typeof data.name === 'string' ? data.name : target.target,
+            url: typeof data.url === 'string' ? data.url : target.target,
+            kind: target.kind,
+            active: true,
+            loading: data.ready !== true,
+          };
+        const ready = data.ready === true;
+        return {
+          content: JSON.stringify({
+            ok: true,
+            tab: publicTab(snap),
+            ready,
+            ...(ready
+              ? {}
+              : {
+                  note:
+                    'The tab was opened but did not finish loading within the wait window; call browser_inspect (optionally with waitMs) or retry browser_open.',
+                }),
+          }),
+          isError: false,
+        };
+      } catch (err) {
+        return {
+          content: JSON.stringify({
+            ok: false,
+            error: errMsg(err),
+            request: { kind: target.kind, target: target.target },
+          }),
+          isError: true,
+        };
+      }
+    }
+    case 'browser_inspect': {
+      const spec = normalizeInspectSpec(a);
+      if (spec.waitMs && spec.waitMs > 0) await sleep(spec.waitMs);
+      const { result } = await callInTab(a, 'inspect', spec);
+      return result;
+    }
+    case 'browser_click': {
+      const spec = normalizeClickSpec(a);
+      if (!spec) {
+        return {
+          content: JSON.stringify({ ok: false, error: 'selector is required for browser_click' }),
+          isError: true,
+        };
+      }
+      const { result } = await callInTab(a, 'click', spec);
+      if (!result.isError && spec.waitMs && spec.waitMs > 0) await sleep(spec.waitMs);
+      return result;
+    }
+    case 'browser_hover': {
+      const spec = normalizeHoverSpec(a);
+      if (!spec) {
+        return {
+          content: JSON.stringify({ ok: false, error: 'selector is required for browser_hover' }),
+          isError: true,
+        };
+      }
+      const { result } = await callInTab(a, 'hover', spec);
+      if (!result.isError && spec.waitMs && spec.waitMs > 0) await sleep(spec.waitMs);
+      return result;
+    }
+    case 'browser_scroll': {
+      const spec = normalizeScrollSpec(a);
+      const { result } = await callInTab(a, 'scroll', spec);
+      if (!result.isError && spec.waitMs && spec.waitMs > 0) await sleep(spec.waitMs);
+      return result;
+    }
+    default:
+      return { content: `Unknown browser tool: ${name}`, isError: true };
+  }
+}

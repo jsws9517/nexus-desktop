@@ -32,6 +32,7 @@ import { refreshLang } from 'nexus-coder/dist/src/i18n/index.js';
 // going through a core RPC (and without importing it into the main process).
 import { transcribeAudio } from 'nexus-coder/dist/src/stt/index.js';
 import { GLOBAL_SCOPE, preAuthorizeRoot } from 'nexus-coder/dist/src/security/path-authorizer.js';
+import { resolveTempCaptureGrants } from './temp-image-auth.js';
 import { dataRoot, paths } from 'nexus-coder/dist/src/config/paths.js';
 import { applyRuntimeTimeouts } from 'nexus-coder/dist/src/llm/timeout-config.js';
 import type {
@@ -3292,6 +3293,14 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
    * enforced across every resumed cycle, so the total is still bounded.
    */
   private async runTurn(input: string, origin: RunOrigin = 'user'): Promise<TurnUsage> {
+    // Screenshots pasted/attached by the desktop live in narrowly-named temp
+    // capture dirs. Pre-authorize those roots so auto/unattended turns can hand
+    // the image to the vision model instead of silently denying it.
+    try {
+      for (const root of resolveTempCaptureGrants(input)) {
+        preAuthorizeRoot(root, GLOBAL_SCOPE);
+      }
+    } catch { /* best-effort: never block a turn on capture path parsing */ }
     // A crash recovery restores the original origin and start time, so an
     // unattended run that dies mid-way is still eligible for auto-resume and
     // its wall clock is not reset by the resuming process.

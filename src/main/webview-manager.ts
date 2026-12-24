@@ -21,6 +21,16 @@
 import { WebContentsView, ipcMain, shell, session, type BrowserWindow, type WebContents } from 'electron';
 import { CHANNELS } from '../ipc/channels.js';
 import { logger } from '../shared/logger.js';
+import {
+  buildHoverPageExpression,
+  buildInspectPageExpression,
+  buildLocatePageExpression,
+  buildScrollPageExpression,
+  type BrowserClickSpec,
+  type BrowserHoverSpec,
+  type BrowserInspectSpec,
+  type BrowserScrollSpec,
+} from '../shared/browser-inspect.js';
 
 export interface WebviewBoundsLike {
   readonly x: number;
@@ -183,6 +193,124 @@ function destroyView(viewId: string, skipChildRemove = false): void {
 
 // ── IPC handlers (registered once at startup) ───────────────────────────
 
+/** Run a fixed, parameterized inspection expression in an external Browser view. */
+async function evalInView(
+  viewId: string,
+  expression: string,
+  timeoutMs = 8000,
+): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+  const lv = store().get(viewId);
+  if (!lv || lv.view.webContents.isDestroyed()) return { ok: false, error: 'unknown browser view' };
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const data = await Promise.race([
+      lv.view.webContents.executeJavaScript(expression, true),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('page evaluation timed out')), timeoutMs);
+      }),
+    ]);
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Unwrap page-helper results that carry their own `{ ok, error }` flag. */
+function unwrapInner(res: { ok: boolean; data?: unknown; error?: string }): {
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+} {
+  if (!res.ok) return res;
+  const inner = res.data as { ok?: unknown; error?: unknown } | null | undefined;
+  if (inner && inner.ok === false) {
+    return { ok: false, error: typeof inner.error === 'string' ? inner.error : 'page operation failed' };
+  }
+  return res;
+}
+
+export async function inspectWebview(
+  viewId: string,
+  spec: BrowserInspectSpec = {},
+): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+  return unwrapInner(await evalInView(viewId, buildInspectPageExpression(spec)));
+}
+
+async function locateInView(
+  viewId: string,
+  spec: { selector: string; index?: number },
+): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
+  const lv = store().get(viewId);
+  if (!lv || lv.view.webContents.isDestroyed()) return { ok: false, error: 'unknown browser view' };
+  const res = await unwrapInner(await evalInView(viewId, buildLocatePageExpression(spec)));
+  if (!res.ok) return { ok: false, error: res.error };
+  const data = (res.data && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
+  if (data.visible === false) return { ok: false, error: 'element is not visible' };
+  const hit = data.hitTest as { hit?: unknown; coveredBy?: Record<string, unknown> } | undefined;
+  if (hit && hit.hit === false) {
+    const cover = hit.coveredBy && typeof hit.coveredBy === 'object' ? hit.coveredBy : {};
+    const tag = typeof cover.tag === 'string' ? cover.tag : 'another element';
+    const id = typeof cover.id === 'string' && cover.id ? `#${cover.id}` : '';
+    return { ok: false, error: `element is covered by <${tag}${id}>` };
+  }
+  return { ok: true, data };
+}
+
+function inputPoint(data: Record<string, unknown>): { cssX: number; cssY: number } {
+  const pt = (data.point && typeof data.point === 'object' ? data.point : {}) as Record<string, unknown>;
+  const cssX = typeof pt.cssX === 'number' ? pt.cssX : typeof pt.x === 'number' ? pt.x : 0;
+  const cssY = typeof pt.cssY === 'number' ? pt.cssY : typeof pt.y === 'number' ? pt.y : 0;
+  return { cssX, cssY };
+}
+
+/** Real trusted mouse click in an external view (sendInputEvent pipeline). */
+export async function clickWebview(
+  viewId: string,
+  spec: BrowserClickSpec,
+): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+  const lv = store().get(viewId);
+  if (!lv || lv.view.webContents.isDestroyed()) return { ok: false, error: 'unknown browser view' };
+  const loc = await locateInView(viewId, { selector: spec.selector, index: spec.index });
+  if (!loc.ok || !loc.data) return { ok: false, error: loc.error };
+  const wc = lv.view.webContents;
+  const { cssX, cssY } = inputPoint(loc.data);
+  const zoom = typeof wc.getZoomFactor === 'function' ? wc.getZoomFactor() || 1 : 1;
+  const x = Math.round(cssX * zoom);
+  const y = Math.round(cssY * zoom);
+  try { wc.focus(); } catch { /* not focusable in background */ }
+  wc.sendInputEvent({ type: 'mouseMove', x, y });
+  wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+  wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+  return { ok: true, data: { ...loc.data, input: 'native-mouse', displayPoint: { x, y } } };
+}
+
+/** Real mouse move in an external view (activates CSS :hover). */
+export async function hoverWebview(
+  viewId: string,
+  spec: BrowserHoverSpec,
+): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+  const lv = store().get(viewId);
+  if (!lv || lv.view.webContents.isDestroyed()) return { ok: false, error: 'unknown browser view' };
+  const loc = await locateInView(viewId, { selector: spec.selector, index: spec.index });
+  if (!loc.ok || !loc.data) return { ok: false, error: loc.error };
+  const wc = lv.view.webContents;
+  const { cssX, cssY } = inputPoint(loc.data);
+  const zoom = typeof wc.getZoomFactor === 'function' ? wc.getZoomFactor() || 1 : 1;
+  const x = Math.round(cssX * zoom);
+  const y = Math.round(cssY * zoom);
+  wc.sendInputEvent({ type: 'mouseMove', x, y });
+  return { ok: true, data: { ...loc.data, input: 'native-mouse', displayPoint: { x, y } } };
+}
+
+export async function scrollWebview(
+  viewId: string,
+  spec: BrowserScrollSpec = {},
+): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+  return unwrapInner(await evalInView(viewId, buildScrollPageExpression(spec)));
+}
+
 export function installWebviewHandlers(d: WebviewManagerDeps): void {
   deps = d;
   views = new Map();
@@ -240,7 +368,15 @@ export function installWebviewHandlers(d: WebviewManagerDeps): void {
       }
       return { ok: false, error: 'attach failed' };
     }
-    return { ok: true, viewId: lv.viewId };
+    const wc = lv.view.webContents;
+    return {
+      ok: true,
+      viewId: lv.viewId,
+      url: wc.getURL(),
+      title: wc.getTitle(),
+      canGoBack: wc.navigationHistory.canGoBack(),
+      canGoForward: wc.navigationHistory.canGoForward(),
+    };
   });
 
   ipcMain.handle(CHANNELS.webviewBack, async (_e, params: unknown) => {

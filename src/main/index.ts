@@ -40,6 +40,7 @@ import { CHANNELS } from '../ipc/channels.js';
 import { setPreviewCtx, setPreviewCwd, registerPreviewProtocol, installPreviewHandlers, destroyPreviewContext } from '../main/preview-protocol.js';
 import { installPreviewDocumentHandlers, docCache } from '../main/preview-docs.js';
 import { installWebviewHandlers, destroyAllWebviews } from '../main/webview-manager.js';
+import { installBrowserBridge } from '../main/browser-bridge.js';
 
 // Windows UTF-8 child stdio contract (same as nexus-core's
 // bootstrapProcessEncoding in src/utils/child-env.ts): on Chinese Windows a
@@ -1112,6 +1113,7 @@ app.whenReady().then(async () => {
         getWin: () => win,
         pushEvent: (payload) => { send(CHANNELS.webviewEvent, payload); },
       });
+      installBrowserBridge({ getWin: () => win });
       createWindow();
 
     // Silent startup check for a newer core overlay. Only surfaces availability

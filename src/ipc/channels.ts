@@ -101,6 +101,10 @@ export const CHANNELS = {
   webviewReload: 'nexus:webviewReload',
   webviewClose: 'nexus:webviewClose',
   webviewBounds: 'nexus:webviewBounds',
+  // Browser panel <-> agent tools bridge (tab snapshots + local iframe inspect).
+  browserSyncTabs: 'nexus:browserSyncTabs',
+  browserResponse: 'nexus:browserResponse',
+  browserRequest: 'nexus:browserRequest',
   // T6 automation control plane (runner-side; main-process owned, no worker
   // round-trip — the store lives in automation.db next to the session store).
   automationList: 'nexus:automationList',

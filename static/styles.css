@@ -1848,6 +1848,7 @@ label.field-label[for="model-select"]     { width: 58px; }
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+  font: inherit;
   font-size: 11px;
   color: var(--text-dim);
   cursor: pointer;
@@ -1857,10 +1858,7 @@ label.field-label[for="model-select"]     { width: 58px; }
   transition: background 0.15s, color 0.15s;
 }
 .input-left .mcp-toggle:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
-.input-left .mcp-toggle input { accent-color: var(--accent); cursor: pointer; margin: 0; width: 13px; height: 13px; }
 .input-left .mcp-toggle.on  { color: var(--ok); }
-.input-left .mcp-toggle.off { color: var(--danger); }
-#mcp-status { font-size: 10px; white-space: nowrap; letter-spacing: 0.02em; }
 .mcp-box { position: relative; flex-shrink: 0; display: inline-flex; align-items: center; }
 .input-left .mcp-caret {
   background: transparent;
@@ -2176,6 +2174,14 @@ label.field-label[for="model-select"]     { width: 58px; }
   gap: 14px;
 }
 .modal.small { width: 340px; }
+/* Modal dialogs are centered inside the visible chat/rendering area (the
+   renderer positions overlays there) so sidebars / native WebContentsView never
+   cover them. Fit the dialog to that rect too. */
+.overlay[aria-modal="true"] .modal,
+.automation-form-overlay .automation-form {
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 24px);
+}
 .modal h3 { font-size: 15px; }
 .modal-input {
   background: var(--bg-input);
@@ -5214,14 +5220,7 @@ textarea:focus-visible,
   color: var(--text-dim);
 }
 .input-left .mcp-toggle:hover { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text); }
-.input-left .mcp-toggle input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-}
-.input-left .mcp-toggle:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.input-left .mcp-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .mcp-dot {
   width: 6px;
   height: 6px;
@@ -5234,10 +5233,6 @@ textarea:focus-visible,
 .input-left .mcp-toggle.on .mcp-dot {
   background: var(--ok);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent);
-}
-.input-left .mcp-toggle.off .mcp-dot {
-  background: var(--danger);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 16%, transparent);
 }
 .input-left .mcp-caret { width: 22px; height: 26px; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 .input-left .mcp-caret .icon { transition: transform 0.18s ease; }

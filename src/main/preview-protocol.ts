@@ -46,6 +46,7 @@ import {
   previewDirOf,
 } from '../shared/preview.js';
 import { logger } from '../shared/logger.js';
+import { injectInspectBridge } from '../shared/browser-inspect.js';
 
 const log = (...args: unknown[]) => logger.debug(`preview[${process.pid}]: ${args.join(' ')}`);
 
@@ -338,6 +339,25 @@ export async function registerPreviewProtocol(): Promise<void> {
       'Accept-Ranges': 'bytes',
       'Access-Control-Allow-Origin': '*',
     };
+
+    // Browser-panel local tabs request ?nexusInspect=1 so the agent's
+    // browser_inspect / browser_click tools can read DOM/CSS through the
+    // sandboxed iframe's postMessage bridge. Only HTML documents are touched.
+    let wantsInspect = false;
+    try {
+      wantsInspect = new URL(urlStr).searchParams.get('nexusInspect') === '1';
+    } catch { /* malformed URL: serve unchanged */ }
+    if (wantsInspect && mime.startsWith('text/html')) {
+      try {
+        const fs = await import('node:fs/promises');
+        const raw = (await fs.readFile(realPath)).toString('utf8');
+        const injected = Buffer.from(injectInspectBridge(raw), 'utf8');
+        headers['Content-Length'] = String(injected.length);
+        return new Response(injected, { status: 200, headers });
+      } catch {
+        return new Response('Not found', { status: 404 });
+      }
+    }
 
     // Range support so <video> seek bars and partial loads work.
     const rangeHeader = req.headers?.get?.('range') ?? '';

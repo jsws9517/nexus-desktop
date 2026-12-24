@@ -1,0 +1,428 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const dist = join(__dirname, '..', 'dist');
+
+const electronStub = [
+  'const ipcHandles = new Map();',
+  'const ipcListeners = new Map();',
+  'export const __ipc = { handles: ipcHandles, listeners: ipcListeners };',
+  'export const app = { getPath: () => "", on: () => {} };',
+  'export const ipcMain = {',
+  '  handle: (ch, fn) => { ipcHandles.set(ch, fn); },',
+  '  on: (ch, fn) => {',
+  '    if (!ipcListeners.has(ch)) ipcListeners.set(ch, []);',
+  '    ipcListeners.get(ch).push(fn);',
+  '  },',
+  '};',
+  'export const protocol = { registerSchemesAsPrivileged: () => {}, handle: () => {} };',
+  'export class BrowserWindow { constructor() {} isDestroyed() { return true; } }',
+  'export const shell = { openExternal: async () => {} };',
+  'export const session = { fromPartition: () => ({ setPermissionRequestHandler: () => {}, webRequest: { onBeforeRequest: () => {} } }) };',
+  'export const nativeImage = { createFromBuffer: () => ({ toPNG: () => Buffer.alloc(0), isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }), toBitmap: () => Buffer.alloc(0) }) };',
+  'export const utilityProcess = { fork: () => { throw new Error("no fork"); } };',
+  'export class WebContentsView {',
+  '  constructor() {',
+  '    const wc = {',
+  '      _destroyed: false, _zoom: 1, sent: [], listeners: new Map(), focused: false,',
+  '      url: "about:blank", title: "",',
+  '      setZoomFactor(z) { this._zoom = z; },',
+  '      getZoomFactor() { return this._zoom; },',
+  '      setWindowOpenHandler() {},',
+  '      on(ev, fn) { if (!this.listeners.has(ev)) this.listeners.set(ev, []); this.listeners.get(ev).push(fn); },',
+  '      focus() { this.focused = true; },',
+  '      isDestroyed() { return this._destroyed; },',
+  '      close() { this._destroyed = true; },',
+  '      getURL() { return this.url; },',
+  '      getTitle() { return this.title; },',
+  '      navigationHistory: { canGoBack: () => false, canGoForward: () => false, goBack() {}, goForward() {} },',
+  '      async loadURL(u) { this.url = u; },',
+  '      reload() {},',
+  '      executeJavaScript(expr) {',
+  '        if (globalThis.__webviewEval) return Promise.resolve(globalThis.__webviewEval(expr, this));',
+  '        return Promise.resolve(null);',
+  '      },',
+  '      sendInputEvent(ev) { this.sent.push(ev); },',
+  '      session: {},',
+  '    };',
+  '    this.webContents = wc;',
+  '    globalThis.__lastWebContentsView = this;',
+  '  }',
+  '  setBounds(b) { this.bounds = b; }',
+  '  setVisible(v) { this.visible = v; }',
+  '}',
+].join('\n');
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === 'electron') return { url: 'electron-stub:', shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url === 'electron-stub:') {
+      return { format: 'module', shortCircuit: true, source: electronStub };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const { __ipc } = await import('electron');
+const { CHANNELS } = await import(pathToFileURL(join(dist, 'ipc', 'channels.js')));
+const { mcpHub } = await import(pathToFileURL(join(dist, 'main', 'mcp-hub.js')));
+const {
+  BROWSER_TOOL_DEFS,
+  callBrowserTool,
+  normalizeOpenTarget,
+  normalizeHttpUrl,
+  normalizeLocalPath,
+} = await import(pathToFileURL(join(dist, 'main', 'browser-tools.js')));
+const {
+  sanitizeTabSnapshots,
+  setBrowserTabSnapshotsForTest,
+  resetBrowserBridgeForTest,
+  installBrowserBridge,
+  sendNativeWindowInput,
+} = await import(pathToFileURL(join(dist, 'main', 'browser-bridge.js')));
+
+function fakeBridgeWindow(onSend) {
+  const mainFrame = {};
+  const sent = [];
+  const wc = {
+    mainFrame,
+    getZoomFactor: () => 1,
+    sendInputEvent: () => {},
+    send: (channel, payload) => {
+      sent.push({ channel, payload });
+      if (onSend) onSend(channel, payload, mainFrame);
+    },
+  };
+  const win = { isDestroyed: () => false, webContents: wc };
+  return { win, mainFrame, sent, wc };
+}
+
+function emitRendererResponse(mainFrame, id, result) {
+  const listeners = __ipc.listeners.get(CHANNELS.browserResponse) || [];
+  for (const fn of listeners) fn({ senderFrame: mainFrame }, { id, result });
+}
+
+test('mcp-hub injects the browser_* tool family as a builtin server', () => {
+  const tools = mcpHub.getTools();
+  const names = tools.map((t) => t.name);
+  for (const def of BROWSER_TOOL_DEFS) {
+    assert.ok(names.includes(def.name), `missing ${def.name}`);
+    assert.equal(tools.find((t) => t.name === def.name).server, 'browser');
+  }
+  assert.equal(BROWSER_TOOL_DEFS.length, 6);
+  for (const n of ['browser_tabs', 'browser_open', 'browser_inspect', 'browser_click', 'browser_hover', 'browser_scroll']) {
+    assert.ok(names.includes(n), `missing ${n}`);
+  }
+  const servers = mcpHub.servers();
+  const browser = servers.find((s) => s.name === 'browser');
+  assert.ok(browser, 'browser internal server is listed');
+  assert.equal(browser.internal, true);
+  assert.equal(browser.connected, true);
+  assert.equal(browser.toolCount, BROWSER_TOOL_DEFS.length);
+});
+
+test('browser bridge sanitizes snapshots and browser_tools report no tabs', async () => {
+  resetBrowserBridgeForTest();
+  assert.deepEqual(
+    sanitizeTabSnapshots([
+      { id: 'bt-1', name: 'Page', url: 'https://x', kind: 'external', viewId: 'wv-1', active: true, loading: false },
+      { id: '', name: 'bad' },
+      null,
+    ]).map((t) => t.id),
+    ['bt-1'],
+  );
+  setBrowserTabSnapshotsForTest([]);
+  const empty = await callBrowserTool('browser_tabs', {});
+  assert.equal(empty.isError, false);
+  const parsed = JSON.parse(empty.content);
+  assert.equal(parsed.count, 0);
+  assert.ok(parsed.note);
+
+  const inspect = await callBrowserTool('browser_inspect', {});
+  assert.equal(inspect.isError, true);
+  const click = await callBrowserTool('browser_click', {});
+  assert.equal(click.isError, true);
+  const hover = await callBrowserTool('browser_hover', {});
+  assert.equal(hover.isError, true);
+  const scroll = await callBrowserTool('browser_scroll', {});
+  assert.equal(scroll.isError, true);
+});
+
+test('browser_inspect resolves the active external tab and surfaces view errors', async () => {
+  resetBrowserBridgeForTest();
+  setBrowserTabSnapshotsForTest([
+    { id: 'bt-1', name: 'Local', url: 'C:/a.html', kind: 'local', active: false, loading: false },
+    { id: 'bt-2', name: 'Site', url: 'https://example.com', kind: 'external', viewId: 'wv-missing', active: true, loading: false },
+  ]);
+  const tabs = JSON.parse((await callBrowserTool('browser_tabs', {})).content);
+  assert.equal(tabs.activeTabId, 'bt-2');
+  const res = await callBrowserTool('browser_inspect', { selector: 'body' });
+  assert.equal(res.isError, true);
+  const body = JSON.parse(res.content);
+  assert.equal(body.tab.id, 'bt-2');
+  assert.match(body.error, /unknown browser view/);
+});
+
+test('browser_open normalizes local HTML paths and http(s) URLs', () => {
+  assert.deepEqual(normalizeOpenTarget({ url: 'example.com' }), {
+    ok: true,
+    kind: 'external',
+    target: 'https://example.com/',
+  });
+  assert.deepEqual(normalizeOpenTarget({ url: 'http://localhost:3000/demo?x=1' }), {
+    ok: true,
+    kind: 'external',
+    target: 'http://localhost:3000/demo?x=1',
+  });
+  assert.deepEqual(normalizeOpenTarget({ path: 'C:/work/index.html' }), {
+    ok: true,
+    kind: 'local',
+    target: 'C:/work/index.html',
+  });
+  assert.deepEqual(normalizeOpenTarget({ target: 'C:\\work\\page.htm' }), {
+    ok: true,
+    kind: 'local',
+    target: 'C:\\work\\page.htm',
+  });
+  assert.deepEqual(normalizeOpenTarget({ target: 'localhost:5173/demo' }), {
+    ok: true,
+    kind: 'external',
+    target: 'https://localhost:5173/demo',
+  });
+  assert.equal(normalizeHttpUrl('javascript:alert(1)'), null);
+  assert.equal(normalizeHttpUrl('file:///C:/a.html'), null);
+  assert.equal(normalizeLocalPath('relative/page.html'), null);
+  assert.equal(normalizeOpenTarget({ path: 'C:/work/page.txt' }).ok, false);
+  assert.equal(normalizeOpenTarget({ path: 'page.html' }).ok, false);
+  assert.equal(normalizeOpenTarget({ path: 'C:/a.html', url: 'https://b.example' }).ok, false);
+  assert.equal(normalizeOpenTarget({ url: 'not a url' }).ok, false);
+  assert.equal(normalizeOpenTarget({}).ok, false);
+});
+
+test('browser_open forwards to the renderer bridge and updates tab snapshots', async () => {
+  resetBrowserBridgeForTest();
+  const openReqs = [];
+  const { win, mainFrame } = fakeBridgeWindow((channel, req, frame) => {
+    if (channel !== CHANNELS.browserRequest) return;
+    openReqs.push(req);
+    if (req.op === 'open') {
+      const target = req.params.target;
+      const tabs = [
+        { id: 'bt-7', name: 'Agent Page', url: target, kind: req.params.kind, active: true, loading: false },
+      ];
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: { tabId: 'bt-7', name: 'Agent Page', url: target, kind: req.params.kind, ready: true, tabs },
+        }),
+      );
+    } else if (req.op === 'activate') {
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: { tabId: req.params.tabId, tabs: [] },
+        }),
+      );
+    }
+  });
+  installBrowserBridge({ getWin: () => win });
+
+  const missing = await callBrowserTool('browser_open', {});
+  assert.equal(missing.isError, true);
+
+  const res = await callBrowserTool('browser_open', { url: 'example.com' });
+  assert.equal(res.isError, false);
+  const body = JSON.parse(res.content);
+  assert.equal(body.ok, true);
+  assert.equal(body.ready, true);
+  assert.equal(body.tab.id, 'bt-7');
+  assert.equal(body.tab.kind, 'external');
+  assert.equal(openReqs.at(-1).op, 'open');
+  assert.equal(openReqs.at(-1).params.kind, 'external');
+  assert.equal(openReqs.at(-1).params.target, 'https://example.com/');
+
+  const tabs = JSON.parse((await callBrowserTool('browser_tabs', {})).content);
+  assert.equal(tabs.count, 1);
+  assert.equal(tabs.activeTabId, 'bt-7');
+  assert.equal(tabs.tabs[0].url, 'https://example.com/');
+  assert.equal(mainFrame !== undefined, true);
+});
+
+test('browser click/hover/scroll on a local tab requests renderer and replays trusted input', async () => {
+  resetBrowserBridgeForTest();
+  const sentInputs = [];
+  const ops = [];
+  const { win, wc } = fakeBridgeWindow((channel, req, frame) => {
+    if (channel !== CHANNELS.browserRequest) return;
+    ops.push(req.op);
+    if (req.op === 'activate') {
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: {
+            tabId: req.params.tabId,
+            tabs: [
+              { id: 'bt-1', name: 'Local', url: 'C:/a.html', kind: 'local', active: true, loading: false },
+            ],
+          },
+        }),
+      );
+      return;
+    }
+    if (req.op === 'click' || req.op === 'hover') {
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: {
+            ok: true,
+            matched: 1,
+            index: 0,
+            visible: true,
+            point: { x: 20, y: 30, cssX: 20, cssY: 30 },
+            needsNativeInput: { op: req.op, x: 120, y: 220 },
+          },
+        }),
+      );
+      return;
+    }
+    if (req.op === 'scroll') {
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: { ok: true, mode: 'down', scroll: { y: 600 } },
+        }),
+      );
+    }
+  });
+  wc.sendInputEvent = (ev) => sentInputs.push(ev);
+  installBrowserBridge({ getWin: () => win });
+  setBrowserTabSnapshotsForTest([
+    { id: 'bt-1', name: 'Local', url: 'C:/a.html', kind: 'local', active: true, loading: false },
+  ]);
+
+  const clicked = await callBrowserTool('browser_click', { selector: '#tab-2', waitMs: 0 });
+  assert.equal(clicked.isError, false);
+  const clickBody = JSON.parse(clicked.content);
+  assert.equal(clickBody.ok, true);
+  assert.equal(clickBody.action.input, 'native-mouse');
+  assert.deepEqual(clickBody.action.displayPoint, { x: 120, y: 220 });
+  assert.deepEqual(sentInputs.map((e) => e.type), ['mouseMove', 'mouseDown', 'mouseUp']);
+
+  const hovered = await callBrowserTool('browser_hover', { selector: '#tab-2', waitMs: 0 });
+  assert.equal(hovered.isError, false);
+  const hoverBody = JSON.parse(hovered.content);
+  assert.equal(hoverBody.action.input, 'native-mouse-move');
+  assert.deepEqual(sentInputs.slice(3).map((e) => e.type), ['mouseMove']);
+
+  const scrolled = await callBrowserTool('browser_scroll', { direction: 'down', amount: 400, waitMs: 0 });
+  assert.equal(scrolled.isError, false);
+  const scrollBody = JSON.parse(scrolled.content);
+  assert.equal(scrollBody.action.mode, 'down');
+  assert.ok(ops.includes('click') && ops.includes('hover') && ops.includes('scroll'));
+});
+
+test('browser bridge native input scales window coordinates by zoom factor', () => {
+  resetBrowserBridgeForTest();
+  const sent = [];
+  const wc = {
+    mainFrame: {},
+    getZoomFactor: () => 1.25,
+    sendInputEvent: (e) => sent.push(e),
+    send: () => {},
+  };
+  const win = { isDestroyed: () => false, webContents: wc };
+  installBrowserBridge({ getWin: () => win });
+  const res = sendNativeWindowInput({ op: 'click', x: 100.4, y: 50.2 });
+  assert.equal(res.ok, true);
+  assert.equal(res.x, 126);
+  assert.equal(res.y, 63);
+  assert.deepEqual(sent.map((e) => e.type), ['mouseMove', 'mouseDown', 'mouseUp']);
+  assert.equal(sent[1].button, 'left');
+  assert.equal(sent[1].clickCount, 1);
+  assert.equal(sendNativeWindowInput({ op: 'hover', x: NaN, y: 1 }).ok, false);
+});
+
+test('webview click/hover use native input events and scroll inspects the page', async () => {
+  const {
+    installWebviewHandlers,
+    clickWebview,
+    hoverWebview,
+    scrollWebview,
+  } = await import(pathToFileURL(join(dist, 'main', 'webview-manager.js')));
+  const events = [];
+  const fakeWin = {
+    isDestroyed: () => false,
+    contentView: { addChildView: () => {}, removeChildView: () => {} },
+  };
+  installWebviewHandlers({ getWin: () => fakeWin, pushEvent: (e) => events.push(e) });
+  globalThis.__lastWebContentsView = null;
+  const openHandler = __ipc.handles.get(CHANNELS.webviewOpen);
+  assert.equal(typeof openHandler, 'function');
+  const opened = await openHandler(
+    {},
+    { url: 'https://example.com', bounds: { x: 0, y: 0, width: 800, height: 600 }, hidden: false },
+  );
+  assert.equal(opened.ok, true);
+  assert.equal(opened.url, 'https://example.com');
+  const view = globalThis.__lastWebContentsView;
+  assert.ok(view);
+  view.webContents._zoom = 1.25;
+
+  globalThis.__webviewEval = async (expr) => {
+    if (expr.includes('return __nexusLocate(spec)')) {
+      return {
+        ok: true,
+        matched: 3,
+        index: 1,
+        visible: true,
+        hitTest: { hit: true },
+        element: { tag: 'button' },
+        point: { x: 40, y: 20, cssX: 40.4, cssY: 20.2, viewport: { width: 800, height: 600 } },
+      };
+    }
+    if (expr.includes('return __nexusScroll(spec)')) return { ok: true, mode: 'down', scroll: { y: 600 } };
+    if (expr.includes('return __nexusInspect(spec)')) return { title: 'Example', ok: true };
+    return null;
+  };
+  try {
+    const clicked = await clickWebview(opened.viewId, { selector: '.tab', index: 1, waitMs: 0 });
+    assert.equal(clicked.ok, true);
+    assert.equal(clicked.data.input, 'native-mouse');
+    assert.deepEqual(view.webContents.sent.map((e) => e.type), ['mouseMove', 'mouseDown', 'mouseUp']);
+    assert.equal(view.webContents.sent[0].x, Math.round(40.4 * 1.25));
+    assert.equal(view.webContents.sent[0].y, Math.round(20.2 * 1.25));
+    assert.equal(view.webContents.focused, true);
+
+    const hovered = await hoverWebview(opened.viewId, { selector: '.tab', index: 1, waitMs: 0 });
+    assert.equal(hovered.ok, true);
+    assert.equal(hovered.data.input, 'native-mouse');
+    assert.deepEqual(view.webContents.sent.slice(3).map((e) => e.type), ['mouseMove']);
+
+    const scrolled = await scrollWebview(opened.viewId, { direction: 'down', amount: 300, waitMs: 0 });
+    assert.equal(scrolled.ok, true);
+    assert.equal(scrolled.data.mode, 'down');
+
+    globalThis.__webviewEval = async () => ({
+      ok: true,
+      matched: 1,
+      index: 0,
+      visible: true,
+      hitTest: { hit: false, coveredBy: { tag: 'div', id: 'overlay' } },
+      element: {},
+      point: { cssX: 1, cssY: 1 },
+    });
+    const blocked = await clickWebview(opened.viewId, { selector: '#under', index: 0, waitMs: 0 });
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.error, /covered by <div#overlay>/);
+  } finally {
+    delete globalThis.__webviewEval;
+    delete globalThis.__lastWebContentsView;
+  }
+});

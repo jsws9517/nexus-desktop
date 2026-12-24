@@ -25,13 +25,40 @@ export const MAX_BROWSER_TABS = 4;
 
 /** Shape of the IPC slice this module needs (window.nexusDesktop or a fake). */
 export interface BrowserTabsIpc {
-  webviewOpen(url: string, bounds: Bounds, viewId?: string, hidden?: boolean): Promise<{ ok: boolean; viewId?: string; error?: string }>;
+  webviewOpen(
+    url: string,
+    bounds: Bounds,
+    viewId?: string,
+    hidden?: boolean,
+  ): Promise<{
+    ok: boolean;
+    viewId?: string;
+    url?: string;
+    title?: string;
+    canGoBack?: boolean;
+    canGoForward?: boolean;
+    error?: string;
+  }>;
   webviewBack(viewId: string): Promise<{ ok: boolean; error?: string }>;
   webviewForward(viewId: string): Promise<{ ok: boolean; error?: string }>;
   webviewReload(viewId: string): Promise<{ ok: boolean; error?: string }>;
   webviewClose(viewId: string): Promise<{ ok: boolean; error?: string }>;
   webviewBounds(bounds: Bounds, hidden?: boolean): Promise<{ ok: boolean }>;
   onWebviewEvent(cb: (ev: WebviewEvent) => void): void;
+  // Optional so older fakes / callers stay source-compatible.
+  browserSyncTabs?(tabs: BrowserTabSnapshot[]): Promise<{ ok: boolean; error?: string }>;
+  browserResponse?(id: number, result: unknown): void;
+  onBrowserRequest?(cb: (req: { id: number; op: string; params?: Record<string, unknown> }) => void): void;
+}
+
+export interface BrowserTabSnapshot {
+  readonly id: string;
+  readonly name: string;
+  readonly url: string;
+  readonly kind: 'local' | 'external';
+  readonly viewId?: string;
+  readonly active: boolean;
+  readonly loading: boolean;
 }
 
 export interface Bounds {
@@ -75,6 +102,9 @@ export interface BrowserTabsOptions {
   readonly notify?: (message: string) => void;
   /** Fired after the active tab changes (or all tabs close). */
   readonly onActiveChanged?: () => void;
+  /** Ask the host to expand the right sidebar and switch to the Browser panel
+   *  (used when the agent opens/activates a tab via browser_* tools). */
+  readonly onNeedPanel?: () => void;
 }
 
 export interface BrowserTabs {
@@ -224,6 +254,23 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
     return { x: r.left, y: r.top, width: r.width, height: r.height };
   }
 
+  function snapshotTabs(): BrowserTabSnapshot[] {
+    return tabs.map((t) => ({
+      id: t.id,
+      name: t.name,
+      url: t.url,
+      kind: t.kind,
+      ...(t.viewId ? { viewId: t.viewId } : {}),
+      active: t.id === activeId,
+      loading: t.loading,
+    }));
+  }
+
+  function syncTabs(): void {
+    if (!ipc?.browserSyncTabs) return;
+    void ipc.browserSyncTabs(snapshotTabs()).catch(() => {});
+  }
+
   function renderStrip(): void {
     strip.replaceChildren();
     strip.classList.toggle('hidden', tabs.length === 0);
@@ -251,6 +298,7 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
       strip.appendChild(t.chip);
     }
     syncToolbar();
+    syncTabs();
   }
 
   function syncToolbar(): void {
@@ -385,7 +433,7 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
   /** Attach an external view to a tab. `inPlace` (address-bar Enter) reuses
    *  the active tab — navigating an active external tab, or converting an
    *  active local tab (iframe/token dropped); otherwise a fresh tab is made. */
-  async function ensureExternalTab(url: string, inPlace: boolean): Promise<void> {
+  async function ensureExternalTab(url: string, inPlace: boolean): Promise<BTab | null> {
     const a = inPlace ? find(activeId) : null;
     let rec: BTab;
     if (a && a.kind === 'external') {
@@ -418,19 +466,31 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
       rec.loading = false;
       opts.notify?.(L('browserNavFailed'));
       renderStrip();
-      return;
+      return null;
     }
     const res = await ipc.webviewOpen(url, tabRect(), rec.viewId, !panelVisible);
-    if (disposed || find(rec.id) !== rec) return; // tab evicted/closed meanwhile
+    if (disposed || find(rec.id) !== rec) return null; // tab evicted/closed meanwhile
     if (!res.ok || !res.viewId) {
       // Main side already opened the system browser (fallback event follows
       // for created views; scheme rejects report here). Drop the dead tab.
       closeTab(rec.id);
       opts.notify?.(L('browserOpenedExternally'));
-      return;
+      return null;
     }
     rec.viewId = res.viewId;
-    if (find(rec.id) === rec) rec.loading = true;
+    // webviewOpen awaits loadURL, so the page is loaded by the time it
+    // resolves. Events fired before the viewId was assigned were missed, so
+    // pull the final state from the response instead of waiting for another
+    // 'loaded' push (which previously left tabs stuck in loading forever).
+    if (typeof res.url === 'string' && res.url) rec.url = res.url;
+    if (typeof res.title === 'string' && res.title.trim()) rec.name = res.title.trim();
+    if (typeof res.canGoBack === 'boolean') rec.canGoBack = res.canGoBack;
+    if (typeof res.canGoForward === 'boolean') rec.canGoForward = res.canGoForward;
+    rec.loading = false;
+    syncTabs();
+    if (rec.id === activeId) renderStrip();
+    else syncToolbar();
+    return rec;
   }
 
   async function openLocalFile(path: string): Promise<boolean> {
@@ -442,6 +502,7 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
       renderStrip();
       syncNodes();
       opts.onActiveChanged?.();
+      syncTabs();
       return true;
     }
     const st = await fetchPreview(path);
@@ -452,7 +513,11 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
     }
     const iframe = document.createElement('iframe');
     iframe.className = 'browser-local-frame';
-    iframe.src = st.url;
+    // Ask the preview protocol to inject the read-only inspect bridge so the
+    // agent's browser_* tools can read DOM/CSS/click inside this opaque-origin
+    // iframe (the sandbox still withholds allow-same-origin).
+    const inspectSep = st.url.includes('?') ? '&' : '?';
+    iframe.src = st.mime.startsWith('text/html') ? `${st.url}${inspectSep}nexusInspect=1` : st.url;
     // Sandboxed: scripts run, but NO same-origin with the app (opaque origin),
     // no downloads, no plugins. The token protocol stays readable (ACAO *).
     iframe.sandbox = 'allow-scripts allow-popups allow-forms';
@@ -460,7 +525,7 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
     iframe.onload = () => {
       if (find(iframe.dataset.tabId ?? '')?.iframe === iframe) {
         const t = find(iframe.dataset.tabId ?? '');
-        if (t) { t.loading = false; syncToolbar(); }
+        if (t) { t.loading = false; syncToolbar(); syncTabs(); }
       }
     };
     iframe.dataset.tabId = ''; // set after the tab record exists
@@ -507,7 +572,10 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
     if (a.iframe && a.state) {
       a.loading = true;
       syncToolbar();
-      a.iframe.src = a.state.url;
+      const inspectSep = a.state.url.includes('?') ? '&' : '?';
+      a.iframe.src = a.state.mime.startsWith('text/html')
+        ? `${a.state.url}${inspectSep}nexusInspect=1`
+        : a.state.url;
     }
   }
 
@@ -579,7 +647,221 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
           opts.notify?.(L('browserOpenedExternally'));
           return;
       }
+      syncTabs();
       if (rec.id === activeId) renderStrip();
+    });
+  }
+
+  // ── agent inspect/click requests for local HTML tabs ───────────────────
+  let rpcSeq = 0;
+  function postToLocalFrame(iframe: HTMLIFrameElement, op: string, params: unknown): Promise<unknown> {
+    return new Promise((resolve) => {
+      const frameWin = iframe.contentWindow;
+      if (!frameWin) {
+        resolve({ ok: false, error: 'local iframe not ready' });
+        return;
+      }
+      const id = `rpc-${++rpcSeq}`;
+      let settled = false;
+      const finish = (value: unknown): void => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('message', onMessage);
+        window.clearTimeout(timer);
+        resolve(value);
+      };
+      const onMessage = (ev: MessageEvent): void => {
+        if (ev.source !== frameWin) return;
+        const d = ev.data as { __nexusBrowserRpcResult?: unknown; result?: unknown } | null;
+        if (!d || typeof d !== 'object' || d.__nexusBrowserRpcResult !== id) return;
+        finish(d.result ?? { ok: false, error: 'empty inspect response' });
+      };
+      const timer = window.setTimeout(
+        () => finish({ ok: false, error: 'local page did not respond (still loading or inline scripts blocked)' }),
+        6000,
+      );
+      window.addEventListener('message', onMessage);
+      try {
+        frameWin.postMessage({ __nexusBrowserRpc: id, op, params }, '*');
+      } catch (err) {
+        finish({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+  }
+
+  function waitForTabReady(id: string, timeoutMs: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const deadline = Date.now() + Math.max(0, timeoutMs);
+      const check = (): void => {
+        const t = find(id);
+        if (!t) return resolve(false);
+        if (!t.loading) return resolve(true);
+        if (Date.now() >= deadline) return resolve(false);
+        window.setTimeout(check, 50);
+      };
+      check();
+    });
+  }
+
+  /** Compute the app-window coordinates for a point inside a local iframe, but
+   *  only when the iframe is actually visible and hit-testable at that point
+   *  (not hidden in the stash or covered by a modal/overlay). */
+  function frameOriginPoint(iframe: HTMLIFrameElement, data: Record<string, unknown>): { x: number; y: number } | null {
+    let r: DOMRect;
+    try {
+      r = iframe.getBoundingClientRect();
+    } catch {
+      return null;
+    }
+    if (!(r.width > 0 && r.height > 0)) return null;
+    const pt = (data.point && typeof data.point === 'object' ? data.point : {}) as Record<string, unknown>;
+    const lx = typeof pt.cssX === 'number' ? pt.cssX : typeof pt.x === 'number' ? pt.x : NaN;
+    const ly = typeof pt.cssY === 'number' ? pt.cssY : typeof pt.y === 'number' ? pt.y : NaN;
+    if (!Number.isFinite(lx) || !Number.isFinite(ly)) return null;
+    const x = r.left + lx;
+    const y = r.top + ly;
+    if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return null;
+    let top: Element | null = null;
+    try {
+      top = document.elementFromPoint(x, y);
+    } catch {
+      return null;
+    }
+    if (top !== iframe) return null;
+    return { x, y };
+  }
+
+  /** Click/hover a local iframe: first try a trusted native mouse event via
+   *  the app window (main replays it); fall back to the in-page synthetic
+   *  event when the iframe is hidden/occluded. */
+  async function localPointerAction(
+    rec: BTab,
+    op: 'click' | 'hover',
+    spec: unknown,
+    forceJs: boolean,
+  ): Promise<unknown> {
+    const iframe = rec.iframe;
+    if (!iframe) return { ok: false, error: 'local Browser tab not found' };
+    if (!forceJs) {
+      const loc = (await postToLocalFrame(iframe, 'locate', spec)) as {
+        ok?: boolean;
+        data?: Record<string, unknown>;
+      } | null;
+      if (loc && loc.ok && loc.data && loc.data.visible !== false) {
+        const point = frameOriginPoint(iframe, loc.data);
+        if (point) {
+          return {
+            ok: true,
+            data: { ...loc.data, needsNativeInput: { op, x: point.x, y: point.y } },
+          };
+        }
+      }
+    }
+    return postToLocalFrame(iframe, op, spec);
+  }
+
+  if (ipc?.onBrowserRequest) {
+    ipc.onBrowserRequest((req) => {
+      if (disposed || !ipc.browserResponse) return;
+      void (async () => {
+        let result: unknown;
+        try {
+          const params = req.params ?? {};
+          if (req.op === 'open') {
+            opts.onNeedPanel?.();
+            const kind = params.kind === 'local' ? 'local' : 'external';
+            const target = typeof params.target === 'string' ? params.target : '';
+            const timeoutMs =
+              typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs)
+                ? Math.max(500, Math.min(25000, Math.round(params.timeoutMs)))
+                : 10000;
+            if (!target) {
+              result = { ok: false, error: 'missing target' };
+            } else if (kind === 'local') {
+              const ok = await openLocalFile(target);
+              if (!ok) {
+                result = {
+                  ok: false,
+                  error:
+                    'could not open local file in Browser panel (missing file, blocked extension, or outside allowed preview roots)',
+                };
+              } else {
+                const rec = find(activeId);
+                const ready = rec ? await waitForTabReady(rec.id, timeoutMs) : false;
+                syncTabs();
+                result = {
+                  ok: true,
+                  data: {
+                    tabId: rec?.id ?? '',
+                    name: rec?.name ?? '',
+                    url: rec?.url ?? target,
+                    kind: 'local',
+                    ready,
+                    tabs: snapshotTabs(),
+                  },
+                };
+              }
+            } else {
+              const rec = await ensureExternalTab(target, false);
+              if (!rec) {
+                result = {
+                  ok: false,
+                  error: 'failed to open URL in Browser panel (navigation rejected or page failed to load)',
+                };
+              } else {
+                const ready = await waitForTabReady(rec.id, timeoutMs);
+                syncTabs();
+                result = {
+                  ok: true,
+                  data: {
+                    tabId: rec.id,
+                    name: rec.name,
+                    url: rec.url,
+                    kind: 'external',
+                    ready,
+                    tabs: snapshotTabs(),
+                  },
+                };
+              }
+            }
+          } else if (req.op === 'activate') {
+            opts.onNeedPanel?.();
+            const wantId = typeof params.tabId === 'string' ? params.tabId : activeId;
+            const rec = find(wantId);
+            if (rec && rec.id !== activeId) activate(rec.id);
+            else {
+              syncBounds();
+              if (rec && rec.id === activeId) {
+                // Re-sync after any layout change from onNeedPanel.
+                window.requestAnimationFrame(() => {
+                  if (!disposed) syncBounds();
+                });
+              }
+            }
+            syncTabs();
+            result = rec
+              ? { ok: true, data: { tabId: rec.id, tabs: snapshotTabs() } }
+              : { ok: false, error: 'Browser tab not found' };
+          } else {
+            const tabId = typeof params.tabId === 'string' ? params.tabId : activeId;
+            const rec = find(tabId);
+            if (!rec || rec.kind !== 'local' || !rec.iframe) {
+              result = { ok: false, error: 'local Browser tab not found' };
+            } else if (req.op === 'inspect' || req.op === 'scroll') {
+              result = await postToLocalFrame(rec.iframe, req.op, params.spec ?? params);
+            } else if (req.op === 'click' || req.op === 'hover') {
+              result = await localPointerAction(rec, req.op, params.spec ?? params, params.jsFallback === true);
+            } else {
+              result = { ok: false, error: `unsupported browser op: ${req.op}` };
+            }
+          }
+        } catch (err) {
+          result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+        try {
+          ipc.browserResponse!(req.id, result);
+        } catch { /* window closing */ }
+      })();
     });
   }
 
