@@ -50,7 +50,7 @@ const BUILTIN_TOOL_COUNTS: Record<string, number> = {
   fetch: FETCH_TOOL_DEFS.length, // fetch
   time: TIME_TOOL_DEFS.length, // get_current_time / convert_time
   render: RENDER_TOOL_DEFS.length, // render_inspect / render_compare
-  browser: BROWSER_TOOL_DEFS.length, // browser_tabs / open / inspect / click / hover / scroll
+  browser: BROWSER_TOOL_DEFS.length, // browser_tabs / open / inspect / click / hover / scroll / screenshot
 };
 
 // nexus-coder exports ClientManager (src/mcp/client-manager.js) and

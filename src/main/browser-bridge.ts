@@ -192,12 +192,45 @@ export function sendNativeWindowInput(input: {
   return { ok: true, x, y };
 }
 
+/**
+ * Capture a region of the app window's webContents as a PNG. Used to
+ * screenshot local HTML iframe tabs, which render inside the app window
+ * (external tabs instead use the WebContentsView capture in webview-manager).
+ * The clip is in DIPs; the app's viewport coords equal the window content-view
+ * DIPs, and the clip is scaled by the main webContents zoom factor.
+ */
+export async function captureWindowRegion(
+  rect?: { x: number; y: number; width: number; height: number },
+): Promise<{ ok: true; png: Buffer; width: number; height: number } | { ok: false; error: string }> {
+  const win = deps?.getWin?.() ?? null;
+  if (!win || win.isDestroyed()) return { ok: false, error: 'browser window unavailable' };
+  const wc = win.webContents;
+  const zoom = typeof wc.getZoomFactor === 'function' ? wc.getZoomFactor() || 1 : 1;
+  let clip: { x: number; y: number; width: number; height: number } | undefined;
+  if (rect && Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width > 0 && rect.height > 0) {
+    clip = {
+      x: Math.max(0, Math.round((Number.isFinite(rect.x) ? rect.x : 0) * zoom)),
+      y: Math.max(0, Math.round((Number.isFinite(rect.y) ? rect.y : 0) * zoom)),
+      width: Math.round(rect.width * zoom),
+      height: Math.round(rect.height * zoom),
+    };
+  }
+  try {
+    const img = await wc.capturePage(clip);
+    if (img.isEmpty()) return { ok: false, error: 'window capture returned an empty image' };
+    const png = img.toPNG();
+    const size = img.getSize();
+    return { ok: true, png, width: size.width, height: size.height };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /** Test seam: reset snapshots/pending without installing IPC handlers. */
 export function resetBrowserBridgeForTest(): void {
   latestTabs = [];
   cancelPendingBrowserRequests('browser bridge reset');
 }
-
 /** Test seam: set snapshots directly. */
 export function setBrowserTabSnapshotsForTest(tabs: unknown): void {
   latestTabs = sanitizeTabSnapshots(tabs);

@@ -904,6 +904,23 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
               result = await postToLocalFrame(rec.iframe, 'state', {}, 4000);
             } else if (req.op === 'click' || req.op === 'hover') {
               result = await localPointerAction(rec, req.op, params.spec ?? params, params.jsFallback === true);
+            } else if (req.op === 'captureRect') {
+              // Where the local iframe actually renders (CSS px == window DIPs
+              // for the app). When the requested tab isn't the visible one
+              // (its iframe is stashed → 0 size), fall back to the stage rect
+              // so a caller that activated the tab still gets a valid clip.
+              const fr = rec.iframe.getBoundingClientRect();
+              const src = fr.width > 0 && fr.height > 0 ? fr : stage.getBoundingClientRect();
+              result = {
+                ok: true,
+                data: {
+                  x: src.left,
+                  y: src.top,
+                  width: src.width,
+                  height: src.height,
+                  kind: 'local',
+                },
+              };
             } else {
               result = { ok: false, error: `unsupported browser op: ${req.op}` };
             }

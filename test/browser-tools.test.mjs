@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { dirname, join } from 'node:path';
+import { existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -103,6 +104,13 @@ function fakeBridgeWindow(onSend) {
     mainFrame,
     getZoomFactor: () => 1,
     sendInputEvent: () => {},
+    // Fake capturePage for the window-capture path (browser_screenshot local tabs).
+    capturePage: () =>
+      Promise.resolve({
+        isEmpty: () => false,
+        toPNG: () => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]),
+        getSize: () => ({ width: 800, height: 600 }),
+      }),
     send: (channel, payload) => {
       sent.push({ channel, payload });
       if (onSend) onSend(channel, payload, mainFrame);
@@ -124,8 +132,8 @@ test('mcp-hub injects the browser_* tool family as a builtin server', () => {
     assert.ok(names.includes(def.name), `missing ${def.name}`);
     assert.equal(tools.find((t) => t.name === def.name).server, 'browser');
   }
-  assert.equal(BROWSER_TOOL_DEFS.length, 6);
-  for (const n of ['browser_tabs', 'browser_open', 'browser_inspect', 'browser_click', 'browser_hover', 'browser_scroll']) {
+  assert.equal(BROWSER_TOOL_DEFS.length, 7);
+  for (const n of ['browser_tabs', 'browser_open', 'browser_inspect', 'browser_click', 'browser_hover', 'browser_scroll', 'browser_screenshot']) {
     assert.ok(names.includes(n), `missing ${n}`);
   }
   const servers = mcpHub.servers();
@@ -699,5 +707,51 @@ test('browser_open local failure carries the classified preview-open code', asyn
   assert.equal(body.code, 'EOUTSIDE_ROOT', 'classified code is surfaced to the agent');
   assert.match(body.error, /outside allowed roots/);
   assert.equal(body.request.kind, 'local');
+});
+
+test('browser_screenshot captures a local tab and writes an auto-authorized PNG', async () => {
+  resetBrowserBridgeForTest();
+  const { win } = fakeBridgeWindow((channel, req, frame) => {
+    if (channel !== CHANNELS.browserRequest) return;
+    if (req.op === 'activate') {
+      // No tab-list payload → the tool keeps the already-set snapshot.
+      queueMicrotask(() => emitRendererResponse(frame, req.id, { ok: true }));
+      return;
+    }
+    if (req.op === 'captureRect') {
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: { x: 100, y: 50, width: 400, height: 300, kind: 'local' },
+        }),
+      );
+      return;
+    }
+  });
+  installBrowserBridge({ getWin: () => win });
+  setBrowserTabSnapshotsForTest([
+    { id: 'bt-local', name: 'site.html', url: 'C:/work/site.html', kind: 'local', active: true, loading: false },
+  ]);
+
+  const res = await callBrowserTool('browser_screenshot', {});
+  assert.equal(res.isError, false, res.content);
+  const body = JSON.parse(res.content);
+  assert.equal(body.ok, true);
+  assert.equal(body.source, 'window-capture');
+  assert.equal(body.tab.kind, 'local');
+  assert.equal(body.tab.id, 'bt-local');
+  assert.equal(body.format, 'png');
+  assert.equal(body.width, 800);
+  assert.equal(body.height, 600);
+  // The PNG lands in a temp `nexus-image-*` dir (auto-authorized for read_media_file).
+  assert.match(body.path, /nexus-image-[^/\\]+[/\\]browser-.+\.png$/);
+  assert.ok(existsSync(body.path), 'the captured PNG is written to disk');
+  assert.match(body.note, /read_media_file/);
+
+  // No active tab → a no-tab error, not a crash.
+  setBrowserTabSnapshotsForTest([]);
+  const noTab = await callBrowserTool('browser_screenshot', {});
+  assert.equal(noTab.isError, true);
+  assert.match(JSON.parse(noTab.content).error, /Call browser_open|browser_tabs/);
 });
 

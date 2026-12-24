@@ -12,6 +12,9 @@
  *   browser_hover    move the mouse over an element (CSS :hover on external
  *                    pages / visible local tabs; synthetic events fallback)
  *   browser_scroll   scroll the page or an element into view
+ *   browser_screenshot capture a PNG of a tab (external WebContentsView or the
+ *                    app-window panel region for local iframes) saved to an
+ *                    auto-authorized temp dir for vision models
  *
  * External http(s) tabs are inspected/clicked in their WebContentsView
  * (src/main/webview-manager.ts). Local HTML tabs are opaque-origin sandboxed
@@ -48,8 +51,13 @@ import {
   requestBrowserRenderer,
   sendNativeWindowInput,
   updateBrowserTabSnapshots,
+  captureWindowRegion,
   type BrowserTabSnapshot,
 } from './browser-bridge.js';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 export { isHtmlPath, normalizeHttpUrl, normalizeLocalPath } from '../shared/browser-url.js';
 
@@ -62,6 +70,7 @@ export const BROWSER_TOOLS = new Set([
   'browser_click',
   'browser_hover',
   'browser_scroll',
+  'browser_screenshot',
 ]);
 
 export interface BrowserToolDef {
@@ -245,6 +254,23 @@ export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
           description: 'Delay after scrolling before returning, in milliseconds (0-5000, default 100).',
         },
         ...WAIT_DESC,
+      },
+    },
+    server: 'browser',
+  },
+  {
+    name: 'browser_screenshot',
+    description:
+      'Capture a PNG screenshot of a tab in the desktop Browser panel (defaults to the active tab). ' +
+      'External website tabs are captured from their WebContentsView; local HTML tabs are captured from the app-window region where the sandboxed iframe renders. ' +
+      'The PNG is written to an auto-authorized temp capture dir (nexus-image-*) and the result carries its absolute `path` plus pixel `width`/`height`. ' +
+      'Load the image with read_media_file — or reference it as @path — so a vision-capable model can actually see it. ' +
+      'Use it to visually verify a page or HTML prototype after browser_open / browser_click / browser_scroll. ' +
+      'It captures the currently visible region only (not the full scrollable page).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'string', description: TAB_ID_DESC },
       },
     },
     server: 'browser',
@@ -437,6 +463,68 @@ async function settleNavigation(
     if (state.readyState === 'complete') break;
   }
   return state;
+}
+
+/** Write a captured PNG to a fresh, auto-authorized temp capture dir
+ *  (`nexus-image-*` under tmpdir) so `read_media_file` can load it without a
+ *  permission prompt in auto/unattended modes (see src/agent/temp-image-auth.ts). */
+function saveBrowserScreenshot(png: Buffer): string {
+  const dir = mkdtempSync(join(tmpdir(), 'nexus-image-'));
+  const path = join(dir, `browser-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}.png`);
+  writeFileSync(path, png);
+  return path;
+}
+
+/** Capture a Browser tab to a PNG on disk. External tabs use the
+ *  WebContentsView capture; local iframe tabs are clipped out of the app
+ *  window capture at the renderer-reported panel rect. */
+async function captureTabScreenshot(
+  tab: BrowserTabSnapshot,
+): Promise<
+  { ok: true; path: string; width: number; height: number; source: string } | { ok: false; error: string }
+> {
+  if (tab.kind === 'external') {
+    if (!tab.viewId) {
+      return { ok: false, error: 'Browser tab has no live webview (still opening or closed).' };
+    }
+    const wv = await import('./webview-manager.js');
+    const cap = await wv.captureWebview(tab.viewId);
+    if (!cap.ok || !cap.png) return { ok: false, error: cap.error || 'webview capture failed' };
+    const path = saveBrowserScreenshot(cap.png);
+    return { ok: true, path, width: cap.width ?? 0, height: cap.height ?? 0, source: 'webview' };
+  }
+  // Local: ask the renderer for the panel/iframe rect, then capture that region
+  // of the app window. (External WebContentsViews are hidden while a local tab
+  // is active, so the clip lands exactly on the page.)
+  let capRect: { x: number; y: number; width: number; height: number } | undefined;
+  try {
+    const raw = await requestBrowserRenderer('captureRect', { tabId: tab.id }, 4000);
+    const rd = (raw && typeof raw === 'object' ? raw : {}) as Envelope;
+    const data = (rd.data && typeof rd.data === 'object' ? rd.data : {}) as {
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+    };
+    const w = typeof data.width === 'number' ? data.width : NaN;
+    const h = typeof data.height === 'number' ? data.height : NaN;
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      capRect = {
+        x: typeof data.x === 'number' ? data.x : 0,
+        y: typeof data.y === 'number' ? data.y : 0,
+        width: w,
+        height: h,
+      };
+    }
+  } catch {
+    /* renderer bridge unavailable → capture the whole window instead */
+  }
+  const cap = await captureWindowRegion(capRect);
+  if (!cap.ok || !cap.png) {
+    return { ok: false, error: cap.ok ? 'window capture failed' : cap.error || 'window capture failed' };
+  }
+  const path = saveBrowserScreenshot(cap.png);
+  return { ok: true, path, width: cap.width, height: cap.height, source: 'window-capture' };
 }
 
 async function callInTab(
@@ -702,6 +790,43 @@ export async function callBrowserTool(name: string, args: unknown): Promise<Brow
       const spec = normalizeScrollSpec(a);
       const { result } = await callInTab(a, 'scroll', spec);
       return result;
+    }
+    case 'browser_screenshot': {
+      const tabId = typeof a.tabId === 'string' && a.tabId.trim() ? a.tabId.trim() : undefined;
+      let tab = findBrowserTab(tabId);
+      if (!tab) return noTabResult(tabId);
+      // Best-effort activation so the target is the visible one (local iframe
+      // in the stage / external view brought to front). Ignore failures.
+      try {
+        const rawAct = await requestBrowserRenderer('activate', { tabId: tab.id }, 4000);
+        const act = (rawAct && typeof rawAct === 'object' ? rawAct : {}) as Envelope;
+        const actData = (act.data && typeof act.data === 'object' ? act.data : {}) as { tabs?: unknown };
+        if (Array.isArray(actData.tabs)) updateBrowserTabSnapshots(actData.tabs);
+      } catch { /* headless / window closing */ }
+      tab = findBrowserTab(tab.id) ?? tab;
+      const cap = await captureTabScreenshot(tab);
+      if (!cap.ok) {
+        return {
+          content: JSON.stringify({ ok: false, tab: publicTab(tab), error: cap.error }),
+          isError: true,
+        };
+      }
+      return {
+        content: JSON.stringify({
+          ok: true,
+          source: cap.source,
+          tab: publicTab(tab),
+          path: cap.path,
+          format: 'png',
+          width: cap.width,
+          height: cap.height,
+          note:
+            'Screenshot saved to an auto-authorized temp capture dir. ' +
+            'Load it with read_media_file (or reference it as @' + cap.path +
+            ') so a vision model can actually see the page.',
+        }),
+        isError: false,
+      };
     }
     default:
       return { content: `Unknown browser tool: ${name}`, isError: true };

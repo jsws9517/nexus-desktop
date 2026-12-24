@@ -262,6 +262,27 @@ export async function stateWebview(
   return unwrapInner(await evalInView(viewId, buildStatePageExpression()));
 }
 
+/** Capture an external Browser view as a PNG (the visible panel region). The
+ *  webContents keeps rendering while the view is attached, so a screenshot
+ *  works even when the tab is not the one shown in the panel. */
+export async function captureWebview(
+  viewId: string,
+): Promise<{ ok: boolean; png?: Buffer; width?: number; height?: number; error?: string }> {
+  const lv = store().get(viewId);
+  if (!lv || lv.view.webContents.isDestroyed()) return { ok: false, error: 'unknown browser view' };
+  try {
+    const img = await lv.view.webContents.capturePage();
+    if (img.isEmpty()) {
+      return { ok: false, error: 'webview capture returned an empty image (view not painted yet or already destroyed)' };
+    }
+    const png = img.toPNG();
+    const size = img.getSize();
+    return { ok: true, png, width: size.width, height: size.height };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 async function locateInView(
   viewId: string,
   spec: { selector: string; index?: number },
