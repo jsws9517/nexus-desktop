@@ -19,7 +19,13 @@
  */
 
 import { fetchPreview, revokePreview, type PreviewState } from './preview/core.js';
+import { normalizeAddress } from '../shared/browser-url.js';
+import { describeCoveredBy } from '../shared/browser-inspect.js';
 import { STR } from './i18n.js';
+
+// Re-exported so callers (tests, host) can import the shared address
+// normalizer from this module too.
+export { normalizeAddress };
 
 export const MAX_BROWSER_TABS = 4;
 
@@ -144,6 +150,8 @@ interface BTab {
   iframe: HTMLIFrameElement | null;
   state: PreviewState | null;
   loading: boolean;
+  /** Local iframe: true once the document finished loading at least once. */
+  loaded: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
   chip: HTMLElement;
@@ -155,26 +163,6 @@ function tr(lang: string) {
 
 function basenameOf(p: string): string {
   return p.split(/[\\/]/).filter(Boolean).pop() ?? p;
-}
-
-/** Normalize an address-bar value: URL → url, bare word → https://word,
- *  local path shape → local file. */
-export function normalizeAddress(value: string): { kind: 'url' | 'local'; target: string } | null {
-  const v = value.trim();
-  if (!v) return null;
-  // Scheme (URL) detection: a real scheme has ≥2 chars before ':' (http, https,
-  // file, ftp, mailto …). A single drive letter (C:) must NOT match, or Windows
-  // paths like C:\work\page.html would be misrouted as URLs.
-  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]+):/.exec(v);
-  if (schemeMatch) {
-    const scheme = schemeMatch[1].toLowerCase();
-    if (scheme === 'http' || scheme === 'https') return { kind: 'url', target: v };
-    // file: / ftp: / mailto: — main side decides (webview rejects non-web).
-    return { kind: 'url', target: v };
-  }
-  if (v.includes('\\') || v.includes('/')) return { kind: 'local', target: v };
-  // bare domain: example.com → https://example.com
-  return { kind: 'url', target: `https://${v}` };
 }
 
 export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
@@ -401,6 +389,7 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
       iframe: partial.iframe ?? null,
       state: partial.state ?? null,
       loading: true,
+      loaded: false,
       canGoBack: false,
       canGoForward: false,
       chip: document.createElement('div'),
@@ -487,6 +476,7 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
     if (typeof res.canGoBack === 'boolean') rec.canGoBack = res.canGoBack;
     if (typeof res.canGoForward === 'boolean') rec.canGoForward = res.canGoForward;
     rec.loading = false;
+    rec.loaded = true;
     syncTabs();
     if (rec.id === activeId) renderStrip();
     else syncToolbar();
@@ -525,7 +515,7 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
     iframe.onload = () => {
       if (find(iframe.dataset.tabId ?? '')?.iframe === iframe) {
         const t = find(iframe.dataset.tabId ?? '');
-        if (t) { t.loading = false; syncToolbar(); syncTabs(); }
+        if (t) { t.loading = false; t.loaded = true; syncToolbar(); syncTabs(); }
       }
     };
     iframe.dataset.tabId = ''; // set after the tab record exists
@@ -654,11 +644,16 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
 
   // ── agent inspect/click requests for local HTML tabs ───────────────────
   let rpcSeq = 0;
-  function postToLocalFrame(iframe: HTMLIFrameElement, op: string, params: unknown): Promise<unknown> {
+  function postToLocalFrame(
+    iframe: HTMLIFrameElement,
+    op: string,
+    params: unknown,
+    timeoutMs = 6000,
+  ): Promise<unknown> {
     return new Promise((resolve) => {
       const frameWin = iframe.contentWindow;
       if (!frameWin) {
-        resolve({ ok: false, error: 'local iframe not ready' });
+        resolve({ ok: false, error: 'local iframe not attached' });
         return;
       }
       const id = `rpc-${++rpcSeq}`;
@@ -676,9 +671,14 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
         if (!d || typeof d !== 'object' || d.__nexusBrowserRpcResult !== id) return;
         finish(d.result ?? { ok: false, error: 'empty inspect response' });
       };
+      const timeout = Math.max(1000, Math.min(30000, Math.round(timeoutMs)));
       const timer = window.setTimeout(
-        () => finish({ ok: false, error: 'local page did not respond (still loading or inline scripts blocked)' }),
-        6000,
+        () =>
+          finish({
+            ok: false,
+            error: `local page did not respond to "${op}" within ${timeout}ms (still loading, inline scripts blocked, or inspect bridge not injected)`,
+          }),
+        timeout,
       );
       window.addEventListener('message', onMessage);
       try {
@@ -732,8 +732,11 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
   }
 
   /** Click/hover a local iframe: first try a trusted native mouse event via
-   *  the app window (main replays it); fall back to the in-page synthetic
-   *  event when the iframe is hidden/occluded. */
+   *  the app window (main replays it). When the element is not cleanly
+   *  native-clickable (not found, not visible, covered, or the iframe is
+   *  hidden/occluded) fall back to the in-page synthetic event and label the
+   *  result with `fallbackReason` so the agent never clicks a wrong element
+   *  silently. */
   async function localPointerAction(
     rec: BTab,
     op: 'click' | 'hover',
@@ -742,22 +745,44 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
   ): Promise<unknown> {
     const iframe = rec.iframe;
     if (!iframe) return { ok: false, error: 'local Browser tab not found' };
-    if (!forceJs) {
-      const loc = (await postToLocalFrame(iframe, 'locate', spec)) as {
+    const s = (spec && typeof spec === 'object' ? spec : {}) as Record<string, unknown>;
+    const opWait = typeof s.waitMs === 'number' ? s.waitMs : 0;
+    const opTimeout = Math.max(2000, Math.round(opWait) + 4000);
+    const domFallback = async (reason: string): Promise<unknown> => {
+      const fb = (await postToLocalFrame(iframe, op, spec, opTimeout)) as {
         ok?: boolean;
         data?: Record<string, unknown>;
-      } | null;
+        error?: string;
+      };
+      const data = fb && fb.data && typeof fb.data === 'object' ? fb.data : {};
+      return { ok: fb?.ok ?? false, error: fb?.error, data: { ...data, fallbackReason: reason } };
+    };
+
+    if (!forceJs) {
+      const loc = (await postToLocalFrame(
+        iframe,
+        'locate',
+        spec,
+        Math.max(4000, opTimeout),
+      )) as { ok?: boolean; data?: Record<string, unknown>; error?: string } | null;
       if (loc && loc.ok && loc.data && loc.data.visible !== false) {
+        const covered = describeCoveredBy(loc.data.hitTest);
         const point = frameOriginPoint(iframe, loc.data);
-        if (point) {
+        if (point && !covered) {
           return {
             ok: true,
             data: { ...loc.data, needsNativeInput: { op, x: point.x, y: point.y } },
           };
         }
+        return domFallback(
+          covered ??
+            'iframe not visible to native mouse events (hidden or occluded); using DOM synthetic event',
+        );
       }
+      const locReason = loc && loc.error ? loc.error : 'element is not visible';
+      return domFallback(`locate failed (${locReason}); using DOM synthetic event`);
     }
-    return postToLocalFrame(iframe, op, spec);
+    return postToLocalFrame(iframe, op, spec, opTimeout);
   }
 
   if (ipc?.onBrowserRequest) {
@@ -842,6 +867,8 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
             result = rec
               ? { ok: true, data: { tabId: rec.id, tabs: snapshotTabs() } }
               : { ok: false, error: 'Browser tab not found' };
+          } else if (req.op === 'list') {
+            result = { ok: true, data: { tabs: snapshotTabs() } };
           } else {
             const tabId = typeof params.tabId === 'string' ? params.tabId : activeId;
             const rec = find(tabId);
@@ -849,6 +876,8 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
               result = { ok: false, error: 'local Browser tab not found' };
             } else if (req.op === 'inspect' || req.op === 'scroll') {
               result = await postToLocalFrame(rec.iframe, req.op, params.spec ?? params);
+            } else if (req.op === 'state') {
+              result = await postToLocalFrame(rec.iframe, 'state', {}, 4000);
             } else if (req.op === 'click' || req.op === 'hover') {
               result = await localPointerAction(rec, req.op, params.spec ?? params, params.jsFallback === true);
             } else {

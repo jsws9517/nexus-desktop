@@ -40,7 +40,7 @@ import { CHANNELS } from '../ipc/channels.js';
 import { setPreviewCtx, setPreviewCwd, registerPreviewProtocol, installPreviewHandlers, destroyPreviewContext } from '../main/preview-protocol.js';
 import { installPreviewDocumentHandlers, docCache } from '../main/preview-docs.js';
 import { installWebviewHandlers, destroyAllWebviews } from '../main/webview-manager.js';
-import { installBrowserBridge } from '../main/browser-bridge.js';
+import { installBrowserBridge, cancelPendingBrowserRequests } from '../main/browser-bridge.js';
 
 // Windows UTF-8 child stdio contract (same as nexus-core's
 // bootstrapProcessEncoding in src/utils/child-env.ts): on Chinese Windows a
@@ -374,6 +374,7 @@ function createWindow(): void {
   });
   win.on('closed', () => {
     destroyAllWebviews();
+    cancelPendingBrowserRequests('browser window closed');
     win = null;
   });
 
@@ -1147,6 +1148,7 @@ app.on('window-all-closed', () => {
   // re-opened window re-parses against fresh mtime/size keys.
   docCache.clear();
   destroyAllWebviews();
+  cancelPendingBrowserRequests('all browser windows closed');
   if (process.platform !== 'darwin') app.quit();
 });
 

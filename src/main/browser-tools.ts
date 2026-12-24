@@ -5,8 +5,8 @@
  * Tools:
  *   browser_tabs     list the open Browser tabs (active tab marked)
  *   browser_open     open a local HTML file or http(s) URL in the Browser panel
- *   browser_inspect  read the active/selected tab's title, body text/HTML,
- *                    scroll state and computed CSS (whole body or selector)
+ *   browser_inspect  read the active/selected tab's title, URL, readyState,
+ *                    body text/HTML, scroll state and computed CSS
  *   browser_click    click an element (native trusted mouse on external pages
  *                    and visible local tabs; JS click fallback)
  *   browser_hover    move the mouse over an element (CSS :hover on external
@@ -17,19 +17,30 @@
  * (src/main/webview-manager.ts). Local HTML tabs are opaque-origin sandboxed
  * iframes, so they run the same DOM helper injected by the preview protocol
  * and are queried through the renderer bridge (src/main/browser-bridge.ts).
+ *
+ * Address/URL vs local-path routing is shared with the renderer address bar
+ * via src/shared/browser-url.ts so the two sides never drift apart.
  */
 
-import { fileURLToPath } from 'node:url';
 import {
   normalizeClickSpec,
   normalizeHoverSpec,
   normalizeInspectSpec,
   normalizeScrollSpec,
+  normalizeWaitOptions,
+  describeCoveredBy,
   type BrowserClickSpec,
   type BrowserHoverSpec,
   type BrowserInspectSpec,
   type BrowserScrollSpec,
+  type BrowserWaitOptions,
 } from '../shared/browser-inspect.js';
+import {
+  isHtmlPath,
+  normalizeAddress,
+  normalizeHttpUrl,
+  normalizeLocalPath,
+} from '../shared/browser-url.js';
 import {
   findBrowserTab,
   getBrowserTabSnapshots,
@@ -38,6 +49,8 @@ import {
   updateBrowserTabSnapshots,
   type BrowserTabSnapshot,
 } from './browser-bridge.js';
+
+export { isHtmlPath, normalizeHttpUrl, normalizeLocalPath } from '../shared/browser-url.js';
 
 export type BrowserToolResult = { content: string; isError: boolean };
 
@@ -59,6 +72,18 @@ export interface BrowserToolDef {
 
 const TAB_ID_DESC =
   'Optional Browser panel tab id from browser_tabs. Omit to target the currently active tab.';
+
+const WAIT_DESC = {
+  waitForSelector: {
+    type: 'string',
+    description:
+      'Optional CSS selector to wait for (until an element matches it, is visible and — for click/hover — not covered) before acting. Omit to act immediately. Bounded by timeoutMs.',
+  },
+  timeoutMs: {
+    type: 'number',
+    description: 'Upper bound in milliseconds for waitForSelector (100-30000, default 5000).',
+  },
+};
 
 export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
   {
@@ -103,9 +128,10 @@ export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
     name: 'browser_inspect',
     description:
       'Inspect the live DOM/CSS of a tab in the desktop Browser panel (defaults to the active tab). ' +
-      'Returns page title/URL, viewport size, scroll position, body text, optional body HTML, the computed style summary of <body>, and when `selector` is given, up to maxElements matches with their tag/id/classes/rect, text, computed CSS (layout, colors, typography, flex/grid, borders, overflow, etc.) and optional outerHTML. ' +
+      'Returns page title/URL/readyState, viewport size, scroll position, body text, optional body HTML, the computed style summary of <body>, and when `selector` is given, up to maxElements matches with their tag/id/classes/rect, text, computed CSS (layout, colors, typography, flex/grid, borders, overflow, etc.) and optional outerHTML. ' +
       'Use it to see exactly how a rendered page or local HTML prototype looks in the Browser tab and to produce concrete UI/CSS improvement suggestions without guessing. ' +
-      'Works for both external websites and local HTML files opened in the Browser tab.',
+      'Works for both external websites and local HTML files opened in the Browser tab. ' +
+      'Pass waitForSelector to wait for an element to appear before reading.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -135,6 +161,7 @@ export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
           type: 'number',
           description: 'Delay before reading, in milliseconds (0-5000, default 0) to let async rendering settle.',
         },
+        ...WAIT_DESC,
       },
     },
     server: 'browser',
@@ -145,7 +172,8 @@ export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
       'Click an element matching a CSS selector in the desktop Browser panel tab (defaults to the active tab). ' +
       'Scrolls the element into view, then performs a real trusted mouse click (mouseMove + mouseDown + mouseUp) so SPA handlers, links, toggles and page-internal tabs respond like a human click. ' +
       'For local HTML iframes the renderer attempts the same trusted click through the app window when the iframe is visible, and falls back to a DOM click otherwise. ' +
-      'Waits briefly (waitMs, default 250ms) after clicking so handlers/re-renders settle; call browser_inspect afterwards to verify the resulting DOM/CSS.',
+      'Optionally waits (waitForSelector) for an element before acting, and waits briefly (waitMs, default 250ms) after clicking so handlers/re-renders settle; the result includes the post-action page state (url/title/readyState/scroll). ' +
+      'Call browser_inspect afterwards to verify the resulting DOM/CSS.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -159,6 +187,7 @@ export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
           type: 'number',
           description: 'Delay after clicking before returning, in milliseconds (0-5000, default 250).',
         },
+        ...WAIT_DESC,
       },
       required: ['selector'],
     },
@@ -169,7 +198,7 @@ export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
     description:
       'Move the mouse over an element matching a CSS selector in the desktop Browser panel tab (defaults to the active tab). ' +
       'External pages and visible local HTML iframes receive a real mouseMove (so CSS :hover styles apply); hidden local tabs fall back to synthetic mouseover/mousemove events. ' +
-      'Use it to inspect hover-revealed menus, tooltips or :hover CSS states with browser_inspect afterwards.',
+      'Optionally waits (waitForSelector) before acting and waits briefly (waitMs, default 120ms) afterwards. Use it to inspect hover-revealed menus, tooltips or :hover CSS states with browser_inspect afterwards.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -183,6 +212,7 @@ export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
           type: 'number',
           description: 'Delay after hovering before returning, in milliseconds (0-5000, default 120).',
         },
+        ...WAIT_DESC,
       },
       required: ['selector'],
     },
@@ -193,7 +223,7 @@ export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
     description:
       'Scroll the page in the desktop Browser panel tab (defaults to the active tab). ' +
       'Provide `selector` to scroll that element into view — and, if it is a scrollable container, scroll its contents by `direction`/`amount` — or omit it and use `direction` ("down"/"up" by `amount` pixels, or "top"/"bottom" for whole-page jumps). ' +
-      'Returns the resulting scroll position and page height so you can inspect content below the fold.',
+      'Optionally waits (waitForSelector) for an element before scrolling. Returns the resulting scroll position and page state so you can inspect content below the fold.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -212,6 +242,7 @@ export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
           type: 'number',
           description: 'Delay after scrolling before returning, in milliseconds (0-5000, default 100).',
         },
+        ...WAIT_DESC,
       },
     },
     server: 'browser',
@@ -226,60 +257,13 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Validate/normalize an http(s) URL for browser_open (bare domains get https). */
-export function normalizeHttpUrl(raw: string): string | null {
-  const u = raw.trim();
-  if (!u || u.length > 4096 || /[\0\r\n]/.test(u)) return null;
-  try {
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(u)) {
-      const parsed = new URL(u);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-      if (!parsed.hostname) return null;
-      return parsed.toString();
-    }
-    if (/\s/.test(u) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u) && !/^(?:localhost|\[[0-9a-fA-F:]+\]|[^:/\s]+)(?::\d+)?(?:[/?#]|$)/.test(u)) {
-      return null;
-    }
-    const parsed = new URL('https://' + u);
-    if (parsed.protocol !== 'https:') return null;
-    if (!parsed.hostname) return null;
-    return parsed.toString();
-  } catch {
-    return null;
-  }
-}
-
-/** Validate/normalize a local file path for browser_open. */
-export function normalizeLocalPath(raw: string): string | null {
-  let p = raw.trim();
-  if (!p || p.length > 4096 || /[\0\r\n]/.test(p)) return null;
-  if (/^file:\/\//i.test(p)) {
-    try {
-      p = fileURLToPath(p);
-    } catch {
-      return null;
-    }
-  }
-  if (!(/^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\') || p.startsWith('/'))) return null;
-  return p;
-}
-
-/** Browser panel local tabs can only be inspected when they are HTML. */
-export function isHtmlPath(p: string): boolean {
-  try {
-    const clean = p.split(/[?#]/, 1)[0];
-    return /\.(?:html?|xhtml)$/i.test(clean);
-  } catch {
-    return false;
-  }
-}
-
-export type OpenTarget =
-  | { ok: true; kind: 'local' | 'external'; target: string }
-  | { ok: false; error: string };
-
 /** Decide whether browser_open opens a local file or an external URL. */
-export function normalizeOpenTarget(args: Record<string, unknown>): OpenTarget {
+export function normalizeOpenTarget(args: Record<string, unknown>): {
+  ok: boolean;
+  kind?: 'local' | 'external';
+  target?: string;
+  error?: string;
+} {
   const rawPath =
     typeof args.path === 'string' && args.path.trim()
       ? args.path
@@ -309,16 +293,14 @@ export function normalizeOpenTarget(args: Record<string, unknown>): OpenTarget {
   // Convenience alias: `target` auto-detects URL vs local path.
   const rawTarget = typeof args.target === 'string' ? args.target.trim() : '';
   if (!rawTarget) return { ok: false, error: 'path or url is required for browser_open' };
-  if (
-    /^(?:https?:\/\/|www\.)/i.test(rawTarget) ||
-    /^localhost(?::\d+)?(?:[/?#]|$)/i.test(rawTarget) ||
-    /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:[/?#]|$)/.test(rawTarget)
-  ) {
-    const u = normalizeHttpUrl(rawTarget);
-    if (u) return { ok: true, kind: 'external', target: u };
+  const addr = normalizeAddress(rawTarget);
+  if (addr?.kind === 'url') {
+    return { ok: true, kind: 'external', target: addr.target };
   }
-  const p = normalizeLocalPath(rawTarget);
-  if (p && isHtmlPath(p)) return { ok: true, kind: 'local', target: p };
+  if (addr?.kind === 'local') {
+    const p = normalizeLocalPath(addr.target);
+    if (p && isHtmlPath(p)) return { ok: true, kind: 'local', target: p };
+  }
   return { ok: false, error: 'target must be an http(s) URL or an absolute local HTML file path' };
 }
 
@@ -354,6 +336,137 @@ interface Envelope {
 
 type PanelOp = 'inspect' | 'click' | 'hover' | 'scroll';
 
+type LocateData = Record<string, unknown> & {
+  visible?: unknown;
+  hitTest?: unknown;
+};
+
+function isRetryableLocateError(err: string): boolean {
+  // Transient / "not there yet" conditions worth polling; hard errors are not.
+  return /no element matches|element is not visible|still loading|not attached|did not respond|covered by/i.test(err);
+}
+
+async function locateInTab(
+  tab: BrowserTabSnapshot,
+  selector: string,
+  index: number,
+  timeoutMs: number,
+): Promise<{ ok: boolean; data?: LocateData; error?: string }> {
+  if (tab.kind === 'external') {
+    if (!tab.viewId) return { ok: false, error: 'Browser tab has no live webview (still opening or closed).' };
+    const wv = await import('./webview-manager.js');
+    const raw = await wv.locateWebviewRaw(tab.viewId, { selector, index });
+    if (!raw.ok) return { ok: false, error: raw.error || 'locate failed' };
+    const data = (raw.data && typeof raw.data === 'object' ? raw.data : {}) as LocateData;
+    return { ok: true, data };
+  }
+  try {
+    const raw = await requestBrowserRenderer(
+      'locate',
+      { tabId: tab.id, spec: { selector, index } },
+      Math.min(8000, timeoutMs + 2000),
+    );
+    const res = (raw && typeof raw === 'object' ? raw : {}) as Envelope;
+    if (!res.ok) return { ok: false, error: res.error || 'locate failed' };
+    const data = (res.data && typeof res.data === 'object' ? res.data : {}) as LocateData;
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: errMsg(err) };
+  }
+}
+
+/** Poll until `selector` matches a visible (and, for click/hover, un-covered)
+ *  element; bound by `timeoutMs`. Invalid selectors fail fast. */
+async function waitForSelectorInTab(
+  tab: BrowserTabSnapshot,
+  selector: string,
+  timeoutMs: number,
+  requireClickable: boolean,
+): Promise<{ ok: boolean; error?: string; waitedMs: number }> {
+  const t0 = Date.now();
+  const deadline = t0 + timeoutMs;
+  let lastReason = 'element not found';
+  for (;;) {
+    const loc = await locateInTab(tab, selector, 0, Math.max(500, timeoutMs));
+    if (loc.ok && loc.data) {
+      const data = loc.data;
+      if (data.visible === false) {
+        lastReason = 'element is not visible';
+      } else {
+        const covered = requireClickable ? describeCoveredBy(data.hitTest) : null;
+        if (covered) {
+          lastReason = covered;
+        } else {
+          return { ok: true, waitedMs: Date.now() - t0 };
+        }
+      }
+    } else if (!loc.ok) {
+      const err = loc.error || 'locate failed';
+      if (isRetryableLocateError(err) === false && /invalid selector|no live webview|unknown browser view/i.test(err)) {
+        return { ok: false, error: err, waitedMs: Date.now() - t0 };
+      }
+      lastReason = err;
+    } else {
+      lastReason = 'locate returned no data';
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(80, Math.max(25, remaining)));
+  }
+  return {
+    ok: false,
+    error: `timed out after ${timeoutMs}ms waiting for selector "${selector}" to be visible (${lastReason})`,
+    waitedMs: Date.now() - t0,
+  };
+}
+
+/** Read the live page state (url/title/readyState/scroll) of a tab. */
+async function fetchTabState(tab: BrowserTabSnapshot): Promise<Record<string, unknown> | null> {
+  if (tab.kind === 'external') {
+    if (!tab.viewId) return null;
+    try {
+      const wv = await import('./webview-manager.js');
+      const res = await wv.stateWebview(tab.viewId);
+      return res.ok && res.data && typeof res.data === 'object'
+        ? (res.data as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const raw = await requestBrowserRenderer('state', { tabId: tab.id }, 2000);
+    const res = (raw && typeof raw === 'object' ? raw : {}) as Envelope;
+    return res.ok && res.data && typeof res.data === 'object'
+      ? (res.data as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** After a click that may navigate, poll state until the new document is
+ *  ready (or the settle window elapses). No-op when the URL did not change. */
+async function settleNavigation(
+  tab: BrowserTabSnapshot,
+  beforeUrl: string,
+  timeoutMs: number,
+): Promise<Record<string, unknown> | null> {
+  let state = await fetchTabState(tab);
+  if (!state) return state;
+  const stateUrl = typeof state.url === 'string' ? state.url : '';
+  const navigated = !!beforeUrl && !!stateUrl && stateUrl !== beforeUrl;
+  if (!navigated || state.readyState === 'complete') return state;
+  const deadline = Date.now() + Math.min(timeoutMs, 5000);
+  while (Date.now() < deadline) {
+    await sleep(80);
+    state = await fetchTabState(tab);
+    if (!state) break;
+    if (state.readyState === 'complete') break;
+  }
+  return state;
+}
+
 async function callInTab(
   args: Record<string, unknown>,
   op: PanelOp,
@@ -362,6 +475,7 @@ async function callInTab(
   const tabId = typeof args.tabId === 'string' && args.tabId.trim() ? args.tabId.trim() : undefined;
   let tab = findBrowserTab(tabId);
   if (!tab) return { result: noTabResult(tabId) };
+  const wait: BrowserWaitOptions = normalizeWaitOptions(args);
 
   // Best-effort: surface the target tab in the Browser panel before acting so
   // the user can watch the interaction and native mouse coordinates are valid.
@@ -372,6 +486,27 @@ async function callInTab(
     if (Array.isArray(actData.tabs)) updateBrowserTabSnapshots(actData.tabs);
   } catch { /* renderer bridge unavailable (headless tests / window closing) */ }
   tab = findBrowserTab(tab.id) ?? tab;
+
+  // Optional wait-for-selector before the action.
+  let waitInfo: { selector: string; waitedMs: number } | undefined;
+  if (wait.waitForSelector) {
+    const requireClickable = op === 'click' || op === 'hover';
+    const wr = await waitForSelectorInTab(tab, wait.waitForSelector, wait.timeoutMs, requireClickable);
+    if (!wr.ok) {
+      return {
+        result: {
+          content: JSON.stringify({
+            ok: false,
+            tab: publicTab(tab),
+            waitForSelector: wait.waitForSelector,
+            error: wr.error,
+          }),
+          isError: true,
+        },
+      };
+    }
+    waitInfo = { selector: wait.waitForSelector, waitedMs: wr.waitedMs };
+  }
 
   let res: Envelope;
   if (tab.kind === 'external') {
@@ -396,8 +531,13 @@ async function callInTab(
         result: { content: JSON.stringify({ ok: false, error: 'invalid tab id' }), isError: true },
       };
     }
+    const opTimeout = (spec as { waitMs?: number }).waitMs ?? 0;
     try {
-      const raw = await requestBrowserRenderer(op, { tabId: tab.id, spec });
+      const raw = await requestBrowserRenderer(
+        op,
+        { tabId: tab.id, spec, timeoutMs: opTimeout + 4000 },
+        Math.max(8000, opTimeout + 4000),
+      );
       res = (raw && typeof raw === 'object' ? raw : { ok: false, error: 'empty renderer response' }) as Envelope;
       // A visible local iframe returns the iframe-relative point and asks main
       // to replay a trusted mouse event on the app window.
@@ -431,17 +571,35 @@ async function callInTab(
   if (!res.ok) {
     return {
       result: {
-        content: JSON.stringify({ ok: false, tab: publicTab(tab), error: res.error || `${op} failed` }),
+        content: JSON.stringify({
+          ok: false,
+          tab: publicTab(tab),
+          ...(waitInfo ? { wait: waitInfo } : {}),
+          error: res.error || `${op} failed`,
+        }),
         isError: true,
       },
     };
   }
+
+  let data = res.data as Record<string, unknown> | undefined;
+
+  // Post-action settle + page state for click / hover / scroll.
+  if (op !== 'inspect') {
+    const waitMs = (spec as { waitMs?: number }).waitMs ?? 0;
+    if (waitMs > 0) await sleep(waitMs);
+    const beforeUrl = tab.url;
+    const page = await settleNavigation(tab, beforeUrl, wait.timeoutMs);
+    data = { ...(data ?? {}), ...(page ? { page } : {}) };
+    res = { ok: true, data };
+  }
+
   return {
     result: {
       content: JSON.stringify(
         op === 'inspect'
-          ? { ok: true, tab: publicTab(tab), inspection: res.data }
-          : { ok: true, tab: publicTab(tab), action: res.data },
+          ? { ok: true, tab: publicTab(tab), ...(waitInfo ? { wait: waitInfo } : {}), inspection: res.data }
+          : { ok: true, tab: publicTab(tab), ...(waitInfo ? { wait: waitInfo } : {}), action: res.data },
       ),
       isError: false,
     },
@@ -452,6 +610,14 @@ export async function callBrowserTool(name: string, args: unknown): Promise<Brow
   const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
   switch (name) {
     case 'browser_tabs': {
+      // Refresh the snapshot from the renderer (best-effort; ignore failures in
+      // headless contexts where the bridge has no live window).
+      try {
+        const raw = await requestBrowserRenderer('list', {}, 500);
+        const res = (raw && typeof raw === 'object' ? raw : {}) as Envelope;
+        const data = (res.data && typeof res.data === 'object' ? res.data : {}) as { tabs?: unknown };
+        if (res.ok && Array.isArray(data.tabs)) updateBrowserTabSnapshots(data.tabs);
+      } catch { /* fall back to the last synced snapshot */ }
       const tabs = getBrowserTabSnapshots();
       return {
         content: JSON.stringify({
@@ -468,7 +634,7 @@ export async function callBrowserTool(name: string, args: unknown): Promise<Brow
     }
     case 'browser_open': {
       const target = normalizeOpenTarget(a);
-      if (!target.ok) {
+      if (!target.ok || !target.target || !target.kind) {
         return {
           content: JSON.stringify({ ok: false, error: target.error }),
           isError: true,
@@ -515,7 +681,7 @@ export async function callBrowserTool(name: string, args: unknown): Promise<Brow
               ? {}
               : {
                   note:
-                    'The tab was opened but did not finish loading within the wait window; call browser_inspect (optionally with waitMs) or retry browser_open.',
+                    'The tab was opened but did not finish loading within the wait window; call browser_inspect (optionally with waitMs/waitForSelector) or retry browser_open.',
                 }),
           }),
           isError: false,
@@ -546,7 +712,6 @@ export async function callBrowserTool(name: string, args: unknown): Promise<Brow
         };
       }
       const { result } = await callInTab(a, 'click', spec);
-      if (!result.isError && spec.waitMs && spec.waitMs > 0) await sleep(spec.waitMs);
       return result;
     }
     case 'browser_hover': {
@@ -558,13 +723,11 @@ export async function callBrowserTool(name: string, args: unknown): Promise<Brow
         };
       }
       const { result } = await callInTab(a, 'hover', spec);
-      if (!result.isError && spec.waitMs && spec.waitMs > 0) await sleep(spec.waitMs);
       return result;
     }
     case 'browser_scroll': {
       const spec = normalizeScrollSpec(a);
       const { result } = await callInTab(a, 'scroll', spec);
-      if (!result.isError && spec.waitMs && spec.waitMs > 0) await sleep(spec.waitMs);
       return result;
     }
     default:

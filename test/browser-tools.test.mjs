@@ -86,7 +86,12 @@ const {
   resetBrowserBridgeForTest,
   installBrowserBridge,
   sendNativeWindowInput,
+  cancelPendingBrowserRequests,
+  requestBrowserRenderer,
 } = await import(pathToFileURL(join(dist, 'main', 'browser-bridge.js')));
+const { normalizeWaitOptions, describeCoveredBy } = await import(
+  pathToFileURL(join(dist, 'shared', 'browser-inspect.js'))
+);
 
 function fakeBridgeWindow(onSend) {
   const mainFrame = {};
@@ -299,6 +304,24 @@ test('browser click/hover/scroll on a local tab requests renderer and replays tr
           data: { ok: true, mode: 'down', scroll: { y: 600 } },
         }),
       );
+      return;
+    }
+    if (req.op === 'state') {
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: { url: 'C:/a.html', title: 'Local', readyState: 'complete', scroll: { x: 0, y: 0 } },
+        }),
+      );
+      return;
+    }
+    if (req.op === 'list') {
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: { tabs: [{ id: 'bt-1', name: 'Local', url: 'C:/a.html', kind: 'local', active: true, loading: false }] },
+        }),
+      );
     }
   });
   wc.sendInputEvent = (ev) => sentInputs.push(ev);
@@ -313,6 +336,9 @@ test('browser click/hover/scroll on a local tab requests renderer and replays tr
   assert.equal(clickBody.ok, true);
   assert.equal(clickBody.action.input, 'native-mouse');
   assert.deepEqual(clickBody.action.displayPoint, { x: 120, y: 220 });
+  // Post-action page state is read back and attached to the result.
+  assert.equal(clickBody.action.page.readyState, 'complete');
+  assert.equal(clickBody.action.page.url, 'C:/a.html');
   assert.deepEqual(sentInputs.map((e) => e.type), ['mouseMove', 'mouseDown', 'mouseUp']);
 
   const hovered = await callBrowserTool('browser_hover', { selector: '#tab-2', waitMs: 0 });
@@ -426,3 +452,141 @@ test('webview click/hover use native input events and scroll inspects the page',
     delete globalThis.__lastWebContentsView;
   }
 });
+
+test('normalizeWaitOptions clamps timeoutMs and normalizes waitForSelector', () => {
+  assert.equal(normalizeWaitOptions({}).timeoutMs, 5000);
+  assert.equal(normalizeWaitOptions({ timeoutMs: 1 }).timeoutMs, 100);
+  assert.equal(normalizeWaitOptions({ timeoutMs: 999999 }).timeoutMs, 30000);
+  assert.deepEqual(normalizeWaitOptions({ waitForSelector: '  #go  ' }).waitForSelector, '#go');
+  assert.equal(normalizeWaitOptions({ waitForSelector: 42 }).waitForSelector, undefined);
+});
+
+test('describeCoveredBy formats hit-test coverage consistently', () => {
+  assert.equal(describeCoveredBy({ hit: true }), null);
+  assert.equal(describeCoveredBy(null), null);
+  assert.equal(
+    describeCoveredBy({ hit: false, coveredBy: { tag: 'div', id: 'overlay' } }),
+    'element is covered by <div#overlay>',
+  );
+  assert.equal(describeCoveredBy({ hit: false }), 'element is covered by <another element>');
+});
+
+test('browser_click waits for a selector before acting and clamps the timeout', async () => {
+  resetBrowserBridgeForTest();
+  const sentInputs = [];
+  let locateCalls = 0;
+  const snap = [{ id: 'bt-1', name: 'L', url: 'C:/a.html', kind: 'local', active: true, loading: false }];
+  const { win, wc } = fakeBridgeWindow((channel, req, frame) => {
+    if (channel !== CHANNELS.browserRequest) return;
+    if (req.op === 'activate' || req.op === 'list' || req.op === 'state') {
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, { ok: true, data: { url: 'C:/a.html', readyState: 'complete', tabs: snap } }),
+      );
+      return;
+    }
+    if (req.op === 'locate') {
+      locateCalls++;
+      const found = locateCalls >= 2;
+      queueMicrotask(() =>
+        emitRendererResponse(
+          frame,
+          req.id,
+          found
+            ? { ok: true, data: { ok: true, visible: true, hitTest: { hit: true }, point: { cssX: 10, cssY: 20 } } }
+            : { ok: false, error: 'no element matches selector' },
+        ),
+      );
+      return;
+    }
+    if (req.op === 'click') {
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: { ok: true, needsNativeInput: { op: 'click', x: 10, y: 20 } },
+        }),
+      );
+    }
+  });
+  wc.sendInputEvent = (ev) => sentInputs.push(ev);
+  installBrowserBridge({ getWin: () => win });
+  setBrowserTabSnapshotsForTest(snap);
+
+  const res = await callBrowserTool('browser_click', { selector: '#go', waitForSelector: '#go', timeoutMs: 2000 });
+  assert.equal(res.isError, false);
+  const body = JSON.parse(res.content);
+  assert.equal(body.ok, true);
+  assert.ok(locateCalls >= 2, 'polled the locator until the element appeared');
+  assert.equal(body.wait.selector, '#go');
+  assert.equal(body.action.input, 'native-mouse');
+  assert.deepEqual(sentInputs.map((e) => e.type), ['mouseMove', 'mouseDown', 'mouseUp']);
+});
+
+test('browser_click waitForSelector times out with a clear reason', async () => {
+  resetBrowserBridgeForTest();
+  const snap = [{ id: 'bt-1', name: 'L', url: 'C:/a.html', kind: 'local', active: true, loading: false }];
+  const { win } = fakeBridgeWindow((channel, req, frame) => {
+    if (channel !== CHANNELS.browserRequest) return;
+    if (req.op === 'activate' || req.op === 'list' || req.op === 'state') {
+      queueMicrotask(() => emitRendererResponse(frame, req.id, { ok: true, data: { url: 'C:/a.html', readyState: 'complete', tabs: snap } }));
+      return;
+    }
+    if (req.op === 'locate') {
+      queueMicrotask(() => emitRendererResponse(frame, req.id, { ok: false, error: 'no element matches selector' }));
+    }
+  });
+  installBrowserBridge({ getWin: () => win });
+  setBrowserTabSnapshotsForTest(snap);
+
+  const res = await callBrowserTool('browser_click', { selector: '#never', waitForSelector: '#never', timeoutMs: 150 });
+  assert.equal(res.isError, true);
+  const body = JSON.parse(res.content);
+  assert.equal(body.ok, false);
+  assert.match(body.error, /timed out/);
+  assert.match(body.error, /no element matches selector/);
+});
+
+test('browser_click on a covered local element is a hard error, not a silent DOM click', async () => {
+  resetBrowserBridgeForTest();
+  const snap = [{ id: 'bt-1', name: 'L', url: 'C:/a.html', kind: 'local', active: true, loading: false }];
+  const { win } = fakeBridgeWindow((channel, req, frame) => {
+    if (channel !== CHANNELS.browserRequest) return;
+    if (req.op === 'activate' || req.op === 'list' || req.op === 'state') {
+      queueMicrotask(() => emitRendererResponse(frame, req.id, { ok: true, data: { url: 'C:/a.html', readyState: 'complete', tabs: snap } }));
+      return;
+    }
+    if (req.op === 'locate') {
+      // Visible but covered by an overlay → waitForSelector (clickable) must keep waiting.
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: { ok: true, visible: true, hitTest: { hit: false, coveredBy: { tag: 'div', id: 'modal' } }, point: { cssX: 5, cssY: 5 } },
+        }),
+      );
+    }
+  });
+  installBrowserBridge({ getWin: () => win });
+  setBrowserTabSnapshotsForTest(snap);
+
+  const res = await callBrowserTool('browser_click', { selector: '#under', waitForSelector: '#under', timeoutMs: 150 });
+  assert.equal(res.isError, true);
+  const body = JSON.parse(res.content);
+  assert.match(body.error, /covered by <div#modal>/);
+});
+
+test('cancelPendingBrowserRequests rejects outstanding requests without waiting for the timer', async () => {
+  resetBrowserBridgeForTest();
+  const { win } = fakeBridgeWindow(() => {}); // renderer never responds
+  installBrowserBridge({ getWin: () => win });
+  setBrowserTabSnapshotsForTest([{ id: 'bt-1', name: 'L', url: 'C:/a.html', kind: 'local', active: true, loading: false }]);
+
+  // A 60s request that would hang if not cancelled: cancel it and observe the
+  // rejection resolves immediately with the cancel reason.
+  const pending = requestBrowserRenderer('inspect', { tabId: 'bt-1' }, 60000);
+  cancelPendingBrowserRequests('bridge reset');
+  const got = await pending.then(
+    () => ({ resolved: true }),
+    (e) => ({ rejected: e.message }),
+  );
+  assert.equal(got.rejected, 'bridge reset');
+});
+

@@ -83,15 +83,20 @@ function isTrustedSender(event: unknown): boolean {
   return !!frame && frame === win.webContents.mainFrame;
 }
 
+export function cancelPendingBrowserRequests(reason = 'browser renderer request cancelled'): void {
+  const err = new Error(reason);
+  for (const [id, p] of pending) {
+    clearTimeout(p.timer);
+    p.reject(err);
+    pending.delete(id);
+  }
+}
+
 export function installBrowserBridge(d: BridgeDeps): void {
   deps = d;
   latestTabs = [];
   // Reject any requests left over from a previous install (tests / reload).
-  for (const [id, p] of pending) {
-    clearTimeout(p.timer);
-    p.reject(new Error('browser bridge reinitialized'));
-    pending.delete(id);
-  }
+  cancelPendingBrowserRequests('browser bridge reinitialized');
 
   ipcMain.handle(CHANNELS.browserSyncTabs, async (event, params: unknown) => {
     if (!isTrustedSender(event)) return { ok: false, error: 'untrusted sender' };
@@ -130,6 +135,9 @@ export function requestBrowserRenderer(
 ): Promise<unknown> {
   const win = deps?.getWin?.() ?? null;
   if (!win || win.isDestroyed()) return Promise.reject(new Error('browser window unavailable'));
+  if (pending.size >= 200) {
+    return Promise.reject(new Error('too many pending browser renderer requests'));
+  }
   const id = ++seq;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -187,10 +195,7 @@ export function sendNativeWindowInput(input: {
 /** Test seam: reset snapshots/pending without installing IPC handlers. */
 export function resetBrowserBridgeForTest(): void {
   latestTabs = [];
-  for (const [id, p] of pending) {
-    clearTimeout(p.timer);
-    pending.delete(id);
-  }
+  cancelPendingBrowserRequests('browser bridge reset');
 }
 
 /** Test seam: set snapshots directly. */

@@ -36,6 +36,7 @@ const MIME_BY_EXT = new Map<string, string>([
   ['.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
   ['.html', 'text/html'],
   ['.htm', 'text/html'],
+  ['.xhtml', 'text/html'],
   ['.md', 'text/markdown'],
   ['.txt', 'text/plain'],
   ['.json', 'application/json'],

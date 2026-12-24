@@ -281,10 +281,17 @@ function fakeBrowserIpc() {
 }
 
 test('normalizeAddress: url / bare domain / local path / empty rules', () => {
-  assert.deepEqual(normalizeAddress('example.com'), { kind: 'url', target: 'https://example.com' });
+  // Shared normalizer URL-normalizes bare domains (adds the trailing slash).
+  assert.deepEqual(normalizeAddress('example.com'), { kind: 'url', target: 'https://example.com/' });
   assert.deepEqual(normalizeAddress('https://x.dev/p'), { kind: 'url', target: 'https://x.dev/p' });
+  // host:port paths are a URL, not a local path (regression: shared logic).
+  assert.deepEqual(normalizeAddress('localhost:5173/demo'), { kind: 'url', target: 'https://localhost:5173/demo' });
+  // Foreign schemes are rejected, never guessed as URLs.
+  assert.equal(normalizeAddress('javascript:alert(1)'), null);
   assert.deepEqual(normalizeAddress('C:\\work\\page.html'), { kind: 'local', target: 'C:\\work\\page.html' });
   assert.deepEqual(normalizeAddress('/tmp/a/b.html'), { kind: 'local', target: '/tmp/a/b.html' });
+  // file:// URLs resolve to a local path.
+  assert.deepEqual(normalizeAddress('file:///C:/work/a.html'), { kind: 'local', target: 'C:/work/a.html' });
   assert.equal(normalizeAddress(''), null);
   assert.equal(normalizeAddress('   '), null);
 });
@@ -296,8 +303,9 @@ test('browser: external tabs cap at 4 (LRU eviction)', async () => {
   assert.equal(MAX_BROWSER_TABS, 4);
   for (const n of [1, 2, 3, 4, 5]) await bt.openUrl(`https://host${n}.example.com`);
   assert.equal(bt.list().length, 4);
-  assert.ok(bt.list().some((t) => t.url === 'https://host5.example.com'));
-  assert.ok(!bt.list().some((t) => t.url === 'https://host1.example.com'));
+  // URLs are canonicalized (trailing slash) by the shared normalizer.
+  assert.ok(bt.list().some((t) => t.url === 'https://host5.example.com/'));
+  assert.ok(!bt.list().some((t) => t.url === 'https://host1.example.com/'));
 });
 
 test('browser: local file opens as a sandboxed iframe without same-origin', async () => {
@@ -362,7 +370,7 @@ test('browser: address-bar navigation converts the active local tab in place', a
   assert.equal(bt.list().length, 1);
   const active = bt.active();
   assert.equal(active.kind, 'external');
-  assert.equal(active.url, 'https://converted.example.com');
+  assert.equal(active.url, 'https://converted.example.com/');
   assert.ok(active.viewId, 'a WebContentsView id was assigned');
 });
 
@@ -541,6 +549,8 @@ test('browser: local inspect/click/hover/scroll requests use iframe bridge and n
     });
     assert.equal(fallback.ok, true);
     assert.equal(fallback.data.input, 'synthetic-js');
+    // The DOM fallback is labelled explicitly — never a silent click.
+    assert.match(String(fallback.data.fallbackReason), /hidden or occluded|iframe not visible/i);
 
     frame.getBoundingClientRect = rectVisible;
     const hovered = await ipc.request('hover', {

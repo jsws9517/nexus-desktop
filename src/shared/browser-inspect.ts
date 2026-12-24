@@ -43,6 +43,13 @@ export interface BrowserScrollSpec {
   waitMs?: number;
 }
 
+export interface BrowserWaitOptions {
+  /** Wait until this selector matches a visible element before acting. */
+  waitForSelector?: string;
+  /** Upper bound for waitForSelector (and post-action navigation settle). */
+  timeoutMs: number;
+}
+
 function normalizeWaitMs(raw: unknown, fallback = 0): number {
   return typeof raw === 'number' && Number.isFinite(raw)
     ? Math.max(0, Math.min(5000, Math.round(raw)))
@@ -118,6 +125,29 @@ export function normalizeScrollSpec(raw: unknown): BrowserScrollSpec {
     amount,
     waitMs: normalizeWaitMs(a.waitMs, 100),
   };
+}
+
+export function normalizeWaitOptions(raw: unknown): BrowserWaitOptions {
+  const a = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const selector = normalizeSelector(a.waitForSelector);
+  const timeoutRaw =
+    typeof a.timeoutMs === 'number' && Number.isFinite(a.timeoutMs) ? a.timeoutMs : 5000;
+  return {
+    ...(selector ? { waitForSelector: selector } : {}),
+    timeoutMs: Math.max(100, Math.min(30000, Math.round(timeoutRaw))),
+  };
+}
+
+/** Format the locate hit-test failure consistently for external and local tabs. */
+export function describeCoveredBy(hitTest: unknown): string | null {
+  if (!hitTest || typeof hitTest !== 'object') return null;
+  const h = hitTest as { hit?: unknown; coveredBy?: unknown };
+  if (h.hit !== false) return null;
+  const cover =
+    h.coveredBy && typeof h.coveredBy === 'object' ? (h.coveredBy as Record<string, unknown>) : {};
+  const tag = typeof cover.tag === 'string' && cover.tag ? cover.tag : 'another element';
+  const id = typeof cover.id === 'string' && cover.id ? `#${cover.id}` : '';
+  return `element is covered by <${tag}${id}>`;
 }
 
 /**
@@ -211,12 +241,21 @@ function __nexusScrollInfo() {
     maxY: Math.max(0, Math.round(scrollHeight - window.innerHeight))
   };
 }
+function __nexusState() {
+  return {
+    url: String(location.href || ''),
+    title: String(document.title || ''),
+    readyState: String(document.readyState || ''),
+    scroll: __nexusScrollInfo()
+  };
+}
 function __nexusInspect(spec) {
   var maxChars = spec.maxChars || 6000;
   var maxElements = spec.maxElements || 5;
   var res = {
     title: String(document.title || ''),
     url: String(location.href || ''),
+    readyState: String(document.readyState || ''),
     viewport: {
       width: window.innerWidth,
       height: window.innerHeight,
@@ -299,10 +338,12 @@ function __nexusLocate(spec) {
   }
   var cs = null;
   try { cs = window.getComputedStyle(el); } catch (e) {}
-  var visible = !!(r && r.width > 0 && r.height > 0) &&
-    !(cs && (cs.display === 'none' || cs.visibility === 'hidden'));
   var vw = window.innerWidth || 0;
   var vh = window.innerHeight || 0;
+  var inViewport = !!(r && r.width > 0 && r.height > 0 &&
+    r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw);
+  var visible = inViewport &&
+    !(cs && (cs.display === 'none' || cs.visibility === 'hidden'));
   var cx = r ? r.left + r.width / 2 : 0;
   var cy = r ? r.top + r.height / 2 : 0;
   var px = Math.min(Math.max(cx, 0), Math.max(0, vw - 1));
@@ -313,6 +354,7 @@ function __nexusLocate(spec) {
     matched: found.matched,
     index: found.index,
     visible: visible,
+    inViewport: inViewport,
     hitTest: hitTest,
     element: __nexusDescribe(el, false, 600),
     point: {
@@ -437,6 +479,10 @@ export function buildScrollPageExpression(spec: BrowserScrollSpec = {}): string 
   return `(() => { var spec = ${JSON.stringify(normalized)}; ${PAGE_HELPERS}; return __nexusScroll(spec); })()`;
 }
 
+export function buildStatePageExpression(): string {
+  return `(() => { ${PAGE_HELPERS}; return __nexusState(); })()`;
+}
+
 /**
  * Script injected into local HTML documents served for Browser tabs. It only
  * answers same-window postMessages from its parent frame, and only implements
@@ -466,6 +512,8 @@ window.addEventListener('message', function(ev){
     } else if (d.op === 'scroll') {
       var sr = __nexusScroll(params);
       out = sr.ok === false ? { ok: false, error: sr.error } : { ok: true, data: sr };
+    } else if (d.op === 'state') {
+      out = { ok: true, data: __nexusState() };
     } else {
       out = { ok: false, error: 'unknown op: ' + String(d.op) };
     }

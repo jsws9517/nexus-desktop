@@ -26,6 +26,8 @@ import {
   buildInspectPageExpression,
   buildLocatePageExpression,
   buildScrollPageExpression,
+  buildStatePageExpression,
+  describeCoveredBy,
   type BrowserClickSpec,
   type BrowserHoverSpec,
   type BrowserInspectSpec,
@@ -154,7 +156,10 @@ function wireEvents(lv: LiveView): void {
   wc.on('page-title-updated', (_e, title) => {
     deps?.pushEvent({ viewId: lv.viewId, type: 'title', title });
   });
-  wc.on('did-fail-load', (_e, code, description, failedUrl) => {
+  wc.on('did-fail-load', (_e, code, description, failedUrl, isMainFrame) => {
+    // Subframe (iframe) load failures must never trigger a whole-view
+    // fallback — only a top-level navigation failure counts.
+    if (isMainFrame === false) return;
     // -3 ERR_ABORTED / -2 aborts are cancel noise (navigating away, reloads,
     // tab switches) — never a user-facing failure.
     if (code === -3 || code === -2) return;
@@ -238,23 +243,35 @@ export async function inspectWebview(
   return unwrapInner(await evalInView(viewId, buildInspectPageExpression(spec)));
 }
 
+/** Raw locate result: returns the in-page `__nexusLocate` object so callers
+ *  (agent waitForSelector loops) can classify "not found" vs "hidden" vs
+ *  "covered" without pre-emptive validation. */
+export async function locateWebviewRaw(
+  viewId: string,
+  spec: { selector: string; index?: number },
+): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+  const lv = store().get(viewId);
+  if (!lv || lv.view.webContents.isDestroyed()) return { ok: false, error: 'unknown browser view' };
+  return unwrapInner(await evalInView(viewId, buildLocatePageExpression(spec)));
+}
+
+/** Read the live page state (url / title / readyState / scroll) of a view. */
+export async function stateWebview(
+  viewId: string,
+): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+  return unwrapInner(await evalInView(viewId, buildStatePageExpression()));
+}
+
 async function locateInView(
   viewId: string,
   spec: { selector: string; index?: number },
 ): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
-  const lv = store().get(viewId);
-  if (!lv || lv.view.webContents.isDestroyed()) return { ok: false, error: 'unknown browser view' };
-  const res = await unwrapInner(await evalInView(viewId, buildLocatePageExpression(spec)));
+  const res = await locateWebviewRaw(viewId, spec);
   if (!res.ok) return { ok: false, error: res.error };
   const data = (res.data && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
   if (data.visible === false) return { ok: false, error: 'element is not visible' };
-  const hit = data.hitTest as { hit?: unknown; coveredBy?: Record<string, unknown> } | undefined;
-  if (hit && hit.hit === false) {
-    const cover = hit.coveredBy && typeof hit.coveredBy === 'object' ? hit.coveredBy : {};
-    const tag = typeof cover.tag === 'string' ? cover.tag : 'another element';
-    const id = typeof cover.id === 'string' && cover.id ? `#${cover.id}` : '';
-    return { ok: false, error: `element is covered by <${tag}${id}>` };
-  }
+  const covered = describeCoveredBy(data.hitTest);
+  if (covered) return { ok: false, error: covered };
   return { ok: true, data };
 }
 
@@ -358,13 +375,17 @@ export function installWebviewHandlers(d: WebviewManagerDeps): void {
       await lv.view.webContents.loadURL(p.url);
     } catch (err) {
       if (lv) {
-        // Creation itself failed (e.g. session partition unavailable): the
-        // renderer falls back to the system browser with ok:false.
-        store().delete(lv.viewId);
-        logger.warn(`webview open failed: ${(err as Error).message}`);
-        try { void shell.openExternal(p.url).catch(() => {}); } catch { /* ignore */ }
-        d.pushEvent({ viewId: lv.viewId, type: 'fallback', url: p.url, error: (err as Error).message });
-        return { ok: false, error: (err as Error).message };
+        // Creation itself failed, or loadURL rejected: clean up the view.
+        // `did-fail-load` may have already run the fallback path — dedupe.
+        const msg = (err as Error).message || String(err);
+        const alreadyFellBack = lv.fallbackArmed;
+        destroyView(lv.viewId);
+        logger.warn(`webview open failed: ${msg}`);
+        if (!alreadyFellBack) {
+          try { if (isHttpUrl(p.url)) void shell.openExternal(p.url).catch(() => {}); } catch { /* ignore */ }
+          d.pushEvent({ viewId: lv.viewId, type: 'fallback', url: p.url, error: msg });
+        }
+        return { ok: false, error: msg, viewId: lv.viewId };
       }
       return { ok: false, error: 'attach failed' };
     }
