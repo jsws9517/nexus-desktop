@@ -28,7 +28,8 @@ import {
   normalizeInspectSpec,
   normalizeScrollSpec,
   normalizeWaitOptions,
-  describeCoveredBy,
+  runSelectorWait,
+  type LocateSample,
   type BrowserClickSpec,
   type BrowserHoverSpec,
   type BrowserInspectSpec,
@@ -104,6 +105,7 @@ export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
       'Switches the right sidebar to the Browser tab, makes the opened page the active tab, and waits for it to finish loading (default up to 10s) so a following browser_inspect sees the rendered page. ' +
       'Use this to open an HTML prototype/file you created or a website you want to inspect, then call browser_inspect / browser_click / browser_scroll to explore it. ' +
       'Local files must be absolute paths (a file:// URL is also accepted) inside a preview-allowed root (e.g. the project working directory or a user-attached folder). ' +
+      'If a local file cannot be opened the error carries a `code` saying why: EFILE_NOT_FOUND (file not found), EOUTSIDE_ROOT (outside the preview-allowed roots), EUNSUPPORTED_TYPE (non-previewable type), EUNSAFE_EXT (blocked executable extension), E_TOO_LARGE (exceeds the size cap), or EOPEN_FAILED (other). ' +
       'URLs must be http/https (bare domains like "example.com" are prefixed with https://).',
     inputSchema: {
       type: 'object',
@@ -332,6 +334,8 @@ interface Envelope {
   ok?: boolean;
   data?: unknown;
   error?: string;
+  /** Optional machine-usable code (e.g. a PreviewOpenCode for local opens). */
+  code?: string;
 }
 
 type PanelOp = 'inspect' | 'click' | 'hover' | 'scroll';
@@ -340,11 +344,6 @@ type LocateData = Record<string, unknown> & {
   visible?: unknown;
   hitTest?: unknown;
 };
-
-function isRetryableLocateError(err: string): boolean {
-  // Transient / "not there yet" conditions worth polling; hard errors are not.
-  return /no element matches|element is not visible|still loading|not attached|did not respond|covered by/i.test(err);
-}
 
 async function locateInTab(
   tab: BrowserTabSnapshot,
@@ -376,48 +375,21 @@ async function locateInTab(
 }
 
 /** Poll until `selector` matches a visible (and, for click/hover, un-covered)
- *  element; bound by `timeoutMs`. Invalid selectors fail fast. */
+ *  element; bound by `timeoutMs`. Delegates to the shared `runSelectorWait`
+ *  loop so the "not found / hidden / covered" classification lives in one
+ *  place (shared/browser-inspect.ts) and is reusable beyond this tool. */
 async function waitForSelectorInTab(
   tab: BrowserTabSnapshot,
   selector: string,
   timeoutMs: number,
   requireClickable: boolean,
 ): Promise<{ ok: boolean; error?: string; waitedMs: number }> {
-  const t0 = Date.now();
-  const deadline = t0 + timeoutMs;
-  let lastReason = 'element not found';
-  for (;;) {
-    const loc = await locateInTab(tab, selector, 0, Math.max(500, timeoutMs));
-    if (loc.ok && loc.data) {
-      const data = loc.data;
-      if (data.visible === false) {
-        lastReason = 'element is not visible';
-      } else {
-        const covered = requireClickable ? describeCoveredBy(data.hitTest) : null;
-        if (covered) {
-          lastReason = covered;
-        } else {
-          return { ok: true, waitedMs: Date.now() - t0 };
-        }
-      }
-    } else if (!loc.ok) {
-      const err = loc.error || 'locate failed';
-      if (isRetryableLocateError(err) === false && /invalid selector|no live webview|unknown browser view/i.test(err)) {
-        return { ok: false, error: err, waitedMs: Date.now() - t0 };
-      }
-      lastReason = err;
-    } else {
-      lastReason = 'locate returned no data';
-    }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
-    await sleep(Math.min(80, Math.max(25, remaining)));
-  }
-  return {
-    ok: false,
-    error: `timed out after ${timeoutMs}ms waiting for selector "${selector}" to be visible (${lastReason})`,
-    waitedMs: Date.now() - t0,
+  const probe = async (sel: string, idx: number, tms: number): Promise<LocateSample> => {
+    const loc = await locateInTab(tab, sel, idx, tms);
+    return { ok: loc.ok, data: loc.data, error: loc.error };
   };
+  const out = await runSelectorWait({ selector, timeoutMs, requireClickable, probe });
+  return { ok: out.ok, error: out.error, waitedMs: out.waitedMs };
 }
 
 /** Read the live page state (url/title/readyState/scroll) of a tab. */
@@ -655,6 +627,7 @@ export async function callBrowserTool(name: string, args: unknown): Promise<Brow
           return {
             content: JSON.stringify({
               ok: false,
+              ...(typeof res.code === 'string' ? { code: res.code } : {}),
               error: res.error || 'failed to open in the Browser panel',
               request: { kind: target.kind, target: target.target },
             }),

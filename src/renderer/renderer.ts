@@ -11342,9 +11342,9 @@ function ensureBrowserPanelVisible(): void {
 async function openPreviewPath(path: string): Promise<boolean> {
   const kind = classify(path);
   if (kind === 'html' && browserTabs) {
-    const ok = await browserTabs.openLocalFile(path);
-    if (ok) rsideTabs?.set('browser');
-    return ok;
+    const res = await browserTabs.openLocalFile(path);
+    if (res.ok) rsideTabs?.set('browser');
+    return res.ok;
   }
   // dock.open() rejects unsupported kinds (false) and keeps the caller's
   // external-open fallback reachable for 403 / cap / missing-file cases.

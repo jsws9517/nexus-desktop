@@ -138,6 +138,38 @@ export function isPreviewable(kind: PreviewKind): boolean {
   return PREVIEWABLE_KINDS.includes(kind);
 }
 
+// ── Preview-open failure codes ────────────────────────────────────────────────
+//
+// The main-side previewOpen handler reports a handful of stable error strings.
+// `classifyPreviewOpenError` maps those to machine-usable codes so the agent's
+// browser_open tool can distinguish "file does not exist" from "path is outside
+// the preview roots" (and a few other cases) instead of one generic message.
+
+export type PreviewOpenCode =
+  | 'EFILE_NOT_FOUND'
+  | 'EOUTSIDE_ROOT'
+  | 'EUNSUPPORTED_TYPE'
+  | 'EUNSAFE_EXT'
+  | 'E_TOO_LARGE'
+  | 'E_STAT_FAILED'
+  | 'EOPEN_FAILED';
+
+/**
+ * Classify a preview-open failure string (from main's previewOpen / the
+ * renderer's fetchPreview) into a stable code. Unknown/absent reasons fall
+ * back to the generic code.
+ */
+export function classifyPreviewOpenError(error: string | undefined): PreviewOpenCode {
+  if (!error) return 'EOPEN_FAILED';
+  if (/outside (the )?allowed roots/i.test(error)) return 'EOUTSIDE_ROOT';
+  if (/unsupported type/i.test(error)) return 'EUNSUPPORTED_TYPE';
+  if (/executable not allowed/i.test(error)) return 'EUNSAFE_EXT';
+  if (/too large/i.test(error)) return 'E_TOO_LARGE';
+  if (/stat failed/i.test(error)) return 'E_STAT_FAILED';
+  if (/invalid path/i.test(error)) return 'EFILE_NOT_FOUND';
+  return 'EOPEN_FAILED';
+}
+
 // ── Directory normalization for preview roots ───────────────────────────────
 
 /**

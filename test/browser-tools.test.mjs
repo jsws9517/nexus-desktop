@@ -89,8 +89,11 @@ const {
   cancelPendingBrowserRequests,
   requestBrowserRenderer,
 } = await import(pathToFileURL(join(dist, 'main', 'browser-bridge.js')));
-const { normalizeWaitOptions, describeCoveredBy } = await import(
+const { normalizeWaitOptions, describeCoveredBy, classifyLocateVerdict, runSelectorWait } = await import(
   pathToFileURL(join(dist, 'shared', 'browser-inspect.js'))
+);
+const { classifyPreviewOpenError } = await import(
+  pathToFileURL(join(dist, 'shared', 'preview.js'))
 );
 
 function fakeBridgeWindow(onSend) {
@@ -588,5 +591,113 @@ test('cancelPendingBrowserRequests rejects outstanding requests without waiting 
     (e) => ({ rejected: e.message }),
   );
   assert.equal(got.rejected, 'bridge reset');
+});
+
+test('classifyLocateVerdict classifies locate samples into not-found/hidden/covered', () => {
+  // visible + un-covered → ok
+  assert.deepEqual(
+    classifyLocateVerdict({ ok: true, data: { visible: true, hitTest: { hit: true } } }),
+    { state: 'ok' },
+  );
+  // not covered matters only when requireClickable (click/hover)
+  const covered = { ok: true, data: { visible: true, hitTest: { hit: false, coveredBy: { tag: 'div', id: 'ov' } } } };
+  assert.equal(classifyLocateVerdict(covered, { requireClickable: true }).state, 'covered');
+  assert.deepEqual(classifyLocateVerdict(covered, { requireClickable: false }), { state: 'ok' });
+  // hidden
+  assert.deepEqual(classifyLocateVerdict({ ok: true, data: { visible: false } }), { state: 'hidden', reason: 'element is not visible' });
+  // retryable not-found keeps the underlying reason
+  assert.deepEqual(classifyLocateVerdict({ ok: false, error: 'no element matches selector' }), { state: 'not-found', reason: 'no element matches selector' });
+  // hard errors fail fast
+  assert.equal(classifyLocateVerdict({ ok: false, error: 'unknown browser view' }).state, 'error');
+  assert.equal(classifyLocateVerdict({ ok: false, error: 'invalid selector: bad' }).state, 'error');
+});
+
+test('runSelectorWait polls until visible, fails fast on hard errors, and times out', async () => {
+  // poll-then-appear: two misses then a hit.
+  let calls = 0;
+  let t = 0;
+  const appear = await runSelectorWait({
+    selector: '#go',
+    timeoutMs: 1000,
+    requireClickable: true,
+    probe: async () => {
+      calls += 1;
+      if (calls < 3) return { ok: false, error: 'no element matches selector' };
+      return { ok: true, data: { visible: true, hitTest: { hit: true } } };
+    },
+    now: () => t,
+    sleep: async (ms) => { t += ms; },
+  });
+  assert.equal(appear.ok, true);
+  assert.equal(calls, 3, 'polled until the element appeared');
+  assert.equal(appear.verdict.state, 'ok');
+
+  // hard error: a single probe, no polling.
+  let hardCalls = 0;
+  const hard = await runSelectorWait({
+    selector: '#x',
+    timeoutMs: 1000,
+    probe: async () => { hardCalls += 1; return { ok: false, error: 'invalid selector: bad' }; },
+    now: () => 0,
+    sleep: async () => {},
+  });
+  assert.equal(hard.ok, false);
+  assert.equal(hardCalls, 1, 'hard error does not poll');
+  assert.match(hard.error, /invalid selector/);
+
+  // timeout: several polls, then a clear "timed out" reason.
+  let timeoutCalls = 0;
+  let t2 = 0;
+  const to = await runSelectorWait({
+    selector: '#never',
+    timeoutMs: 100,
+    probe: async () => { timeoutCalls += 1; return { ok: false, error: 'no element matches selector' }; },
+    now: () => t2,
+    sleep: async (ms) => { t2 += ms; },
+  });
+  assert.equal(to.ok, false);
+  assert.match(to.error, /timed out/);
+  assert.match(to.error, /no element matches selector/);
+  assert.ok(timeoutCalls > 1, 'polled several times before timing out');
+});
+
+test('classifyPreviewOpenError maps preview-open failures to stable codes', () => {
+  assert.equal(classifyPreviewOpenError('invalid path'), 'EFILE_NOT_FOUND');
+  assert.equal(classifyPreviewOpenError('path outside allowed roots'), 'EOUTSIDE_ROOT');
+  assert.equal(classifyPreviewOpenError('path outside the allowed roots'), 'EOUTSIDE_ROOT');
+  assert.equal(classifyPreviewOpenError('unsupported type: unsupported'), 'EUNSUPPORTED_TYPE');
+  assert.equal(classifyPreviewOpenError('executable not allowed: .exe'), 'EUNSAFE_EXT');
+  assert.equal(classifyPreviewOpenError('preview too large: 5 GB exceeds the 128 MB cap'), 'E_TOO_LARGE');
+  assert.equal(classifyPreviewOpenError('stat failed'), 'E_STAT_FAILED');
+  assert.equal(classifyPreviewOpenError('preview IPC unavailable'), 'EOPEN_FAILED');
+  assert.equal(classifyPreviewOpenError(undefined), 'EOPEN_FAILED');
+});
+
+test('browser_open local failure carries the classified preview-open code', async () => {
+  resetBrowserBridgeForTest();
+  const { win } = fakeBridgeWindow((channel, req, frame) => {
+    if (channel !== CHANNELS.browserRequest) return;
+    if (req.op === 'open') {
+      // Simulate the renderer's classified local-open failure.
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: false,
+          code: 'EOUTSIDE_ROOT',
+          error: 'path outside allowed roots',
+        }),
+      );
+      return;
+    }
+  });
+  installBrowserBridge({ getWin: () => win });
+  setBrowserTabSnapshotsForTest([]);
+
+  const res = await callBrowserTool('browser_open', { path: 'C:/outside/secret.html' });
+  assert.equal(res.isError, true);
+  const body = JSON.parse(res.content);
+  assert.equal(body.ok, false);
+  assert.equal(body.code, 'EOUTSIDE_ROOT', 'classified code is surfaced to the agent');
+  assert.match(body.error, /outside allowed roots/);
+  assert.equal(body.request.kind, 'local');
 });
 

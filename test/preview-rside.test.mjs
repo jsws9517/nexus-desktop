@@ -313,7 +313,7 @@ test('browser: local file opens as a sandboxed iframe without same-origin', asyn
   const ipc = fakeBrowserIpc();
   const bt = mountBrowserTabs({ root, getLang: () => 'en', ipc, notify: () => {} });
   const ok = await bt.openLocalFile('C:\\work\\site.html');
-  assert.equal(ok, true);
+  assert.deepEqual(ok, { ok: true });
   const active = bt.active();
   assert.equal(active.kind, 'local');
   const frame = root.querySelector('.browser-local-frame');
@@ -321,6 +321,24 @@ test('browser: local file opens as a sandboxed iframe without same-origin', asyn
   // iframe.sandbox is a DOMTokenList at runtime (happy-dom + real DOM) → .contains()
   assert.ok(!frame.sandbox.contains('allow-same-origin'));
   assert.ok(frame.sandbox.contains('allow-scripts'));
+});
+
+test('browser: local open failure surfaces a classified preview-open code', async () => {
+  const root = el('div', 'browser-tab-root');
+  const ipc = fakeBrowserIpc();
+  const bt = mountBrowserTabs({ root, getLang: () => 'en', ipc, notify: () => {} });
+  // Simulate the main-side previewOpen rejecting the path as outside the roots.
+  previewOpenResults.set('C:\\work\\outside.html', { ok: false, error: 'path outside allowed roots' });
+  try {
+    const res = await ipc.request('open', { kind: 'local', target: 'C:\\work\\outside.html' });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'EOUTSIDE_ROOT');
+    assert.match(String(res.error), /outside allowed roots/);
+    // No tab was created for the rejected path.
+    assert.equal(bt.list().length, 0);
+  } finally {
+    previewOpenResults.delete('C:\\work\\outside.html');
+  }
 });
 
 test('browser: webviewOpen failure closes the tab and notifies', async () => {

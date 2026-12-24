@@ -150,6 +150,110 @@ export function describeCoveredBy(hitTest: unknown): string | null {
   return `element is covered by <${tag}${id}>`;
 }
 
+// ── Shared locate classification + reusable wait loop ───────────────────────
+//
+// A single source of truth for "not found / hidden / covered" so the external
+// webview path, the local-iframe path and the agent waitForSelector loop all
+// classify a locate sample the same way. `runSelectorWait` is a driver-injected
+// poll loop (probe/now/sleep), so it is unit-testable without Electron and is
+// reusable by any tool that must wait for an element (inspect, click, hover,
+// scroll, …).
+
+/** A single locate sample, shaped by both `locateWebviewRaw` and the local
+ *  `locate` bridge op. */
+export interface LocateSample {
+  ok: boolean;
+  data?: Record<string, unknown> & { visible?: unknown; hitTest?: unknown };
+  error?: string;
+}
+
+export type LocateVerdict =
+  | { state: 'ok' }
+  | { state: 'hidden'; reason: string }
+  | { state: 'covered'; reason: string }
+  | { state: 'not-found'; reason: string }
+  | { state: 'error'; reason: string };
+
+/** Errors that will never resolve by waiting — bail out of a poll loop. */
+function isHardLocateError(err: string): boolean {
+  return /invalid selector|no live webview|unknown browser view/i.test(err);
+}
+
+/** Classify one locate sample into a verdict. For `requireClickable` (click /
+ *  hover) a covered element is a failure, not a success. */
+export function classifyLocateVerdict(
+  sample: LocateSample,
+  opts: { requireClickable?: boolean } = {},
+): LocateVerdict {
+  if (sample.ok && sample.data) {
+    const data = sample.data;
+    if (data.visible === false) return { state: 'hidden', reason: 'element is not visible' };
+    const covered = opts.requireClickable ? describeCoveredBy(data.hitTest) : null;
+    if (covered) return { state: 'covered', reason: covered };
+    return { state: 'ok' };
+  }
+  if (!sample.ok) {
+    const err = sample.error || 'locate failed';
+    if (isHardLocateError(err)) return { state: 'error', reason: err };
+    return { state: 'not-found', reason: err };
+  }
+  return { state: 'not-found', reason: 'locate returned no data' };
+}
+
+export interface SelectorWaitOptions {
+  selector: string;
+  /** Upper bound for the poll loop (ms). */
+  timeoutMs: number;
+  /** Wait until the element is clickable (visible and not covered). */
+  requireClickable?: boolean;
+  /** Live locator probe: returns one locate sample. */
+  probe: (selector: string, index: number, timeoutMs: number) => Promise<LocateSample>;
+  /** Inject for deterministic tests. */
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface SelectorWaitOutcome {
+  ok: boolean;
+  verdict: LocateVerdict;
+  waitedMs: number;
+  error?: string;
+}
+
+/** Poll `probe` until the selector is visible (and, for click/hover,
+ *  un-covered); bound by `timeoutMs`. Hard errors fail fast. */
+export async function runSelectorWait(
+  opts: SelectorWaitOptions,
+): Promise<SelectorWaitOutcome> {
+  const now = opts.now ?? (() => Date.now());
+  const sleepFn = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const t0 = now();
+  const deadline = t0 + opts.timeoutMs;
+  let verdict: LocateVerdict = { state: 'not-found', reason: 'element not found' };
+  for (;;) {
+    let sample: LocateSample;
+    try {
+      sample = await opts.probe(opts.selector, 0, Math.max(500, opts.timeoutMs));
+    } catch (err) {
+      sample = { ok: false, error: String((err as { message?: unknown })?.message ?? err) };
+    }
+    verdict = classifyLocateVerdict(sample, { requireClickable: opts.requireClickable });
+    if (verdict.state === 'ok') return { ok: true, verdict, waitedMs: now() - t0 };
+    if (verdict.state === 'error') {
+      return { ok: false, verdict, waitedMs: now() - t0, error: verdict.reason };
+    }
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    await sleepFn(Math.min(80, Math.max(25, remaining)));
+  }
+  return {
+    ok: false,
+    verdict,
+    waitedMs: now() - t0,
+    error: `timed out after ${opts.timeoutMs}ms waiting for selector "${opts.selector}" to be visible (${verdict.reason})`,
+  };
+}
+
 /**
  * In-page helpers. Kept ES2017-safe (no optional chaining) so a slightly older
  * embedded Chromium still evaluates it.

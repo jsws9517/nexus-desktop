@@ -19,8 +19,9 @@
  */
 
 import { fetchPreview, revokePreview, type PreviewState } from './preview/core.js';
+import { classifyPreviewOpenError, type PreviewOpenCode } from '../shared/preview.js';
 import { normalizeAddress } from '../shared/browser-url.js';
-import { describeCoveredBy } from '../shared/browser-inspect.js';
+import { classifyLocateVerdict } from '../shared/browser-inspect.js';
 import { STR } from './i18n.js';
 
 // Re-exported so callers (tests, host) can import the shared address
@@ -113,12 +114,19 @@ export interface BrowserTabsOptions {
   readonly onNeedPanel?: () => void;
 }
 
+/** Outcome of `openLocalFile`: success, or a classified failure code so the
+ *  agent's `browser_open` tool can report "file not found" vs "outside roots". */
+export type LocalOpenResult =
+  | { ok: true }
+  | { ok: false; code: PreviewOpenCode; error: string };
+
 export interface BrowserTabs {
   /** Open a URL (or a local file path) in a new tab. Resolves when attached. */
   openUrl(value: string): Promise<void>;
-  /** Open a local file as an html iframe tab. False on fetch failure —
-   *  the caller's external-app fallback should run then. */
-  openLocalFile(path: string): Promise<boolean>;
+  /** Open a local file as an html iframe tab. On fetch failure returns
+   *  `{ ok: false, code, error }` so the caller (and the agent's browser_open
+   *  tool) can distinguish "file not found" from "outside preview roots". */
+  openLocalFile(path: string): Promise<LocalOpenResult>;
   /** Navigate the ACTIVE tab to the value (address-bar Enter). */
   navigateActive(value: string): Promise<void>;
   back(): Promise<void>;
@@ -483,7 +491,7 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
     return rec;
   }
 
-  async function openLocalFile(path: string): Promise<boolean> {
+  async function openLocalFile(path: string): Promise<LocalOpenResult> {
     // Reuse an open local tab for the same file.
     const existing = tabs.find((t) => t.kind === 'local' && t.url === path);
     if (existing) {
@@ -493,13 +501,15 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
       syncNodes();
       opts.onActiveChanged?.();
       syncTabs();
-      return true;
+      return { ok: true };
     }
     const st = await fetchPreview(path);
-    if (disposed) return false;
+    if (disposed) return { ok: false, code: 'EOPEN_FAILED', error: 'browser panel disposed' };
     if (!st || st.error || !st.url) {
-      // Caller's two-layer fallback (system app) takes over.
-      return false;
+      // Caller's two-layer fallback (system app) takes over. Surface a
+      // classified code so the agent's browser_open reports the real cause.
+      const code = classifyPreviewOpenError(st?.error);
+      return { ok: false, code, error: st?.error ?? 'preview unavailable' };
     }
     const iframe = document.createElement('iframe');
     iframe.className = 'browser-local-frame';
@@ -525,7 +535,7 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
     renderStrip();
     syncNodes();
     opts.onActiveChanged?.();
-    return true;
+    return { ok: true };
   }
 
   async function navigateActive(value: string): Promise<void> {
@@ -765,22 +775,38 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
         spec,
         Math.max(4000, opTimeout),
       )) as { ok?: boolean; data?: Record<string, unknown>; error?: string } | null;
-      if (loc && loc.ok && loc.data && loc.data.visible !== false) {
-        const covered = describeCoveredBy(loc.data.hitTest);
-        const point = frameOriginPoint(iframe, loc.data);
-        if (point && !covered) {
+      const data =
+        loc?.data && typeof loc.data === 'object' ? (loc.data as Record<string, unknown>) : undefined;
+      const verdict = classifyLocateVerdict(
+        { ok: loc?.ok ?? false, data, error: loc?.error },
+        { requireClickable: true },
+      );
+      if (verdict.state === 'ok' && data) {
+        const point = frameOriginPoint(iframe, data);
+        if (point) {
           return {
             ok: true,
-            data: { ...loc.data, needsNativeInput: { op, x: point.x, y: point.y } },
+            data: { ...data, needsNativeInput: { op, x: point.x, y: point.y } },
           };
         }
+        // Element is visible + un-covered, but the iframe itself is hidden or
+        // occluded in the app window, so a trusted native mouse event can't
+        // reach it. DOM fallback, clearly labelled.
         return domFallback(
-          covered ??
-            'iframe not visible to native mouse events (hidden or occluded); using DOM synthetic event',
+          'iframe not visible to native mouse events (hidden or occluded); using DOM synthetic event',
         );
       }
-      const locReason = loc && loc.error ? loc.error : 'element is not visible';
-      return domFallback(`locate failed (${locReason}); using DOM synthetic event`);
+      // Reached when not cleanly native-clickable: not-found / hidden / covered
+      // (or the near-impossible "ok but no data"). Labelled by the shared
+      // classifier so the wording matches the external webview path.
+      const verdictReason = verdict.state === 'ok' ? 'locate returned no data' : verdict.reason;
+      const reason =
+        verdict.state === 'covered'
+          ? verdictReason
+          : verdict.state === 'hidden'
+            ? `${verdictReason}; using DOM synthetic event`
+            : `locate failed (${verdictReason}); using DOM synthetic event`;
+      return domFallback(reason);
     }
     return postToLocalFrame(iframe, op, spec, opTimeout);
   }
@@ -803,13 +829,11 @@ export function mountBrowserTabs(opts: BrowserTabsOptions): BrowserTabs {
             if (!target) {
               result = { ok: false, error: 'missing target' };
             } else if (kind === 'local') {
-              const ok = await openLocalFile(target);
-              if (!ok) {
-                result = {
-                  ok: false,
-                  error:
-                    'could not open local file in Browser panel (missing file, blocked extension, or outside allowed preview roots)',
-                };
+              const ores = await openLocalFile(target);
+              if (!ores.ok) {
+                // Classified failure — the agent's browser_open surfaces the
+                // code + a concrete reason instead of one generic message.
+                result = { ok: false, code: ores.code, error: ores.error };
               } else {
                 const rec = find(activeId);
                 const ready = rec ? await waitForTabReady(rec.id, timeoutMs) : false;

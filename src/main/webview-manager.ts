@@ -27,7 +27,7 @@ import {
   buildLocatePageExpression,
   buildScrollPageExpression,
   buildStatePageExpression,
-  describeCoveredBy,
+  classifyLocateVerdict,
   type BrowserClickSpec,
   type BrowserHoverSpec,
   type BrowserInspectSpec,
@@ -269,10 +269,11 @@ async function locateInView(
   const res = await locateWebviewRaw(viewId, spec);
   if (!res.ok) return { ok: false, error: res.error };
   const data = (res.data && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>;
-  if (data.visible === false) return { ok: false, error: 'element is not visible' };
-  const covered = describeCoveredBy(data.hitTest);
-  if (covered) return { ok: false, error: covered };
-  return { ok: true, data };
+  // The shared classifier owns the "hidden / covered / not-found" wording so the
+  // external webview path and the local-iframe path can never drift apart.
+  const verdict = classifyLocateVerdict({ ok: true, data }, { requireClickable: true });
+  if (verdict.state === 'ok') return { ok: true, data };
+  return { ok: false, error: verdict.reason };
 }
 
 function inputPoint(data: Record<string, unknown>): { cssX: number; cssY: number } {
