@@ -12,12 +12,20 @@
  *
  * Every path argument goes through `authorizePath()` (path-authorizer), the
  * same interactive Allow/Deny gate the builtin file tools use, plus a
- * synchronous symlink-escape guard immediately before each fs call.
+ * synchronous symlink-escape guard immediately before each fs call. The one
+ * exemption (src/agent/temp-image-auth.ts): the app's own capture outputs —
+ * `nexus-image-*` / `pasted-image-*` / `image-*` dirs under the OS temp
+ * root, and `capture-*` files written straight into it (desktop_capture) —
+ * hold only images this app wrote (paste/upload, browser_screenshot,
+ * url_screenshots, desktop_capture), so they are auto-allowed for reads and
+ * the generate→read-back chain (capture → read_media_file) never dead-ends
+ * on a path prompt in auto/unattended mode.
  */
 
 import { readFile } from 'node:fs/promises';
 import { basename, isAbsolute, normalize, resolve as resolvePath } from 'node:path';
 import { authorizePath, getAuthorizedRoots, getSandboxRoots, revalidateSymlinkGuard } from 'nexus-coder/dist/src/desktop-api.js';
+import { isTempCaptureDir, isTempCaptureRead } from '../agent/temp-image-auth.js';
 import type { ToolDef, ToolResult, ToolContext } from './types.js';
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -61,6 +69,16 @@ function denormalize(p: string, cwd: string): string {
 /** Authorize + symlink-guard a path; returns a normalized absolute path or null. */
 async function guardPath(relOrAbs: string): Promise<string | null> {
   const p = denormalize(relOrAbs, process.cwd());
+  // The app's own capture outputs — nexus-image-* / pasted-image-* / image-*
+  // dirs under the OS temp root plus capture-* files written straight into
+  // it (desktop_capture) — hold only images THIS app wrote (paste/upload,
+  // browser_screenshot, url_screenshots, desktop_capture), so they are exempt
+  // from the sandbox gate: the generate→read-back chain works in
+  // auto/unattended mode without a per-capture Allow/Deny card. The checks
+  // canonicalize the full path, so a symlink escape out of a trusted capture
+  // location still fails — and non-image files stay behind the normal gate.
+  // (src/agent/temp-image-auth.ts)
+  if (isTempCaptureRead(p) || isTempCaptureDir(p)) return p;
   const authorized = await authorizePath(p);
   if (!authorized) return null;
   if (!revalidateSymlinkGuard(p)) return null;
@@ -294,7 +312,11 @@ export const FILESYSTEM_TOOL_DEFS: ToolDef[] = [
     description:
       'Read an image file (png/jpg/jpeg/gif/webp/bmp/ico/tif/tiff/avif/svg) and return it as an inline Markdown data-URI so it renders in the chat. ' +
       'IMAGE-ONLY: never call this for video/audio (mp4/webm/mov/mp3/wav/…) — to show one, write its absolute path into your reply instead and the desktop app renders a playable inline preview card for it automatically. ' +
-      'Path is authorized like other file tools (out-of-sandbox paths raise an Allow/Deny prompt).',
+      'Path is authorized like other file tools (out-of-sandbox paths raise an Allow/Deny prompt), ' +
+      'EXCEPT the app\u2019s own capture outputs: its capture dirs (nexus-image-* / pasted-image-* / image-* under ' +
+      'the OS temp root) and desktop_capture\u2019s capture-*.png files in the temp root, which hold only images ' +
+      'the screenshot/paste tools just wrote — those are auto-allowed, so reading back a capture right after ' +
+      'browser_screenshot / url_screenshots / desktop_capture never prompts, in any permission mode.',
     inputSchema: {
       type: 'object',
       properties: { path: { type: 'string', description: 'Absolute path (or cwd-relative) to the media file' } },

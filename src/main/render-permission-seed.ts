@@ -25,6 +25,14 @@ import { dirname, join } from 'node:path';
 import { logger } from '../shared/logger.js';
 
 export const RENDER_TOOL_NAMES = ['render_inspect', 'render_compare'];
+/**
+ * Every boot-seeded tool: the render family plus the headless URL capture
+ * tool. `url_screenshots` is read-only by construction too (offscreen window
+ * renders a running app; the only writes are the capture PNGs in the
+ * auto-authorized `nexus-image-*` temp dirs), so it belongs in the same
+ * allowlist or unattended "screenshot every tab" loops dead-end on a prompt.
+ */
+export const BOOT_SEED_TOOL_NAMES: string[] = [...RENDER_TOOL_NAMES, 'url_screenshots'];
 
 function configPath(): string {
   // NEXUS_CONFIG_DIR mirrors the core's config resolution (tests pin it).
@@ -57,7 +65,7 @@ export function seedRenderPermissions(): SeedReport {
     // config.json is written by the core with string entries; the `unknown`
     // slot in the parse type just means "not structurally checked".
     const al = cfg.permissions.allowlist as unknown as string[];
-    const missing = RENDER_TOOL_NAMES.filter((n) => !al.includes(n));
+    const missing = BOOT_SEED_TOOL_NAMES.filter((n) => !al.includes(n));
     if (missing.length === 0) return { wrote: false };
     for (const n of missing) al.push(n);
     mkdirSync(dirname(p), { recursive: true });

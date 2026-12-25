@@ -33,6 +33,7 @@ import {
   type BrowserInspectSpec,
   type BrowserScrollSpec,
 } from '../shared/browser-inspect.js';
+import { stitchVerticalPngs } from './png-stitch.js';
 
 export interface WebviewBoundsLike {
   readonly x: number;
@@ -281,6 +282,101 @@ export async function captureWebview(
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/**
+ * Capture an external Browser view as a FULL-PAGE PNG by scrolling the
+ * document in viewport-sized steps and stitching the viewport frames
+ * (src/main/png-stitch.ts). The page is restored to its original scroll
+ * position when done.
+ *
+ * Semantics:
+ *  - only document-level scrolling (window.scrollTo) — pages that keep
+ *    overflow in an inner scroll container capture a single viewport;
+ *  - `single: true` in the result means the page did not overflow and one
+ *    viewport capture was used (the fast path, no scrolling happened);
+ *  - scroll positions are exact (window.scrollTo is deterministic), so
+ *    frames tile with zero overlap;
+ *  - capped at 64 viewport frames to bound memory and latency.
+ */
+export async function captureWebviewFullPage(
+  viewId: string,
+  opts: { settleMs?: number } = {},
+): Promise<
+  | { ok: true; png: Buffer; width: number; height: number; frames: number; single: boolean }
+  | { ok: false; error: string }
+> {
+  const lv = store().get(viewId);
+  if (!lv || lv.view.webContents.isDestroyed()) return { ok: false, error: 'unknown browser view' };
+  const settleMs = Math.max(0, Math.min(10000, Math.round(opts.settleMs ?? 250)));
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const st = await stateWebview(viewId);
+  if (!st.ok || !st.data || typeof st.data !== 'object') {
+    return { ok: false, error: st.error || 'page state unavailable' };
+  }
+  const scroll = ((st.data as Record<string, unknown>).scroll ?? {}) as Record<string, unknown>;
+  const initialY = Number(scroll.y) || 0;
+  const innerH = Number(scroll.viewportHeight);
+  const maxY = Number(scroll.maxY);
+  if (!Number.isFinite(maxY) || maxY <= 0 || !Number.isFinite(innerH) || innerH <= 0) {
+    // No document overflow (or the page scrolled nothing) — one frame.
+    const cap = await captureWebview(viewId);
+    if (!cap.ok || !cap.png) return { ok: false, error: cap.error || 'webview capture failed' };
+    return { ok: true, png: cap.png, width: cap.width ?? 0, height: cap.height ?? 0, frames: 1, single: true };
+  }
+
+  const step = Math.min(innerH, maxY);
+  const frameCount = Math.ceil(maxY / step);
+  if (frameCount > 64) {
+    return {
+      ok: false,
+      error: `page is too tall to capture in full (${frameCount} viewport frames > 64 cap); capture a region instead`,
+    };
+  }
+
+  const toTop = await scrollWebview(viewId, { direction: 'top', waitMs: 0 });
+  if (!toTop.ok) return { ok: false, error: toTop.error || 'could not scroll to top' };
+
+  const frames: Buffer[] = [];
+  let curY = 0;
+  for (let i = 0; i < frameCount; i++) {
+    if (i > 0) {
+      const target = Math.min(curY + step, maxY);
+      const s = await scrollWebview(viewId, { direction: 'down', amount: target - curY, waitMs: 0 });
+      if (!s.ok) {
+        void scrollWebview(viewId, { direction: 'top', waitMs: 0 }).catch(() => {});
+        return { ok: false, error: s.error || 'full-page scroll failed' };
+      }
+      curY = target;
+      if (settleMs > 0) await sleep(settleMs);
+    }
+    const cap = await captureWebview(viewId);
+    if (!cap.ok || !cap.png) {
+      void scrollWebview(viewId, { direction: 'top', waitMs: 0 }).catch(() => {});
+      return { ok: false, error: cap.error || 'webview capture failed' };
+    }
+    frames.push(cap.png);
+  }
+
+  // Restore the original scroll position (best-effort; a destroyed view just
+  // returns an error that nothing here depends on).
+  if (initialY > 0) {
+    void scrollWebview(viewId, { direction: 'down', amount: Math.max(0, initialY - curY), waitMs: 0 }).catch(
+      () => {},
+    );
+  }
+
+  const stitched = stitchVerticalPngs(frames);
+  if (!stitched.ok) return { ok: false, error: stitched.error };
+  return {
+    ok: true,
+    png: stitched.png,
+    width: stitched.width,
+    height: stitched.height,
+    frames: stitched.frames,
+    single: false,
+  };
 }
 
 async function locateInView(

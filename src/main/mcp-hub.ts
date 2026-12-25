@@ -16,6 +16,7 @@ import { FETCH_TOOLS, FETCH_TOOL_DEFS, callFetchTool } from './fetch-tools.js';
 import { TIME_TOOLS, TIME_TOOL_DEFS, callTimeTool } from './time-tools.js';
 import { RENDER_TOOLS, RENDER_TOOL_DEFS, callRenderTool } from './render-tools.js';
 import { BROWSER_TOOLS, BROWSER_TOOL_DEFS, callBrowserTool } from './browser-tools.js';
+import { URLSHOT_TOOLS, URLSHOT_TOOL_DEFS, callUrlshotTool } from './url-screenshot.js';
 
 // MCP server names fully superseded by in-process implementations. The hub
 // must never spawn these (no external process, no npx), and the settings UI
@@ -40,6 +41,7 @@ const INTERNAL_BUILTIN_SERVERS = new Set([
   'time',
   'render',
   'browser',
+  'urlshot',
 ]);
 
 const BUILTIN_TOOL_COUNTS: Record<string, number> = {
@@ -51,6 +53,7 @@ const BUILTIN_TOOL_COUNTS: Record<string, number> = {
   time: TIME_TOOL_DEFS.length, // get_current_time / convert_time
   render: RENDER_TOOL_DEFS.length, // render_inspect / render_compare
   browser: BROWSER_TOOL_DEFS.length, // browser_tabs / open / inspect / click / hover / scroll / screenshot
+  urlshot: URLSHOT_TOOL_DEFS.length, // url_screenshots (headless multi-state capture of a running URL)
 };
 
 // nexus-coder exports ClientManager (src/mcp/client-manager.js) and
@@ -143,6 +146,7 @@ class McpHubImpl {
       ...TIME_TOOL_DEFS,
       ...RENDER_TOOL_DEFS,
       ...BROWSER_TOOL_DEFS,
+      ...URLSHOT_TOOL_DEFS,
     ].map((t) => ({ ...t }));
     const shadowed = new Set(injected.map((t) => t.name));
     return [...remote.filter((t) => !shadowed.has(t.name)), ...injected];
@@ -166,6 +170,9 @@ class McpHubImpl {
     }
     if (BROWSER_TOOLS.has(name)) {
       return callBrowserTool(name, args);
+    }
+    if (URLSHOT_TOOLS.has(name)) {
+      return callUrlshotTool(name, args);
     }
     await this.ensureConnected();
     const res = await this.manager.callTool(name, (args ?? {}) as Record<string, unknown>);

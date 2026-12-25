@@ -33,6 +33,7 @@ import { refreshLang } from 'nexus-coder/dist/src/i18n/index.js';
 import { transcribeAudio } from 'nexus-coder/dist/src/stt/index.js';
 import { GLOBAL_SCOPE, preAuthorizeRoot } from 'nexus-coder/dist/src/security/path-authorizer.js';
 import { resolveTempCaptureGrants } from './temp-image-auth.js';
+import { preAuthorizeMediaCapturePaths } from './media-capture-exempt.js';
 import { dataRoot, paths } from 'nexus-coder/dist/src/config/paths.js';
 import { applyRuntimeTimeouts } from 'nexus-coder/dist/src/llm/timeout-config.js';
 import type {
@@ -1533,7 +1534,17 @@ export class AgentService {
        * consumes that verdict at the execution boundary, so even a race that
        * lets the batch continue cannot actually run the call.
        */
-      preToolUse: async (ctx) => this.guardToolExecution(ctx.toolCall),
+      preToolUse: async (ctx) => {
+        // Read-back exemption for the core's own media tools (analyze_image /
+        // ocr_extract / transcribe_audio): their argument is gated by the core's
+        // authorizePath() in THIS worker — a layer the desktop's guardPath never
+        // touches. When the argument is one of the app's temp capture outputs,
+        // pre-authorize the exact file here (shared isTempCaptureRead
+        // exemption, in-memory only) so auto/unattended turns can read back
+        // the app's own screenshots without a card.
+        preAuthorizeMediaCapturePaths(ctx.toolCall);
+        return this.guardToolExecution(ctx.toolCall);
+      },
 
       /**
        * Completion gate: refuse a clean "done" when the deliverable contract

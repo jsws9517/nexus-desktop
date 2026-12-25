@@ -201,6 +201,83 @@ test('fs: out-of-root directory access is denied', async () => {
   assert.equal(r.isError, true, 'out-of-root denied');
 });
 
+test('fs: app capture dirs pass the read-back chain unattended (generate→read gap closed)', async () => {
+  // Manual-acceptance gap: browser_screenshot / url_screenshots write PNGs to
+  // tmpdir/nexus-image-*/..., which is NOT under cwd. A follow-up
+  // read_media_file used to hit the path gate — silently denied in
+  // auto/unattended (the deny prompter below stands in for "nobody can click
+  // the card"). The capture-dir exemption in guardPath must let the read
+  // pass with NO grant and NO prompt.
+  const cap = mkdtempSync(join(tmpdir(), 'nexus-image-'));
+  const png = join(cap, 'browser-abc123.png');
+  writeFileSync(
+    png,
+    Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'),
+  );
+  try {
+    const r = await callFsTool('read_media_file', { path: png });
+    assert.equal(r.isError !== true, true, `capture read-back must pass unattended: ${r.content}`);
+    assert.ok(r.content.startsWith('![browser-abc123.png](data:image/png;base64,'), 'inline data-URI');
+
+    const ls = await callFsTool('list_directory_with_sizes', { path: cap });
+    assert.equal(ls.isError !== true, true, `listing the capture dir must pass: ${ls.content}`);
+    const payload = JSON.parse(ls.content);
+    assert.ok(payload.entries.some((e) => e.name === 'browser-abc123.png'));
+  } finally {
+    rmSync(cap, { recursive: true, force: true });
+  }
+});
+
+test('fs: desktop_capture capture-* files in the tmp root pass the read-back chain unattended', async () => {
+  // desktop_capture's default output (core host script): <temp>/capture-<HHmmssfff>-<pid>.png,
+  // a file straight in the temp root — same unattended read-back gap as the
+  // capture dirs above, closed by the same exemption.
+  const cap = join(tmpdir(), `capture-${Date.now().toString(36)}-${process.pid}.png`);
+  writeFileSync(
+    cap,
+    Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'),
+  );
+  try {
+    const r = await callFsTool('read_media_file', { path: cap });
+    assert.equal(r.isError !== true, true, `capture-* read-back must pass unattended: ${r.content}`);
+    assert.ok(r.content.startsWith('![capture-'), 'inline data-URI');
+  } finally {
+    rmSync(cap, { force: true });
+  }
+});
+
+test('fs: the capture exemption is narrow — unrelated tmp paths and non-images stay denied', async () => {
+  // Regression guards so the exemption does not widen the sandbox:
+  const r = await callFsTool('list_directory_with_sizes', { path: outsideDir });
+  assert.equal(r.isError, true, 'a plain tmp dir (nexus-sec-outside) is still denied');
+
+  const cap = mkdtempSync(join(tmpdir(), 'nexus-image-'));
+  const txt = join(cap, 'notes.txt');
+  writeFileSync(txt, 'x');
+  const out = join(tmpdir(), `plain-${process.pid}.png`);
+  writeFileSync(out, 'x');
+  try {
+    const t = await callFsTool('read_media_file', { path: txt });
+    assert.equal(t.isError, true, 'a non-image inside a capture dir stays behind the gate');
+    assert.match(t.content, /denied by your permissions/i);
+
+    const p = await callFsTool('read_media_file', { path: out });
+    assert.equal(p.isError, true, 'an image straight in the tmp root (no capture dir) stays denied');
+
+    const capTxt = join(tmpdir(), `capture-${process.pid}.txt`);
+    writeFileSync(capTxt, 'x');
+    try {
+      const c = await callFsTool('read_media_file', { path: capTxt });
+      assert.equal(c.isError, true, 'a .txt with the capture prefix stays behind the gate');
+    } finally {
+      rmSync(capTxt, { force: true });
+    }
+  } finally {
+    rmSync(cap, { recursive: true, force: true });
+    rmSync(out, { force: true });
+  }
+});
+
 test('fs: list_directory_with_sizes bounds maxDepth and entry budget', async () => {
   // Build a nested tree deep enough to exceed MAX_DEPTH if unbounded.
   let deep = fsDir;

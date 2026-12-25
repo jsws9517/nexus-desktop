@@ -266,14 +266,14 @@ const DESKTOP_ROUTING: Record<string, ToolRouting> = {
     group: 'web',
     keywords: [
       'browser', '浏览器', '打开', 'open', '打开网页', '打开 html', '打开html', '预览', 'preview',
-      'html', '网页', '网址', 'url', '页签', 'tab', 'browser panel', 'webview',
+      'html', '网页', '网址', 'url', '页签', 'tab', 'browser panel', 'webview', '截图', '截屏',
     ],
   },
   browser_click: {
     group: 'web',
     keywords: [
       'browser', '浏览器', '网页', '页签', 'tab', 'click', '点击', '按钮', 'button',
-      '交互', 'visual interaction', 'webview',
+      '交互', 'visual interaction', 'webview', '切换 tab', '切 tab', '切页签', '截图',
     ],
   },
   browser_hover: {
@@ -289,6 +289,34 @@ const DESKTOP_ROUTING: Record<string, ToolRouting> = {
     keywords: [
       'browser', '浏览器', '网页', '页签', 'tab', 'scroll', '滚动', '下滑', '翻页', 'scroll to',
       'webview',
+    ],
+  },
+  browser_screenshot: {
+    // The panel-capture tool. Unrouted it was invisible on every CJK prompt:
+    // the routing table is the only language-neutral channel for hub-injected
+    // tools (English-only descriptions never clear the similarity bar against
+    // Chinese bigrams), so "给页面截个图" could not surface it and sessions
+    // hand-rolled CDP/puppeteer scripts instead (see the res-dash_v2 session).
+    group: 'web',
+    readOnly: true,
+    keywords: [
+      'browser', '浏览器', '截个图', '截图', '截屏', '抓屏', '页面截图', '网页截图', '画面截取',
+      'screenshot', 'capture', 'page capture', 'screen capture', '截张图',
+    ],
+  },
+  url_screenshots: {
+    // Headless multi-state capture of a RUNNING url (offscreen window; no
+    // Browser panel needed). Same incident as browser_screenshot: without a
+    // routing entry the "给 localhost:8300 每个 tab/主题截一张图" intent had
+    // no tool to land on, which is why that session hand-rolled CDP.
+    group: 'web',
+    readOnly: true,
+    keywords: [
+      'url 截图', 'url截图', '无头截图', '无头', 'headless', '多状态截图', '批量截图', '多页截图',
+      '每个 tab', '每个标签', '每个主题', '每个页面', '所有标签', '所有 tab', '标签页截图',
+      '主题截图', '暗色', '深色', '亮色', '浅色', '切 tab', '切换标签', '切换主题',
+      'localhost', '127.0.0.1', '本地服务', '本地页面', '开发服务', 'dev server', '仪表盘',
+      'dashboard', '前端截图', '截图每个', '程序化截图', '无界面截图',
     ],
   },
 

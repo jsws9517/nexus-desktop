@@ -719,6 +719,119 @@ test('a non-delegation prompt does not drag acp_route in', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Browser-panel tools: hub-injected, so they need their own routing coverage
+// ---------------------------------------------------------------------------
+
+const BROWSER_TOOL_NAMES = [
+  'browser_tabs',
+  'browser_open',
+  'browser_inspect',
+  'browser_click',
+  'browser_hover',
+  'browser_scroll',
+  'browser_screenshot',
+];
+
+test('every browser-panel tool is pinned or routed', () => {
+  // The browser tools are injected by the desktop mcp-hub, so the core
+  // BUILTIN_TOOLS coverage test above does not see them. An entry missing from
+  // the routing table ships with an English-only description, scores 0 against a
+  // CJK prompt, and silently vanishes from every Chinese session — exactly what
+  // happened to browser_screenshot, which left sessions hand-rolling CDP scripts
+  // for "screenshot the frontend". The list mirrors BROWSER_TOOLS in
+  // src/main/browser-tools.ts; prune it when the family changes.
+  const unrouted = BROWSER_TOOL_NAMES.filter((n) => {
+    if (ESSENTIAL_TOOLS.has(n)) return false;
+    if (TOOL_ROUTING[n]?.keywords?.length) return false;
+    return true;
+  });
+  assert.deepEqual(
+    unrouted,
+    [],
+    `browser tools with no keywords and not pinned — invisible on a CJK prompt: ${unrouted.join(', ')}. ` +
+      'Add a routing entry in src/tools/routing.ts.',
+  );
+});
+
+test('a Chinese "screenshot the page" request surfaces browser_screenshot', () => {
+  // Regression, end to end through the real selector, shaped like the live pool
+  // (core builtins + desktop defs + hub stand-ins). The browser stand-ins carry
+  // only names: the routing table supplies the keywords, which is exactly what
+  // the live selector keys off for hub-injected tools.
+  const mcpStand = Array.from({ length: 20 }, (_, i) => def(`pyright_${i}`, {
+    server: 'mcp:pyright',
+    group: 'meta',
+    keywords: ['python', '类型', '诊断'],
+  }));
+  const browserStand = BROWSER_TOOL_NAMES.map((n) => def(n, { server: 'mcp:browser' }));
+  const pool = applyRouting([...BUILTIN_TOOLS, ...ALL_TOOL_DEFS, ...browserStand, ...mcpStand]);
+
+  for (const input of [
+    '你不是可以用自动化截图么，拉起后端在前端直接截图就可以啊',
+    '把看板页面截个图',
+    '给这个网页截屏存下来',
+  ]) {
+    const out = selectTools(pool, { input, used: new Set(), respectNarrowing: false });
+    assert.ok(
+      out.some((t) => t.name === 'browser_screenshot'),
+      `browser_screenshot must surface on a Chinese capture request: "${input}"`,
+    );
+  }
+});
+
+// ---------------------------------------------------------------------------
+// urlshot (headless multi-state URL capture): a hub-injected family of its own
+// ---------------------------------------------------------------------------
+
+const URLSHOT_TOOL_NAMES = ['url_screenshots'];
+
+test('every urlshot tool is pinned or routed', () => {
+  // url_screenshots ships under its own 'urlshot' server via the desktop mcp-hub,
+  // so it is in neither BUILTIN_TOOLS nor BROWSER_TOOL_NAMES — the same incident
+  // as browser_screenshot: an unrouted hub-injected tool has an English-only
+  // description, scores 0 against a CJK prompt, and "screenshot every tab/theme
+  // of the running dashboard" has no tool to land on, which is exactly why the
+  // res-dash_v2 session hand-rolled CDP. Prune when the family changes.
+  const unrouted = URLSHOT_TOOL_NAMES.filter((n) => {
+    if (ESSENTIAL_TOOLS.has(n)) return false;
+    if (TOOL_ROUTING[n]?.keywords?.length) return false;
+    return true;
+  });
+  assert.deepEqual(
+    unrouted,
+    [],
+    `urlshot tools with no keywords and not pinned — invisible on a CJK prompt: ${unrouted.join(', ')}. ` +
+      'Add a routing entry in src/tools/routing.ts.',
+  );
+});
+
+test('a Chinese "screenshot every tab/theme of a running dashboard" request surfaces url_screenshots', () => {
+  // End to end through the real selector, with the browser stand-ins present so
+  // the two capture families compete: the multi-state/localhost intent must land
+  // on url_screenshots, not just any screenshot tool.
+  const mcpStand = Array.from({ length: 20 }, (_, i) => def(`pyright_${i}`, {
+    server: 'mcp:pyright',
+    group: 'meta',
+    keywords: ['python', '类型', '诊断'],
+  }));
+  const browserStand = BROWSER_TOOL_NAMES.map((n) => def(n, { server: 'mcp:browser' }));
+  const urlshotStand = URLSHOT_TOOL_NAMES.map((n) => def(n, { server: 'mcp:urlshot' }));
+  const pool = applyRouting([...BUILTIN_TOOLS, ...ALL_TOOL_DEFS, ...browserStand, ...urlshotStand, ...mcpStand]);
+
+  for (const input of [
+    '给 localhost:8300 的仪表盘每个 tab、每个主题各截一张图',
+    '用无头浏览器批量截图这个本地开发服务的所有标签页',
+    'headless screenshot every tab of the dashboard at http://127.0.0.1:5173',
+  ]) {
+    const out = selectTools(pool, { input, used: new Set(), respectNarrowing: false });
+    assert.ok(
+      out.some((t) => t.name === 'url_screenshots'),
+      `url_screenshots must surface on a multi-state capture request: "${input}"`,
+    );
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Agent-layer merge: core-only defs must reach the candidate pool
 // ---------------------------------------------------------------------------
 

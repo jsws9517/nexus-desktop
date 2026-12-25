@@ -58,6 +58,7 @@ import { tmpdir } from 'node:os';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { stitchVerticalPngs } from './png-stitch.js';
 
 export { isHtmlPath, normalizeHttpUrl, normalizeLocalPath } from '../shared/browser-url.js';
 
@@ -263,14 +264,28 @@ export const BROWSER_TOOL_DEFS: BrowserToolDef[] = [
     description:
       'Capture a PNG screenshot of a tab in the desktop Browser panel (defaults to the active tab). ' +
       'External website tabs are captured from their WebContentsView; local HTML tabs are captured from the app-window region where the sandboxed iframe renders. ' +
-      'The PNG is written to an auto-authorized temp capture dir (nexus-image-*) and the result carries its absolute `path` plus pixel `width`/`height`. ' +
+      'By default it captures the currently visible region only; pass fullPage: true to capture the ENTIRE scrollable document — the page is scrolled in viewport steps, each frame is captured, and the frames are stitched into one tall PNG (up to 64 viewport frames; pages that keep overflow in an inner scroll container fall back to a single viewport). ' +
+      'The PNG is written to an auto-authorized temp capture dir (nexus-image-*) and the result carries its absolute `path` plus pixel `width`/`height` (and `frames` for full-page captures). ' +
       'Load the image with read_media_file — or reference it as @path — so a vision-capable model can actually see it. ' +
-      'Use it to visually verify a page or HTML prototype after browser_open / browser_click / browser_scroll. ' +
-      'It captures the currently visible region only (not the full scrollable page).',
+      'Use it to visually verify a page or HTML prototype after browser_open / browser_click / browser_scroll.',
     inputSchema: {
       type: 'object',
       properties: {
         tabId: { type: 'string', description: TAB_ID_DESC },
+        fullPage: {
+          type: 'boolean',
+          description:
+            'Capture the entire scrollable document, not just the visible viewport. ' +
+            'The page is scrolled in viewport steps and the frames are stitched into one tall PNG. ' +
+            'Only document-level scrolling is captured; inner scroll containers fall back to a single viewport. ' +
+            'Capped at 64 viewport frames.',
+        },
+        settleMs: {
+          type: 'number',
+          description:
+            'Milliseconds to wait after each full-page scroll step before capturing the frame ' +
+            '(lets lazy-loaded content paint). Default 300, clamped to 0-15000. Only used with fullPage.',
+        },
       },
     },
     server: 'browser',
@@ -465,38 +480,24 @@ async function settleNavigation(
   return state;
 }
 
-/** Write a captured PNG to a fresh, auto-authorized temp capture dir
- *  (`nexus-image-*` under tmpdir) so `read_media_file` can load it without a
- *  permission prompt in auto/unattended modes (see src/agent/temp-image-auth.ts). */
-function saveBrowserScreenshot(png: Buffer): string {
+/** Write a captured PNG to a fresh temp capture dir (`nexus-image-*` under
+ *  tmpdir). Those dirs are auto-allowed on the read side (guardPath in
+ *  src/tools/filesystem.ts, via src/agent/temp-image-auth.ts), so
+ *  `read_media_file` loads them back without a path prompt in any
+ *  permission mode — the generate→read-back chain works unattended. */
+export function saveBrowserScreenshot(png: Buffer): string {
   const dir = mkdtempSync(join(tmpdir(), 'nexus-image-'));
   const path = join(dir, `browser-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}.png`);
   writeFileSync(path, png);
   return path;
 }
 
-/** Capture a Browser tab to a PNG on disk. External tabs use the
- *  WebContentsView capture; local iframe tabs are clipped out of the app
- *  window capture at the renderer-reported panel rect. */
-async function captureTabScreenshot(
+/** The panel rect where a local iframe tab renders (the clip for region
+ *  captures). Undefined when the renderer bridge cannot report it, in which
+ *  case the caller captures the whole window instead. */
+async function getLocalCaptureRect(
   tab: BrowserTabSnapshot,
-): Promise<
-  { ok: true; path: string; width: number; height: number; source: string } | { ok: false; error: string }
-> {
-  if (tab.kind === 'external') {
-    if (!tab.viewId) {
-      return { ok: false, error: 'Browser tab has no live webview (still opening or closed).' };
-    }
-    const wv = await import('./webview-manager.js');
-    const cap = await wv.captureWebview(tab.viewId);
-    if (!cap.ok || !cap.png) return { ok: false, error: cap.error || 'webview capture failed' };
-    const path = saveBrowserScreenshot(cap.png);
-    return { ok: true, path, width: cap.width ?? 0, height: cap.height ?? 0, source: 'webview' };
-  }
-  // Local: ask the renderer for the panel/iframe rect, then capture that region
-  // of the app window. (External WebContentsViews are hidden while a local tab
-  // is active, so the clip lands exactly on the page.)
-  let capRect: { x: number; y: number; width: number; height: number } | undefined;
+): Promise<{ x: number; y: number; width: number; height: number } | undefined> {
   try {
     const raw = await requestBrowserRenderer('captureRect', { tabId: tab.id }, 4000);
     const rd = (raw && typeof raw === 'object' ? raw : {}) as Envelope;
@@ -509,7 +510,7 @@ async function captureTabScreenshot(
     const w = typeof data.width === 'number' ? data.width : NaN;
     const h = typeof data.height === 'number' ? data.height : NaN;
     if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
-      capRect = {
+      return {
         x: typeof data.x === 'number' ? data.x : 0,
         y: typeof data.y === 'number' ? data.y : 0,
         width: w,
@@ -517,8 +518,169 @@ async function captureTabScreenshot(
       };
     }
   } catch {
-    /* renderer bridge unavailable → capture the whole window instead */
+    /* renderer bridge unavailable → whole-window capture */
   }
+  return undefined;
+}
+
+/**
+ * Full-page capture for a LOCAL iframe tab: the page reports its document
+ * overflow through the renderer's `state` op, the iframe is scrolled in
+ * viewport steps through the `scroll` op, each step is clipped out of the
+ * app window (same clip as the viewport capture), and the frames are
+ * stitched with a 2-device-px seam overlap (the window-region path scales
+ * DIPs to device pixels and can round ±1px between frames).
+ *
+ * `kind: 'viewport'` means "use the ordinary single-viewport capture": no
+ * document overflow (the viewport IS the whole page), no usable state, or no
+ * panel rect. The 64-frame cap is a hard error.
+ */
+async function captureLocalFullPage(
+  tab: BrowserTabSnapshot,
+  settleMs: number,
+): Promise<
+  | { kind: 'stitched'; png: Buffer; width: number; height: number; frames: number }
+  | { kind: 'viewport' }
+  | { kind: 'error'; error: string }
+> {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  let sd: { y: number; viewportHeight: number; maxY: number };
+  try {
+    const raw = await requestBrowserRenderer('state', { tabId: tab.id }, 4000);
+    const res = (raw && typeof raw === 'object' ? raw : {}) as Envelope;
+    const d = (res.data && typeof res.data === 'object' ? res.data : {}) as {
+      scroll?: Record<string, unknown>;
+    };
+    sd = {
+      y: Number(d.scroll?.y) || 0,
+      viewportHeight: Number(d.scroll?.viewportHeight),
+      maxY: Number(d.scroll?.maxY),
+    };
+  } catch {
+    return { kind: 'viewport' };
+  }
+  if (!Number.isFinite(sd.maxY) || sd.maxY <= 0 || !Number.isFinite(sd.viewportHeight) || sd.viewportHeight <= 0) {
+    return { kind: 'viewport' };
+  }
+  const capRect = await getLocalCaptureRect(tab);
+  if (!capRect) return { kind: 'viewport' };
+
+  const step = Math.min(sd.viewportHeight, sd.maxY);
+  const frameCount = Math.ceil(sd.maxY / step);
+  if (frameCount > 64) {
+    return {
+      kind: 'error',
+      error: `page is too tall to capture in full (${frameCount} viewport frames > 64 cap); capture a region instead`,
+    };
+  }
+
+  const initialY = sd.y;
+  const restoreScroll = async (): Promise<void> => {
+    try {
+      await requestBrowserRenderer('scroll', { tabId: tab.id, spec: { direction: 'top', waitMs: 0 } }, 4000);
+      if (initialY > 0) {
+        await requestBrowserRenderer(
+          'scroll',
+          { tabId: tab.id, spec: { direction: 'down', amount: initialY, waitMs: 0 } },
+          4000,
+        );
+      }
+    } catch {
+      /* best-effort restore */
+    }
+  };
+
+  const doScroll = (direction: 'top' | 'down', amount?: number): Promise<unknown> =>
+    requestBrowserRenderer(
+      'scroll',
+      { tabId: tab.id, spec: { direction, ...(amount !== undefined ? { amount } : {}), waitMs: 0 } },
+      4000,
+    ).catch(() => undefined);
+
+  await doScroll('top');
+  const frames: Buffer[] = [];
+  let curY = 0;
+  for (let i = 0; i < frameCount; i++) {
+    if (i > 0) {
+      const target = Math.min(curY + step, sd.maxY);
+      await doScroll('down', target - curY);
+      curY = target;
+      if (settleMs > 0) await sleep(settleMs);
+    }
+    const cap = await captureWindowRegion(capRect);
+    if (!cap.ok || !cap.png) {
+      await restoreScroll();
+      return { kind: 'error', error: cap.ok ? 'window capture failed' : cap.error };
+    }
+    frames.push(cap.png);
+  }
+  await restoreScroll();
+
+  const stitched = stitchVerticalPngs(frames, { overlapPx: 2 });
+  if (!stitched.ok) return { kind: 'error', error: stitched.error };
+  return { kind: 'stitched', png: stitched.png, width: stitched.width, height: stitched.height, frames: frameCount };
+}
+
+/** Capture a Browser tab to a PNG on disk. External tabs use the
+ *  WebContentsView capture; local iframe tabs are clipped out of the app
+ *  window capture at the renderer-reported panel rect. `fullPage` stitches
+ *  the whole scrollable document (external: WebContentsView frames; local:
+ *  window-region frames) — see captureWebviewFullPage / captureLocalFullPage. */
+async function captureTabScreenshot(
+  tab: BrowserTabSnapshot,
+  opts: { fullPage?: boolean; settleMs?: number } = {},
+): Promise<
+  | { ok: true; path: string; width: number; height: number; source: string; frames?: number }
+  | { ok: false; error: string }
+> {
+  const settleMs = Math.max(0, Math.min(15000, Math.round(opts.settleMs ?? 300)));
+  if (tab.kind === 'external') {
+    if (!tab.viewId) {
+      return { ok: false, error: 'Browser tab has no live webview (still opening or closed).' };
+    }
+    const wv = await import('./webview-manager.js');
+    if (opts.fullPage) {
+      const cap = await wv.captureWebviewFullPage(tab.viewId, { settleMs });
+      if (!cap.ok || !cap.png) return { ok: false, error: cap.ok ? 'webview full-page capture failed' : cap.error };
+      const path = saveBrowserScreenshot(cap.png);
+      return {
+        ok: true,
+        path,
+        width: cap.width,
+        height: cap.height,
+        source: cap.single ? 'webview' : 'webview-fullpage',
+        frames: cap.frames,
+      };
+    }
+    const cap = await wv.captureWebview(tab.viewId);
+    if (!cap.ok || !cap.png) return { ok: false, error: cap.error || 'webview capture failed' };
+    const path = saveBrowserScreenshot(cap.png);
+    return { ok: true, path, width: cap.width ?? 0, height: cap.height ?? 0, source: 'webview' };
+  }
+  // Local tabs: full-page = scroll the iframe in viewport steps, capture the
+  // panel region per step, stitch.
+  if (opts.fullPage) {
+    const fp = await captureLocalFullPage(tab, settleMs);
+    if (fp.kind === 'error') return { ok: false, error: fp.error };
+    if (fp.kind === 'stitched') {
+      const path = saveBrowserScreenshot(fp.png);
+      return {
+        ok: true,
+        path,
+        width: fp.width,
+        height: fp.height,
+        source: 'window-capture-fullpage',
+        frames: fp.frames,
+      };
+    }
+    // 'viewport': no overflow / no usable geometry — fall through to the
+    // single-region capture below, which IS the whole page in that case.
+  }
+  // Local: ask the renderer for the panel/iframe rect, then capture that region
+  // of the app window. (External WebContentsViews are hidden while a local tab
+  // is active, so the clip lands exactly on the page.)
+  const capRect = await getLocalCaptureRect(tab);
   const cap = await captureWindowRegion(capRect);
   if (!cap.ok || !cap.png) {
     return { ok: false, error: cap.ok ? 'window capture failed' : cap.error || 'window capture failed' };
@@ -804,7 +966,11 @@ export async function callBrowserTool(name: string, args: unknown): Promise<Brow
         if (Array.isArray(actData.tabs)) updateBrowserTabSnapshots(actData.tabs);
       } catch { /* headless / window closing */ }
       tab = findBrowserTab(tab.id) ?? tab;
-      const cap = await captureTabScreenshot(tab);
+      const fullPage = a.fullPage === true;
+      const cap = await captureTabScreenshot(tab, {
+        fullPage,
+        settleMs: typeof a.settleMs === 'number' ? a.settleMs : undefined,
+      });
       if (!cap.ok) {
         return {
           content: JSON.stringify({ ok: false, tab: publicTab(tab), error: cap.error }),
@@ -820,6 +986,7 @@ export async function callBrowserTool(name: string, args: unknown): Promise<Brow
           format: 'png',
           width: cap.width,
           height: cap.height,
+          ...(cap.frames !== undefined ? { frames: cap.frames } : {}),
           note:
             'Screenshot saved to an auto-authorized temp capture dir. ' +
             'Load it with read_media_file (or reference it as @' + cap.path +

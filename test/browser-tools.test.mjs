@@ -24,7 +24,18 @@ const electronStub = [
   'export class BrowserWindow { constructor() {} isDestroyed() { return true; } }',
   'export const shell = { openExternal: async () => {} };',
   'export const session = { fromPartition: () => ({ setPermissionRequestHandler: () => {}, webRequest: { onBeforeRequest: () => {} } }) };',
-  'export const nativeImage = { createFromBuffer: () => ({ toPNG: () => Buffer.alloc(0), isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }), toBitmap: () => Buffer.alloc(0) }) };',
+  'export const nativeImage = {',
+  '  createFromBuffer(buf) {',
+  '    const hook = globalThis.__nativeImageCreateFromBuffer;',
+  '    if (hook) return hook(buf);',
+  '    return { toPNG: () => Buffer.alloc(0), isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }), toBitmap: () => Buffer.alloc(0) };',
+  '  },',
+  '  createFromBitmap(bitmap, opts) {',
+  '    const hook = globalThis.__nativeImageCreateFromBitmap;',
+  '    if (hook) return hook(bitmap, opts);',
+  '    return { toPNG: () => Buffer.alloc(0), isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) };',
+  '  },',
+  '};',
   'export const utilityProcess = { fork: () => { throw new Error("no fork"); } };',
   'export class WebContentsView {',
   '  constructor() {',
@@ -753,5 +764,279 @@ test('browser_screenshot captures a local tab and writes an auto-authorized PNG'
   const noTab = await callBrowserTool('browser_screenshot', {});
   assert.equal(noTab.isError, true);
   assert.match(JSON.parse(noTab.content).error, /Call browser_open|browser_tabs/);
+});
+
+// ── full-page capture (scroll + stitch) ───────────────────────────────────
+
+test('stitchVerticalPngs tiles frames vertically and honors the seam overlap', async () => {
+  const { stitchVerticalPngs } = await import(pathToFileURL(join(dist, 'main', 'png-stitch.js')));
+
+  // No frames / undecodable frame / mismatched widths are clean errors.
+  assert.match((await import(pathToFileURL(join(dist, 'main', 'png-stitch.js')))).stitchVerticalPngs([]).error, /no frames/);
+
+  // The default decoder (stubbed nativeImage → empty image) reports the failure.
+  const noDecode = stitchVerticalPngs([Buffer.from('png'), Buffer.from('png')]);
+  assert.equal(noDecode.ok, false);
+  assert.match(noDecode.error, /could not be decoded/);
+
+  // Injectable decoder: two 4x4 frames, 2px seam overlap → height 4 + 4 - 2 = 6.
+  const fakeDecode = () => ({ bitmap: Buffer.alloc(4 * 4 * 4), width: 4, height: 4 });
+  const fakeEncode = (bitmap, { width, height }) => ({
+    isEmpty: () => false,
+    toPNG: () => Buffer.from(`stitched-${width}x${height}`),
+    getSize: () => ({ width, height }),
+  });
+  globalThis.__nativeImageCreateFromBuffer = () => ({
+    isEmpty: () => false,
+    getSize: () => ({ width: 4, height: 4 }),
+    toBitmap: () => Buffer.alloc(4 * 4 * 4),
+  });
+  globalThis.__nativeImageCreateFromBitmap = fakeEncode;
+  try {
+    const out = stitchVerticalPngs([Buffer.from('a'), Buffer.from('b')], { overlapPx: 2 });
+    assert.equal(out.ok, true);
+    assert.equal(out.width, 4);
+    assert.equal(out.height, 6, 'non-last frame drops its 2 overlap rows; last keeps all');
+    assert.equal(out.frames, 2);
+    assert.equal(out.png.toString(), 'stitched-4x6');
+
+    // A zero-overlap stitch contributes every row (4 + 4).
+    globalThis.__nativeImageCreateFromBitmap = fakeEncode;
+    const tight = stitchVerticalPngs([Buffer.from('a'), Buffer.from('b')], { overlapPx: 0, decode: fakeDecode });
+    assert.equal(tight.ok, true);
+    assert.equal(tight.height, 8);
+
+    // Mismatched widths are rejected, not silently blended.
+    const mismatchedDecode = (buf) => ({
+      bitmap: Buffer.alloc(4 * 4 * 4),
+      width: buf.toString() === 'a' ? 4 : 3,
+      height: 4,
+    });
+    const mismatch = stitchVerticalPngs([Buffer.from('a'), Buffer.from('b')], { decode: mismatchedDecode });
+    assert.equal(mismatch.ok, false);
+    assert.match(mismatch.error, /mismatched widths/);
+  } finally {
+    delete globalThis.__nativeImageCreateFromBuffer;
+    delete globalThis.__nativeImageCreateFromBitmap;
+  }
+});
+
+test('browser_screenshot fullPage stitches local-tab frames into one tall PNG', async () => {
+  resetBrowserBridgeForTest();
+  const scrollOps = [];
+  const { win } = fakeBridgeWindow((channel, req, frame) => {
+    if (channel !== CHANNELS.browserRequest) return;
+    if (req.op === 'activate') {
+      queueMicrotask(() => emitRendererResponse(frame, req.id, { ok: true }));
+      return;
+    }
+    if (req.op === 'captureRect') {
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: { x: 100, y: 50, width: 400, height: 300, kind: 'local' },
+        }),
+      );
+      return;
+    }
+    if (req.op === 'state') {
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: {
+            url: 'C:/work/site.html',
+            title: 'site',
+            readyState: 'complete',
+            scroll: { x: 0, y: 0, scrollHeight: 1200, viewportWidth: 400, viewportHeight: 300, maxY: 900 },
+          },
+        }),
+      );
+      return;
+    }
+    if (req.op === 'scroll') {
+      scrollOps.push(req.params.spec);
+      queueMicrotask(() => emitRendererResponse(frame, req.id, { ok: true }));
+      return;
+    }
+  });
+  installBrowserBridge({ getWin: () => win });
+  setBrowserTabSnapshotsForTest([
+    { id: 'bt-local', name: 'site.html', url: 'C:/work/site.html', kind: 'local', active: true, loading: false },
+  ]);
+
+  // The window-region frames decode as 4x4 bitmaps; the stitched PNG is the
+  // re-encoded tall image (height = (300-2) + (300-2) + 300 in device rows,
+  // scaled down here to 4px frames → 2 + 2 + 4 = 8).
+  globalThis.__nativeImageCreateFromBuffer = () => ({
+    isEmpty: () => false,
+    getSize: () => ({ width: 4, height: 4 }),
+    toBitmap: () => Buffer.alloc(4 * 4 * 4),
+  });
+  globalThis.__nativeImageCreateFromBitmap = (bitmap, opts) => ({
+    isEmpty: () => false,
+    toPNG: () => Buffer.from('stitched-fullpage'),
+    getSize: () => opts,
+  });
+  try {
+    const res = await callBrowserTool('browser_screenshot', { tabId: 'bt-local', fullPage: true, settleMs: 0 });
+    assert.equal(res.isError, false, res.content);
+    const body = JSON.parse(res.content);
+    assert.equal(body.ok, true);
+    assert.equal(body.source, 'window-capture-fullpage');
+    assert.equal(body.frames, 3, 'maxY 900 / viewport 300 → 3 viewport frames');
+    assert.equal(body.width, 4);
+    assert.equal(body.height, 8, 'non-last frames drop 2 overlap rows; last keeps all');
+    assert.match(body.path, /nexus-image-[^/\\]+[/\\]browser-.+\.png$/);
+    assert.ok(existsSync(body.path));
+
+    // The page was scrolled to top, stepped down twice, then restored.
+    assert.deepEqual(scrollOps, [
+      { direction: 'top', waitMs: 0 },
+      { direction: 'down', amount: 300, waitMs: 0 },
+      { direction: 'down', amount: 300, waitMs: 0 },
+      { direction: 'top', waitMs: 0 },
+    ]);
+  } finally {
+    delete globalThis.__nativeImageCreateFromBuffer;
+    delete globalThis.__nativeImageCreateFromBitmap;
+  }
+});
+
+test('browser_screenshot fullPage falls back to a single viewport when the page does not overflow', async () => {
+  resetBrowserBridgeForTest();
+  const opsSeen = [];
+  const { win } = fakeBridgeWindow((channel, req, frame) => {
+    if (channel !== CHANNELS.browserRequest) return;
+    opsSeen.push(req.op);
+    if (req.op === 'state') {
+      queueMicrotask(() =>
+        emitRendererResponse(frame, req.id, {
+          ok: true,
+          data: {
+            url: 'C:/work/site.html',
+            title: 'site',
+            readyState: 'complete',
+            // maxY 0 → the viewport IS the whole page.
+            scroll: { x: 0, y: 0, scrollHeight: 300, viewportWidth: 400, viewportHeight: 300, maxY: 0 },
+          },
+        }),
+      );
+      return;
+    }
+    queueMicrotask(() => emitRendererResponse(frame, req.id, { ok: true, data: {} }));
+  });
+  installBrowserBridge({ getWin: () => win });
+  setBrowserTabSnapshotsForTest([
+    { id: 'bt-flat', name: 'flat.html', url: 'C:/work/flat.html', kind: 'local', active: true, loading: false },
+  ]);
+
+  const res = await callBrowserTool('browser_screenshot', { tabId: 'bt-flat', fullPage: true, settleMs: 0 });
+  assert.equal(res.isError, false, res.content);
+  const body = JSON.parse(res.content);
+  assert.equal(body.ok, true);
+  assert.equal(body.source, 'window-capture', 'a flat page is captured with the ordinary region path');
+  assert.equal(body.frames, undefined);
+  assert.ok(!opsSeen.includes('scroll'), 'no scrolling happens on a flat page');
+});
+
+test('captureWebviewFullPage stitches external-view frames and reports the fast path', async () => {
+  const {
+    installWebviewHandlers,
+    captureWebviewFullPage,
+  } = await import(pathToFileURL(join(dist, 'main', 'webview-manager.js')));
+  const fakeWin = {
+    isDestroyed: () => false,
+    contentView: { addChildView: () => {}, removeChildView: () => {} },
+  };
+  installWebviewHandlers({ getWin: () => fakeWin, pushEvent: () => {} });
+  const openHandler = __ipc.handles.get(CHANNELS.webviewOpen);
+  const opened = await openHandler(
+    {},
+    { url: 'https://example.com', bounds: { x: 0, y: 0, width: 800, height: 600 }, hidden: false },
+  );
+  assert.equal(opened.ok, true, opened.error);
+  const view = globalThis.__lastWebContentsView;
+  const frames = ['wv-0', 'wv-1'].map((s) => Buffer.from(s));
+  let capCalls = 0;
+  view.webContents.capturePage = () =>
+    Promise.resolve({
+      isEmpty: () => false,
+      toPNG: () => frames[capCalls++],
+      getSize: () => ({ width: 4, height: 4 }),
+    });
+  globalThis.__webviewEval = (expr) => {
+    if (expr.includes('return __nexusState()')) {
+      return {
+        url: 'https://example.com/',
+        title: 'Example',
+        readyState: 'complete',
+        // Two viewport-heights of overflow: maxY 1000 / viewportHeight 500 → 2 frames.
+        scroll: { x: 0, y: 0, scrollHeight: 1500, viewportWidth: 800, viewportHeight: 500, maxY: 1000 },
+      };
+    }
+    if (expr.includes('return __nexusScroll(spec)')) return { ok: true, mode: 'down' };
+    return { ok: true };
+  };
+  globalThis.__nativeImageCreateFromBuffer = () => ({
+    isEmpty: () => false,
+    getSize: () => ({ width: 4, height: 4 }),
+    toBitmap: () => Buffer.alloc(4 * 4 * 4),
+  });
+  globalThis.__nativeImageCreateFromBitmap = (bitmap, opts) => ({
+    isEmpty: () => false,
+    toPNG: () => Buffer.from('stitched-webview'),
+    getSize: () => opts,
+  });
+  try {
+    // Zero-overlap tiling: 4 + 4 rows.
+    const cap = await captureWebviewFullPage(opened.viewId, { settleMs: 0 });
+    assert.equal(cap.ok, true, cap.error);
+    assert.equal(cap.single, false, 'two frames → the stitched path');
+    assert.equal(cap.frames, 2);
+    assert.equal(cap.width, 4);
+    assert.equal(cap.height, 8);
+    assert.equal(cap.png.toString(), 'stitched-webview');
+
+    // The no-overflow fast path: one capture, no scrolling.
+    capCalls = 0; // the fast path captures frames[0] again
+    let scrollCalls = 0;
+    globalThis.__webviewEval = (expr) => {
+      if (expr.includes('return __nexusScroll(spec)')) {
+        scrollCalls += 1;
+        return { ok: true, mode: 'top' };
+      }
+      return {
+        url: 'https://example.com/',
+        title: 'Example',
+        readyState: 'complete',
+        scroll: { x: 0, y: 0, scrollHeight: 500, viewportWidth: 800, viewportHeight: 500, maxY: 0 },
+      };
+    };
+    const single = await captureWebviewFullPage(opened.viewId, { settleMs: 0 });
+    assert.equal(single.ok, true, single.error);
+    assert.equal(single.single, true, 'no overflow → the fast path');
+    assert.equal(single.frames, 1);
+    assert.equal(scrollCalls, 0, 'the fast path never scrolls');
+    assert.equal(single.png.toString(), 'wv-0');
+
+    // An over-tall page (more than 64 viewport frames) is a clean error.
+    globalThis.__webviewEval = (expr) =>
+      expr.includes('return __nexusState()')
+        ? {
+            url: 'https://example.com/',
+            title: 'Example',
+            readyState: 'complete',
+            scroll: { x: 0, y: 0, scrollHeight: 40000, viewportWidth: 800, viewportHeight: 500, maxY: 39500 },
+          }
+        : { ok: true, mode: 'top' };
+    const tooTall = await captureWebviewFullPage(opened.viewId, { settleMs: 0 });
+    assert.equal(tooTall.ok, false);
+    assert.match(tooTall.error, /too tall|64/);
+  } finally {
+    delete globalThis.__webviewEval;
+    delete globalThis.__nativeImageCreateFromBuffer;
+    delete globalThis.__nativeImageCreateFromBitmap;
+    delete globalThis.__lastWebContentsView;
+  }
 });
 
