@@ -5575,6 +5575,7 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     sessionId?: string,
     metadata?: Record<string, unknown>,
     prevSessionId?: string,
+    explicitInherit?: boolean,
   ): Promise<string> {
     if (!this.agent) throw new Error('Agent not initialized');
     this.pendingRevise = false;
@@ -5588,10 +5589,17 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     // currentSessionId at the parent — startSession() then captures it as
     // prevSessionId and injects the (already real) baseline. Only applies to
     // the create-new branch (no sessionId) — a resume must not be moved.
+    // explicitInherit (desktop /next) asks the core to inherit even past the
+    // ambient 6-hour freshness window.
     if (prevSessionId && !sessionId) {
       this.agent.joinSession(prevSessionId);
     }
-    const newSessionId = await this.agent.startSession(name, sessionId, metadata);
+    const newSessionId = await this.agent.startSession(
+      name,
+      sessionId,
+      metadata,
+      explicitInherit ? { explicitInherit: true } : undefined,
+    );
     // The core's startSession (resume path) calls context.setMessages with every
     // DB row but performs NO compression — unlike resumeSession which summarises
     // when the transcript exceeds the context window. A bloated session tab

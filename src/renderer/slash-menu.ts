@@ -40,6 +40,7 @@ export const MAX_SLASH_QUERY = 64;
 export const SLASH_COMMANDS: readonly SlashCommand[] = [
   // Session
   { name: 'new', usage: '/new', category: 'session', descKey: 'slashDescNew' },
+  { name: 'next', usage: '/next', category: 'session', descKey: 'slashDescNext' },
   { name: 'session', usage: '/session', category: 'session', descKey: 'slashDescSession' },
   { name: 'info', usage: '/info', category: 'session', descKey: 'slashDescInfo' },
   { name: 'rename', aliases: ['remark'], usage: '/rename <name>', category: 'session', descKey: 'slashDescRename' },

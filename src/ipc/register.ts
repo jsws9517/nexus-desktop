@@ -1098,7 +1098,7 @@ export function registerIpc(ctx: IpcContext): void {
   // Shares the same tab ceiling / overload guards as openSession.
   ipcMain.handle(
     CHANNELS.openNewSession,
-    async (_e, params: { cwd?: unknown; prevSessionId?: unknown }): Promise<{ ok: boolean; sessionId?: string; tab?: OpenTabInfo; reason?: string }> => {
+    async (_e, params: { cwd?: unknown; prevSessionId?: unknown; explicitInherit?: unknown }): Promise<{ ok: boolean; sessionId?: string; tab?: OpenTabInfo; reason?: string }> => {
       if (ctx.countOpenTabs() >= ctx.getMaxTabs()) {
         return { ok: false, reason: 'max-tabs' };
       }
@@ -1108,8 +1108,9 @@ export function registerIpc(ctx: IpcContext): void {
       }
       const cwd = typeof params?.cwd === 'string' && params.cwd ? params.cwd : undefined;
       const prevSessionId = typeof params?.prevSessionId === 'string' && params.prevSessionId ? params.prevSessionId : undefined;
+      const explicitInherit = params?.explicitInherit === true;
       try {
-        const tab = await sessionWorkers.openNew({ cwd, prevSessionId });
+        const tab = await sessionWorkers.openNew({ cwd, prevSessionId, explicitInherit });
         return { ok: true, sessionId: tab.sessionId, tab };
       } catch (err) {
         log(`openNewSession failed: ${err instanceof Error ? err.message : String(err)}`);

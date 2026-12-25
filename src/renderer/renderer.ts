@@ -474,7 +474,7 @@ declare global {
       }>;
       saveProvider(name: string, fields: Record<string, unknown>): Promise<unknown>;
       openSession(sessionId: string, cwd?: string): Promise<{ ok: boolean; tab?: TabInfo; reason?: string }>;
-      openNewSession(opts?: { cwd?: string; prevSessionId?: string }): Promise<{ ok: boolean; sessionId?: string; tab?: TabInfo; reason?: string }>;
+      openNewSession(opts?: { cwd?: string; prevSessionId?: string; explicitInherit?: boolean }): Promise<{ ok: boolean; sessionId?: string; tab?: TabInfo; reason?: string }>;
       closeSession(sessionId: string): Promise<{ ok: boolean }>;
       getOpenTabs(): Promise<TabInfo[]>;
       getTabStatus(sessionId: string): Promise<TabInfo | null>;
@@ -7498,15 +7498,20 @@ async function sendMessage(): Promise<void> {
   voiceInput?.hideClear(); // a sent transcript can no longer be undone
   // /new — desktop shortcut equal to the core command: open a brand-new empty
   // tab that inherits the current session's project dir + project memory.
-  // Intercepted locally so the fresh session gets its own worker/tab and the
-  // tab ceiling is checked before anything is created (CLI /new is untouched).
-  if (/^\/new\s*$/i.test(text)) {
+  // /next — the explicit variant: same new-tab flow, but the memory carry-over
+  // is requested by name, so the core skips the ambient 6-hour freshness
+  // window and inherits even a stale session.
+  // Both are intercepted locally so the fresh session gets its own worker/tab
+  // and the tab ceiling is checked before anything is created (CLI /new is
+  // untouched).
+  const nextCmd = /^\/next\s*$/i.test(text);
+  if (/^\/new\s*$/i.test(text) || nextCmd) {
     inputEl.value = '';
     autoGrowInput();
     if (currentSessionId) clearDraft(currentSessionId);
     attachments = [];
     renderAttachments();
-    await handleNewCommand();
+    await handleNewCommand(nextCmd);
     return;
   }
   // With no active session/tab (blank slate), the user's first message starts a
@@ -7549,11 +7554,13 @@ function isProviderOrModelSwitch(text: string): boolean {
   return true;
 }
 
-/** Desktop handling for "/new": create a brand-new session in its own worker via
- *  openNewSession (which inherits the current session's projectDir + project
- *  memory in the new worker process), then open it as a fresh tab. When the tab
- *  ceiling is reached, tell the user to close idle tabs instead of creating. */
-async function handleNewCommand(): Promise<void> {
+/** Desktop handling for "/new" (and its explicit variant "/next"): create a
+ *  brand-new session in its own worker via openNewSession (which inherits the
+ *  current session's projectDir + project memory in the new worker process),
+ *  then open it as a fresh tab. explicitInherit (/next) forces the memory
+ *  carry-over past the core's ambient 6-hour window. When the tab ceiling is
+ *  reached, tell the user to close idle tabs instead of creating. */
+async function handleNewCommand(explicitInherit = false): Promise<void> {
   let max = 5;
   try {
     max = await window.nexusDesktop.getMaxTabs();
@@ -7566,7 +7573,7 @@ async function handleNewCommand(): Promise<void> {
   const cwd = await resolveProjectDir(prevSessionId);
   let res: { ok: boolean; sessionId?: string; reason?: string };
   try {
-    res = await window.nexusDesktop.openNewSession({ cwd, prevSessionId });
+    res = await window.nexusDesktop.openNewSession({ cwd, prevSessionId, explicitInherit });
   } catch (err) {
     addSystem(`${t('tabsOpenFailed')}${errText(err)}`);
     return;

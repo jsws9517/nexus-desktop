@@ -411,8 +411,9 @@ const api = {
   openSession: (sessionId: string, cwd?: string) =>
     ipcRenderer.invoke('nexus:openSession', { sessionId, cwd }),
   // Create a brand-new session in a fresh worker (/new), optionally carrying
-  // the parent session's project memory forward.
-  openNewSession: (opts?: { cwd?: string; prevSessionId?: string }) =>
+  // the parent session's project memory forward. explicitInherit (/next)
+  // forces the carry-over even past the ambient 6-hour freshness window.
+  openNewSession: (opts?: { cwd?: string; prevSessionId?: string; explicitInherit?: boolean }) =>
     ipcRenderer.invoke('nexus:openNewSession', opts ?? {}),
   closeSession: (sessionId: string) =>
     ipcRenderer.invoke('nexus:closeSession', { sessionId }),

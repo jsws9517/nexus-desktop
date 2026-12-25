@@ -24,7 +24,7 @@ type WorkerRequest =
   | { id: number; method: 'regenerate'; params: { sessionId: string; messageId: number } }
   | { id: number; method: 'withdraw'; params: { sessionId: string; messageId: number } }
   | { id: number; method: 'abort' }
-  | { id: number; method: 'startSession'; params?: { name?: string; sessionId?: string; metadata?: Record<string, unknown>; prevSessionId?: string } }
+  | { id: number; method: 'startSession'; params?: { name?: string; sessionId?: string; metadata?: Record<string, unknown>; prevSessionId?: string; explicitInherit?: boolean } }
   | { id: number; method: 'prepareParentMemory' }
   | { id: number; method: 'listSessions'; params?: { limit?: number; offset?: number; excludeMock?: boolean; excludeEmpty?: boolean; includeAcp?: boolean } }
   | { id: number; method: 'getMessages'; params: { sessionId: string; last?: number; limit?: number; offset?: number } }
@@ -367,6 +367,7 @@ const HANDLERS: Record<DispatchMethod, DispatchHandler> = {
       req.params?.sessionId,
       req.params?.metadata,
       req.params?.prevSessionId,
+      req.params?.explicitInherit === true,
     );
     sessionReadyPromise = p;
     return p;

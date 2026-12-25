@@ -91,7 +91,7 @@ test('parseSlashToken rejects URLs, mid-sentence slashes, args and trailing text
 test('filterSlashCommands matches canonical names, then aliases, and respects cap', () => {
   const all = filterSlashCommands(SLASH_COMMANDS, '');
   assert.equal(all.length, SLASH_COMMANDS.length);
-  assert.deepEqual(all.slice(0, 3).map((c) => c.insert), ['new', 'session', 'info']);
+  assert.deepEqual(all.slice(0, 3).map((c) => c.insert), ['new', 'next', 'session']);
   assert.equal(DEFAULT_SLASH_CAP, 50);
 
   assert.deepEqual(filterSlashCommands(SLASH_COMMANDS, 'mo').map((c) => c.insert), ['model']);
@@ -128,7 +128,7 @@ test('spec-first commands are offered only while orchestration is enabled', () =
 
 test('desktop-only and core commands are both present; CLI-only names are absent', () => {
   const names = new Set(SLASH_COMMANDS.map((c) => c.name));
-  for (const name of ['new', 'model', 'plan', 'manual', 'chcwd', 'billing', 'compact', 'revise', 'commit']) {
+  for (const name of ['new', 'next', 'model', 'plan', 'manual', 'chcwd', 'billing', 'compact', 'revise', 'commit']) {
     assert.ok(names.has(name), `missing supported command /${name}`);
   }
   for (const name of ['delete', 'context', 'btw', 'pasteimage', 'skill', 'flush', 'exit', 'quit']) {
@@ -160,7 +160,7 @@ test('ArrowUp/ArrowDown selects, Enter completes without sending, and fires inpu
   type(input, '/');
   input.dispatchEvent(key('ArrowDown'));
   const active = panel.querySelector('.slash-menu-option.active .slash-menu-name');
-  assert.equal(active.textContent, '/session');
+  assert.equal(active.textContent, '/next');
   input.dispatchEvent(key('ArrowUp'));
   assert.equal(panel.querySelector('.slash-menu-option.active .slash-menu-name').textContent, '/new');
 

@@ -614,7 +614,7 @@ export class SessionWorkers {
    *
    * Honors the same override map keyed by the NEW session id on success.
    */
-  async openNew(opts?: { cwd?: string; prevSessionId?: string }): Promise<OpenTabInfo> {
+  async openNew(opts?: { cwd?: string; prevSessionId?: string; explicitInherit?: boolean }): Promise<OpenTabInfo> {
     // The parent's memory must be finalized in its OWN process (which holds the
     // real in-memory conversation): compress + persist a structured summary so
     // the derived session inherits substance instead of a blank baseline. Best
@@ -673,7 +673,10 @@ export class SessionWorkers {
       // openNew must keep startSession on the critical path: the core CREATES
       // the session here and only the returned id identifies the new tab.
       const sid = (await withTimeout(
-        worker.request('startSession', { prevSessionId: opts?.prevSessionId }),
+        worker.request('startSession', {
+          prevSessionId: opts?.prevSessionId,
+          explicitInherit: opts?.explicitInherit === true || undefined,
+        }),
         OPEN_RPC_TIMEOUT_MS,
         'startSession',
       )) as string;
