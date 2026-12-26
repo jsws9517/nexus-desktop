@@ -39,6 +39,7 @@ import {
   branchExists,
 } from '../main/git-shell.js';
 import { createHash } from 'node:crypto';
+import { resolvePreviewPath } from '../main/preview-protocol.js';
 import { paths } from 'nexus-coder/dist/src/config/paths.js';
 import { sanitizeWorktreeName } from '../shared/worktree.js';
 import {
@@ -1852,15 +1853,19 @@ export function registerIpc(ctx: IpcContext): void {
       const out: Array<{ path: string; name: string; size: number; isImage: boolean; preview?: string }> = [];
       for (const p of paths) {
         try {
-          const st = await stat(p);
-          const ext = extname(p).toLowerCase();
+          // Attachment refs may be project-relative; join onto the active
+          // project dir so size / thumbnail stat works (and the returned path
+          // is absolute for the renderer's later preview / reveal calls).
+          const abs = await resolvePreviewPath(p);
+          const st = await stat(abs);
+          const ext = extname(abs).toLowerCase();
           const isImage = IMAGE_EXT.has(ext);
           out.push({
-            path: p,
-            name: basename(p),
+            path: abs,
+            name: basename(abs),
             size: st.size,
             isImage,
-            preview: isImage ? await imageDataUrl(p) : undefined,
+            preview: isImage ? await imageDataUrl(abs) : undefined,
           });
         } catch {}
       }
@@ -1872,7 +1877,10 @@ export function registerIpc(ctx: IpcContext): void {
   ipcMain.handle(CHANNELS.readImagePreview, async (event, path: unknown): Promise<string | undefined> => {
     if (!isTrustedSender(event)) return undefined;
     if (!isString(path) || path.length === 0 || path.length > 4096) return undefined;
-    return imageDataUrl(path);
+    // Markdown image refs are often project-relative (bare filename); join onto
+    // the active project dir before stat'ing so chat-referenced images render.
+    const target = await resolvePreviewPath(path);
+    return imageDataUrl(target);
   });
 
   // Paste image from system clipboard (consistent with coder-core ALT+V behavior).

@@ -173,6 +173,32 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Map a filename to its icon class so file rows carry a color-coded glyph
+ *  instead of a generic page emoji. CSS in static/styles.css tints each. */
+function extClass(name: string): string {
+  const ext = name.includes('.') ? (name.split('.').pop()?.toLowerCase() ?? '') : '';
+  const pick = (...list: string[]): string | null => list.find((e) => ext === e) ?? null;
+  switch (true) {
+    case pick('md', 'mdx', 'markdown') !== null:      return 'fb-ext-markdown';
+    case pick('ts', 'tsx') !== null:                   return 'fb-ext-ts';
+    case pick('js', 'jsx', 'mjs', 'cjs') !== null:     return 'fb-ext-js';
+    case pick('css', 'scss', 'less') !== null:         return 'fb-ext-css';
+    case pick('html', 'htm') !== null:                  return 'fb-ext-html';
+    case pick('json', 'jsonc', 'yaml', 'yml', 'toml', 'ini') !== null:
+                                                        return 'fb-ext-config';
+    case pick('py') !== null:                           return 'fb-ext-py';
+    case pick('rs') !== null:                            return 'fb-ext-rs';
+    case pick('go') !== null:                            return 'fb-ext-go';
+    case pick('sh', 'bat', 'ps1') !== null:             return 'fb-ext-script';
+    case pick('png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico') !== null:
+                                                        return 'fb-ext-image';
+    case pick('pdf', 'docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt') !== null:
+                                                        return 'fb-ext-doc';
+    case pick('zip', 'gz', 'tar', 'rar', '7z') !== null: return 'fb-ext-archive';
+    default:                                            return '';
+  }
+}
+
 /** Normalize a filter input like "ts, .js ^_*.py index" → ['ts','js','^_*.py','index']. */
 function parseFilter(raw: string): string[] {
   return raw
@@ -271,10 +297,24 @@ export function mountFileBrowser(
   titleEl.className = 'rside-title';
   head.appendChild(titleEl);
 
+  // Right-side head group: refresh sits next to the collapse toggle instead of
+  // the title, so the title stays a clean label and the controls cluster right.
+  const headActions = document.createElement('div');
+  headActions.className = 'filebrowser-head-actions';
+
+  const refreshBtn = document.createElement('button');
+  refreshBtn.type = 'button';
+  refreshBtn.className = 'btn ghost small filebrowser-refresh';
+  refreshBtn.dataset.i18n = 'fbRefresh';
+  refreshBtn.textContent = str('fbRefresh', getLang());
+  refreshBtn.title = str('fbRefresh', getLang());
+  headActions.appendChild(refreshBtn);
+
   const toggleBtn = document.createElement('button');
   toggleBtn.type = 'button';
   toggleBtn.className = 'btn ghost small filebrowser-toggle';
-  head.appendChild(toggleBtn);
+  headActions.appendChild(toggleBtn);
+  head.appendChild(headActions);
 
   // T2-2: AI git actions. Kept in the head so they stay visible when collapsed.
   const gitActions = document.createElement('div');
@@ -391,7 +431,10 @@ export function mountFileBrowser(
       cancelIdle();
     } else {
       armIdle();
+      // Freshen immediately when the user re-opens the panel.
+      void refreshTree();
     }
+    syncLivePoll();
   }
 
   function cancelIdle(): void {
@@ -482,6 +525,8 @@ export function mountFileBrowser(
     // Collapsed state survives a language switch, but its tooltip is only
     // assigned inside setCollapsed() — repaint it here as well.
     toggleBtn.title = str(collapsed ? 'fbExpand' : 'fbCollapse', getLang());
+    refreshBtn.textContent = str('fbRefresh', getLang());
+    refreshBtn.title = str('fbRefresh', getLang());
     // T2-2: AI git actions are only meaningful inside a repository.
     const gitReady = gitIsRepo;
     aiCommitBtn.disabled = !gitReady || !ctx.onAiCommit;
@@ -521,17 +566,22 @@ export function mountFileBrowser(
         const el = document.createElement('div');
         el.className = `filebrowser-row fb-${row.type}`;
         el.dataset.path = row.path;
-        el.style.paddingLeft = `${8 + row.depth * 14}px`;
+        el.style.paddingLeft = `${10 + row.depth * 16}px`;
+        el.style.setProperty('--fb-depth', String(row.depth));
         el.title = row.path;
 
         if (row.type === 'directory') {
           const arrow = document.createElement('span');
-          arrow.className = 'filebrowser-arrow';
+          arrow.className = 'filebrowser-arrow' + (row.node!.expanded ? ' expanded' : '');
           arrow.textContent = row.node!.expanded ? '▾' : '▸';
+          const icon = document.createElement('span');
+          icon.className = 'fb-icon ' + (row.node!.expanded ? 'fb-icon-dir-open' : 'fb-icon-dir');
+          if (row.node!.loading) icon.classList.add('is-loading');
           const name = document.createElement('span');
           name.className = 'filebrowser-name fb-dir-name';
-          name.textContent = `${row.node!.loading ? '⏳ ' : ''}${row.node!.expanded ? '📂' : '📁'} ${row.name}`;
+          name.textContent = row.name;
           el.appendChild(arrow);
+          el.appendChild(icon);
           el.appendChild(name);
           const dirState = gitStateOf(row);
           if (dirState) renderGitBadge(el, dirState, false);
@@ -539,15 +589,23 @@ export function mountFileBrowser(
             onClickDir(row.node!);
           });
         } else {
+          // Spacer keeps the file icon aligned under the directory icon
+          // (directories carry a leading toggle arrow that files don't).
+          const spacer = document.createElement('span');
+          spacer.className = 'filebrowser-arrow fb-file-spacer';
+          const icon = document.createElement('span');
+          icon.className = 'fb-icon fb-icon-file ' + extClass(row.name);
           const name = document.createElement('span');
           name.className = 'filebrowser-name';
-          name.textContent = `📄 ${row.name}`;
-          const size = document.createElement('span');
-          size.className = 'filebrowser-size';
-          size.textContent = formatBytes(row.size);
+          name.textContent = row.name;
+          el.appendChild(spacer);
+          el.appendChild(icon);
           el.appendChild(name);
           const fileState = gitStateOf(row);
           if (fileState) renderGitBadge(el, fileState, true);
+          const size = document.createElement('span');
+          size.className = 'filebrowser-size';
+          size.textContent = formatBytes(row.size);
           el.appendChild(size);
           // PR2: hover 👁 badge marks previewable files — single-click opens
           // them in the 文件 tab's document strip (html → 浏览器 tab).
@@ -739,9 +797,9 @@ export function mountFileBrowser(
     cancelIdle();
   }
 
-  function showToast(message: string): void {
+  function showToast(message: string, ok = false): void {
     const el = document.createElement('div');
-    el.className = 'filebrowser-toast';
+    el.className = 'filebrowser-toast' + (ok ? ' is-ok' : '');
     el.textContent = message;
     body.appendChild(el);
     setTimeout(() => el.remove(), 2500);
@@ -760,6 +818,68 @@ export function mountFileBrowser(
       renderTree();
       if (projectDir) void loadDir(rootNode());
       void refreshGitStatus();
+    }
+  }
+
+  let refreshInFlight = false;
+  let refreshQueued = false;
+
+  /** Refresh listing + git badges. Keeps existing entries visible until replacements arrive. */
+  async function refreshTree(opts: { forceProject?: boolean } = {}): Promise<void> {
+    if (disposed) return;
+    if (refreshInFlight) { refreshQueued = true; return; }
+    refreshInFlight = true;
+    try {
+      do {
+        refreshQueued = false;
+        const dir = normPath(await ctx.getProjectDir());
+        if (disposed) return;
+
+        const dirChanged = opts.forceProject === true || dir !== projectDir;
+        if (dirChanged) {
+          projectDir = dir;
+          nodes.clear();
+          gitStatus.clear();
+          gitIsRepo = false;
+          gitBranch = '';
+          gitProbedDir = '';
+          renderTree();
+          if (projectDir) await loadDir(rootNode());
+          await refreshGitStatus();
+          continue;
+        }
+
+        if (!projectDir) { renderTree(); continue; }
+
+        // Snapshot expanded dirs before reload; keep their old entries to avoid flicker.
+        const expandedPaths = [projectDir, ...Array.from(nodes.values())
+          .filter((n) => n.expanded && n.path !== projectDir)
+          .map((n) => n.path)];
+        for (const p of expandedPaths) {
+          const n = nodes.get(p);
+          if (n) { n.loaded = false; n.loading = false; n.error = undefined; }
+        }
+        // Invalidate collapsed dir caches so next open reads fresh contents.
+        for (const node of nodes.values()) {
+          if (!node.expanded && node.path !== projectDir) {
+            node.loaded = false; node.loading = false; node.error = undefined; node.entries = undefined; node.truncated = false;
+          }
+        }
+        rootNode();
+        renderTree();
+
+        const root = rootNode();
+        await loadDir(root);
+        for (const p of expandedPaths) {
+          if (disposed) return;
+          if (p === projectDir) continue;
+          const n = nodes.get(p);
+          if (n && n.expanded) await loadDir(n);
+        }
+        await refreshGitStatus();
+      } while (refreshQueued && !disposed);
+    } finally {
+      refreshInFlight = false;
     }
   }
 
@@ -848,15 +968,50 @@ export function mountFileBrowser(
     renderTree();
   }
 
-  /** Debounced re-fetch after task events that may have touched files. */
+  /** Debounced refresh of directory listing + git status after task/file events. */
+  let treeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  function scheduleTreeRefresh(): void {
+    if (disposed) return;
+    if (treeRefreshTimer !== null) clearTimeout(treeRefreshTimer);
+    treeRefreshTimer = setTimeout(() => {
+      treeRefreshTimer = null;
+      void refreshTree();
+    }, GIT_REFRESH_DEBOUNCE_MS);
+  }
+
   function scheduleGitRefresh(): void {
-    if (disposed || !gitIsRepo) return;
+    // If we don't know it's a repo yet (or it just became one), do a full
+    // refresh so badges appear after git init / first write.
+    if (!gitIsRepo) {
+      scheduleTreeRefresh();
+      return;
+    }
+    if (disposed) return;
     if (gitTimer !== null) clearTimeout(gitTimer);
     gitTimer = setTimeout(() => {
       gitTimer = null;
       void refreshGitStatus();
     }, GIT_REFRESH_DEBOUNCE_MS);
   }
+
+  // Lightweight real-time refresh while the panel is visible/active.
+  const LIVE_POLL_MS = 3000;
+  let liveTimer: ReturnType<typeof setInterval> | null = null;
+  function stopLivePoll(): void {
+    if (liveTimer !== null) { clearInterval(liveTimer); liveTimer = null; }
+  }
+  function syncLivePoll(): void {
+    const shouldPoll = !disposed && !collapsed && idleArmed && !!projectDir && !document.hidden;
+    if (!shouldPoll) { stopLivePoll(); return; }
+    if (liveTimer !== null) return;
+    liveTimer = setInterval(() => {
+      if (disposed || collapsed || !idleArmed || !projectDir || document.hidden) { stopLivePoll(); return; }
+      // Avoid competing with an explicit refresh; queueing is handled inside refreshTree.
+      void refreshTree();
+    }, LIVE_POLL_MS);
+  }
+  const onVisibilityChange = (): void => { syncLivePoll(); if (!document.hidden) void refreshTree(); };
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   function onEvent(event: AgentEvent): void {
     if (disposed) return;
@@ -868,12 +1023,17 @@ export function mountFileBrowser(
       void refreshProjectDir();
       return;
     }
-    // Task events commonly rewrite files — refresh the status badges.
-    if (event.type.startsWith('task')) scheduleGitRefresh();
+    // Task events commonly rewrite files - refresh the tree so new/deleted files appear,
+    // and refresh git badges. A completed task can create/delete files; in-flight task
+    // activity can change git status.
+    if (event.type === 'task_end' || event.type === 'tool_execution_end') {
+      scheduleTreeRefresh();
+    } else if (event.type.startsWith('task')) {
+      scheduleGitRefresh();
+    }
     // Any task activity that needs progress monitoring collapses the browser.
     if (ctx.isMonitorNeeded()) setCollapsed(true);
   }
-
   // ---- init ----
   function resetUi(): void {
     filterExts = [];
@@ -902,6 +1062,18 @@ export function mountFileBrowser(
   untrackedCheck.addEventListener('change', () => {
     hideUntracked = untrackedCheck.checked;
     renderTree();
+    armIdle();
+  });
+  refreshBtn.addEventListener('click', (ev) => {
+    ev?.stopPropagation?.();
+    refreshBtn.disabled = true;
+    void refreshTree()
+      .then(() => { if (!disposed) showToast(str('fbRefreshDone', getLang()), true); })
+      .catch((e: unknown) => {
+        if (disposed) return;
+        showToast(`${str('fbRefreshFailed', getLang())}: ${e instanceof Error ? e.message : String(e)}`);
+      })
+      .finally(() => { if (!disposed) refreshBtn.disabled = false; });
     armIdle();
   });
   toggleBtn.addEventListener('click', (ev) => {
@@ -940,9 +1112,15 @@ export function mountFileBrowser(
     disposed = true;
     closeContextMenu();
     cancelIdle();
+    stopLivePoll();
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     if (gitTimer !== null) {
       clearTimeout(gitTimer);
       gitTimer = null;
+    }
+    if (treeRefreshTimer !== null) {
+      clearTimeout(treeRefreshTimer);
+      treeRefreshTimer = null;
     }
     unsubscribe();
     container.removeEventListener('pointerdown', onPointerDown, true);
@@ -965,8 +1143,13 @@ export function mountFileBrowser(
   handle.setIdleMs = (ms: number) => { (handle as CallableFunction)(ms); };
   handle.setIdleArmed = (armed: boolean) => {
     idleArmed = armed;
-    if (armed) armIdle(); // re-arm on return to the 文件 tab
-    else cancelIdle();     // pause on panel switch
+    if (armed) {
+      armIdle(); // re-arm on return to the 文件 tab
+      void refreshTree();
+    } else {
+      cancelIdle();     // pause on panel switch
+    }
+    syncLivePoll();
   };
   handle.expand = () => {
     // setCollapsed() is a no-op when already expanded; when it does open

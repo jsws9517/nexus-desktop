@@ -931,15 +931,17 @@ export interface PreviewDocumentResult {
 export async function installPreviewDocumentHandlers(): Promise<void> {
   const { ipcMain } = await import('electron');
   const { CHANNELS } = await import('../ipc/channels.js');
-  const { isInsideAllowed } = await import('./preview-protocol.js');
+  const { isInsideAllowed, resolvePreviewPath } = await import('./preview-protocol.js');
 
   ipcMain.handle(CHANNELS.previewDocument, async (_event, params: unknown): Promise<PreviewDocumentResult> => {
     const p = params as { path?: unknown; body?: unknown } | undefined;
     if (!p || typeof p.path !== 'string' || p.path.length > 4096) {
       return { ok: false, error: 'missing path' };
     }
+    // Project-relative input is joined onto the active project dir first.
+    const target = await resolvePreviewPath(p.path);
     let real: string;
-    try { real = await realpath(p.path); } catch { return { ok: false, error: 'invalid path' }; }
+    try { real = await realpath(target); } catch { return { ok: false, error: 'invalid path' }; }
     const kind = classify(real);
     if (!isDocKind(kind)) return { ok: false, error: `not a document kind: ${kind}` };
     if (!(await isInsideAllowed(real))) return { ok: false, error: 'path outside allowed roots' };
@@ -987,8 +989,10 @@ export async function installPreviewDocumentHandlers(): Promise<void> {
     if (!p || typeof p.path !== 'string' || p.path.length > 4096) {
       return { ok: false, error: 'missing path' };
     }
+    // Project-relative input is joined onto the active project dir first.
+    const target = await resolvePreviewPath(p.path);
     let real: string;
-    try { real = await realpath(p.path); } catch { return { ok: false, error: 'invalid path' }; }
+    try { real = await realpath(target); } catch { return { ok: false, error: 'invalid path' }; }
     if (!(await isInsideAllowed(real))) return { ok: false, error: 'path outside allowed roots' };
     let st: Awaited<ReturnType<typeof stat>>;
     try { st = await stat(real); } catch { return { ok: false, error: 'stat failed' }; }

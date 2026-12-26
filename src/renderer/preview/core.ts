@@ -88,7 +88,10 @@ export async function fetchPreview(path: string): Promise<FetchPreviewResult | n
   return {
     token: res.token!,
     url: res.url,
-    path,
+    // Main resolves project-relative input (`report.md`) against the active
+    // project dir and returns the canonical absolute path; the external-open
+    // fallback below only accepts absolute paths, so prefer it.
+    path: res.path ?? path,
     kind: (res.kind as PreviewKind) ?? 'unsupported',
     mime: res.mime ?? '',
     size: res.size ?? 0,

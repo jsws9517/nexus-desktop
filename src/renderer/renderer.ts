@@ -579,7 +579,7 @@ declare global {
 
       // P0 preview subsystem (main-process owned).
       previewOpen(path: string): Promise<{
-        ok: boolean; token?: string; url?: string; kind?: string; mime?: string; size?: number; name?: string; error?: string;
+        ok: boolean; token?: string; url?: string; kind?: string; mime?: string; size?: number; name?: string; path?: string; error?: string;
       }>;
       previewClose(token: string): Promise<{ ok: boolean; error?: string }>;
       previewRead(token: string, maxBytes?: number): Promise<{

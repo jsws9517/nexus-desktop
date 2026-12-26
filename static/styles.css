@@ -3561,6 +3561,9 @@ label.field-label[for="model-select"]     { width: 58px; }
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 .filebrowser-head .rside-title { text-transform: none; letter-spacing: normal; }
+/* Refresh + collapse toggle cluster on the right, adjacent to the AI git
+   actions, so the title stays a plain label on the far left. */
+.filebrowser-head-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .filebrowser-toggle {
   font-size: 11px;
   line-height: 1;
@@ -3579,7 +3582,7 @@ label.field-label[for="model-select"]     { width: 58px; }
   outline: none;
 }
 .filebrowser-filter:focus { border-color: var(--accent); }
-.filebrowser-toggles { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px; }
+.filebrowser-toggles { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 12px; }
 .filebrowser-hidden,
 .filebrowser-hide-untracked {
   display: flex;
@@ -3596,49 +3599,110 @@ label.field-label[for="model-select"]     { width: 58px; }
   display: flex;
   flex-direction: column;
   gap: 1px;
-  max-height: 240px;
+  max-height: 280px;
   overflow-y: auto;
   font-size: 12px;
+  padding: 4px;
+  background: color-mix(in srgb, var(--bg-panel) 55%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 6px;
 }
 .filebrowser-row {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
-  padding: 2px 8px 2px 8px;
+  padding: 3px 8px;
   border-radius: 4px;
   cursor: pointer;
   white-space: nowrap;
   min-width: 0;
+  transition: background-color 0.1s ease;
 }
-.filebrowser-row:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.filebrowser-row:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.filebrowser-row:active { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+/* Expand/collapse chevron. The arrow slot (12px) is mirrored on file rows by
+   .fb-file-spacer so file icons line up exactly under directory icons. */
 .filebrowser-arrow {
   flex-shrink: 0;
-  width: 10px;
+  width: 12px;
+  text-align: center;
   color: var(--text-dim);
   font-size: 10px;
+  line-height: 1;
+  transition: color 0.1s ease;
 }
+.filebrowser-arrow.expanded { color: var(--text); }
+.fb-file-spacer { color: transparent; cursor: default; }
 .filebrowser-name {
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text);
   min-width: 0;
   flex: 1;
+  line-height: 1.4;
 }
-.filebrowser-name.fb-dir-name { color: var(--text); }
+.filebrowser-name.fb-dir-name { font-weight: 500; }
 .filebrowser-size {
   flex-shrink: 0;
   color: var(--text-dim);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
-/* Git working-tree badges: tight colored chips (files) / dots (dirs). */
+/* ---- Row icons: crisp SVG-mask glyphs tinted per kind/extension.
+   Pure-CSS masks keep the CSP clean (img-src already allows data:). ---- */
+.fb-icon {
+  position: relative;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  --fb-icon-color: var(--text-dim);
+}
+.fb-icon::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-color: var(--fb-icon-color);
+  -webkit-mask: var(--fb-icon-svg) center / contain no-repeat;
+  mask: var(--fb-icon-svg) center / contain no-repeat;
+}
+/* Folders: closed = accent-tinted; open = full accent, to read as "active". */
+.fb-icon-dir {
+  --fb-icon-svg: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M1.75 4.2A1.75 1.75 0 0 1 3.5 2.45h2.7l1.3 1.5h4.5a1.75 1.75 0 0 1 1.75 1.75v6.15a1.75 1.75 0 0 1-1.75 1.75h-8.5a1.75 1.75 0 0 1-1.75-1.75Z'/></svg>");
+  --fb-icon-color: color-mix(in srgb, var(--accent) 65%, var(--text-dim));
+}
+.fb-icon-dir-open {
+  --fb-icon-svg: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M3.6 7.1h11c.42 0 .7.42.53.8l-1.6 3.8a1.1 1.1 0 0 1-1.02.7H2.6a1.1 1.1 0 0 1-1.06-1.4l1.1-2.7c.2-.5.68-.8.96-.8Z' fill-rule='evenodd'/><path d='M1.75 4.2A1.75 1.75 0 0 1 3.5 2.45h2.7l1.3 1.5h4.5a1.75 1.75 0 0 1 1.75 1.75v1.9H3.2Z'/></svg>");
+  --fb-icon-color: var(--accent);
+}
+/* Files: page with folded corner; extension classes only re-tint it. */
+.fb-icon-file {
+  --fb-icon-svg: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path fill-rule='evenodd' d='M4.75 1.75h4.15l3.35 3.35V14a.75.75 0 0 1-.75.75H4.75A.75.75 0 0 1 4 14V2.5a.75.75 0 0 1 .75-.75ZM9 2.6v2.7h2.7L9 2.6Z'/></svg>");
+}
+.fb-ext-ts        { --fb-icon-color: #4b8bbf; }
+.fb-ext-js        { --fb-icon-color: #d6c65a; }
+.fb-ext-css       { --fb-icon-color: #a074ff; }
+.fb-ext-html      { --fb-icon-color: #e36b52; }
+.fb-ext-markdown  { --fb-icon-color: #6cb6ff; }
+.fb-ext-config    { --fb-icon-color: #8b949e; }
+.fb-ext-py        { --fb-icon-color: #7ee787; }
+.fb-ext-rs        { --fb-icon-color: #ffa657; }
+.fb-ext-go        { --fb-icon-color: #58d0d0; }
+.fb-ext-script    { --fb-icon-color: #d2a6ff; }
+.fb-ext-image     { --fb-icon-color: #f778ba; }
+.fb-ext-doc       { --fb-icon-color: #75beff; }
+.fb-ext-archive   { --fb-icon-color: #d29840; }
+/* Directory loading state: pulse the glyph instead of an emoji. */
+.fb-icon.is-loading::before { animation: fb-icon-pulse 1s ease-in-out infinite; }
+@keyframes fb-icon-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+/* Git working-tree badges: soft translucent chips (files) / dots (dirs). */
 .fb-git-tag {
   flex-shrink: 0;
   font-size: 9px;
-  line-height: 1.1;
-  padding: 1px 4px;
+  line-height: 1.4;
+  padding: 0 4px;
   border-radius: 3px;
   border: 1px solid currentColor;
+  background: color-mix(in srgb, currentColor 12%, transparent);
 }
 .fb-git-dot {
   flex-shrink: 0;
@@ -3725,6 +3789,7 @@ label.field-label[for="model-select"]     { width: 58px; }
   color: var(--danger);
   padding: 4px 2px;
 }
+.filebrowser-toast.is-ok { color: var(--ok); }
 
 /* =========================================================
    Ambient sci-fi FX layer (canvas particles + CSS grid/vignette)
@@ -5873,8 +5938,13 @@ html[data-theme='matcha'] .preview-doc-viewer {
    canvases); text/markdown children must FILL the box instead. With the
    inherited centering the search row and the gutter/content body
    shrink-wrap to fit-content and float in the middle of the stage, so
-   long lines overflow invisibly and the text appears "missing". */
-.preview-text-viewer { display: flex; flex-direction: column; padding: 0; overflow: hidden; max-height: none; align-items: stretch; justify-content: flex-start; }
+   long lines overflow invisibly and the text appears "missing".
+   The viewer is a fixed-height box here (100% of the dock stage / 80vh in
+   the overlay), so it must SCROLL internally — `overflow: auto` is what
+   lets the full markdown / text be reached instead of being clipped. In
+   the inline chat card the viewer is `height:auto` (content-hugging), so
+   `auto` is a no-op there. */
+.preview-text-viewer { display: flex; flex-direction: column; padding: 0; overflow: auto; max-height: none; align-items: stretch; justify-content: flex-start; }
 .preview-text-search {
   display: flex;
   align-items: center;

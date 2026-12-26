@@ -24,8 +24,8 @@ import { app, BrowserWindow, ipcMain, protocol } from 'electron';
 protocol.registerSchemesAsPrivileged([
   { scheme: 'nexus-preview', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
 ]);
-import { stat } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { stat, realpath } from 'node:fs/promises';
+import { basename, join, sep } from 'node:path';
 import { CHANNELS } from '../ipc/channels.js';
 import {
   classify,
@@ -147,6 +147,56 @@ export function setPreviewCwd(cwd: string): void {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Project-relative path resolution
+// ---------------------------------------------------------------------------
+// The core's tool results / markdown image refs frequently point at files by a
+// PROJECT-RELATIVE name (a bare `report.md`, `src/a.ts`, `sub\dir\b.md`). Such
+// a path cannot be stat'ed on its own — it only means something joined onto the
+// active project directory. The preview surfaces receive those relative paths,
+// so every preview entry point resolves them against the known project dir(s)
+// BEFORE the realpath / containment check. We try the last explicitly-set cwd
+// first, then each live allowed root (open session cwds, saved cwd, …) and keep
+// the first base that actually contains the file on disk. Absolute input
+// passes through unchanged, so canonical paths behave exactly as before.
+
+/** True when `p` already looks absolute (drive, UNC, POSIX root, or ~). */
+export function looksAbsolutePath(p: string): boolean {
+  if (/^[A-Za-z]:[\\/]/.test(p)) return true;            // C:\... / C:/...
+  if (p.startsWith('\\\\') || p.startsWith('//')) return true; // UNC share
+  if (p.startsWith('/')) return true;                    // POSIX root
+  if (p === '~' || p.startsWith('~/') || p.startsWith('~\\')) return true; // home
+  return false;
+}
+
+/**
+ * Resolve a path that may be project-relative. Relative input (bare filename,
+ * `src/a.ts`, `sub\dir\b.md`) is joined onto the known project directories and
+ * the first base that actually contains the file on disk wins. Absolute input
+ * is returned verbatim. The result is always a non-empty string; when no base
+ * contains the file it falls back to a stable join onto the first base so the
+ * caller's realpath/containment check reports a clear "invalid path".
+ */
+export async function resolvePreviewPath(raw: string): Promise<string> {
+  if (!raw || looksAbsolutePath(raw)) return raw;
+  // Strip a leading `./` so join() never yields `proj/./x`.
+  const rel = raw.replace(/^\.([\\/])/, '');
+  const bases: string[] = [];
+  if (previewCwd) bases.push(previewCwd);
+  try {
+    const roots = await ctx()?.getAllowedRoots?.();
+    if (roots) for (const r of roots) if (!bases.includes(r)) bases.push(r);
+  } catch { /* live roots unavailable */ }
+  if (!bases.length) bases.push(process.cwd());
+  for (const base of bases) {
+    const candidate = base.endsWith(sep) || base.endsWith('/') ? base + rel : join(base, rel);
+    try { await realpath(candidate); return candidate; } catch { /* try the next base */ }
+  }
+  // No base contains the file: a deterministic join keeps the error message
+  // meaningful instead of an empty string.
+  return join(bases[0], rel);
+}
+
 // ── Dynamic preview roots (user-reached directories) ───────────────────────
 // The static root list (project cwds, ~/.nexus, tmp, launch cwd) misses the
 // case this product keeps hitting: the user attaches a source file from some
@@ -177,8 +227,11 @@ export async function addPreviewRoots(input: unknown): Promise<number> {
       ? (input as { paths: unknown[] }).paths
       : [];
   let added = 0;
-  for (const raw of arr) {
-    if (typeof raw !== 'string' || raw.length === 0 || raw.length > 4096) continue;
+  for (const item of arr) {
+    if (typeof item !== 'string' || item.length === 0 || item.length > 4096) continue;
+    // Project-relative input (bare filename / `src/x.ts`) is joined onto the
+    // active project dir so user-reached directories register correctly.
+    const raw = await resolvePreviewPath(item);
     // Absolute paths only: Windows drive, UNC, or POSIX root.
     if (!(/^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith('\\\\') || raw.startsWith('/'))) continue;
     let dir: string;
@@ -392,12 +445,14 @@ export function installPreviewHandlers(): void {
     if (!p || typeof p.path !== 'string' || p.path.length > 4096) {
       return { ok: false, error: 'missing path' };
     }
+    // Project-relative input (a bare filename / `src/x.ts`) is joined onto the
+    // active project dir so conversation-referenced files preview directly.
+    const target = await resolvePreviewPath(p.path);
     // Use realpath from node:fs/promises directly here; it stays consistent with
     // the entry stored during allocation.
     let real: string;
     try {
-      const { realpath } = await import('node:fs/promises');
-      real = await realpath(p.path);
+      real = await realpath(target);
     } catch { return { ok: false, error: 'invalid path' }; }
     const ext = real.toLowerCase().slice(real.lastIndexOf('.'));
     if (DANGEROUS_EXT.has(ext)) return { ok: false, error: `executable not allowed: ${ext}` };
@@ -417,6 +472,10 @@ export function installPreviewHandlers(): void {
       mime: mimeForPath(real),
       size: st.size,
       name: real.split(/[\\/]/).pop() ?? '',
+      // Resolved absolute path: relative input (project-relative `src/x.ts`)
+      // comes back absolute so the renderer's external-open / reveal fallbacks
+      // — which require an absolute path — keep working.
+      path: real,
     };
   });
 

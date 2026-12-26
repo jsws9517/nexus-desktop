@@ -244,7 +244,7 @@ const api = {
   // P0 preview subsystem (main-process owned).
   previewOpen: (path: string) =>
     ipcRenderer.invoke('nexus:previewOpen', { path }) as Promise<{
-      ok: boolean; token?: string; url?: string; kind?: string; mime?: string; size?: number; name?: string; error?: string;
+      ok: boolean; token?: string; url?: string; kind?: string; mime?: string; size?: number; name?: string; path?: string; error?: string;
     }>,
   previewClose: (token: string) =>
     ipcRenderer.invoke('nexus:previewClose', { token }) as Promise<{ ok: boolean; error?: string }>,
