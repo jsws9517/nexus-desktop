@@ -54,7 +54,11 @@ class FakeEl {
     this.children = [];
     this._listeners = {};
     this.dataset = {};
-    this.style = {};
+    this.style = {
+      setProperty(key, value) { this[key] = String(value); },
+      removeProperty(key) { const prev = this[key] ?? ''; delete this[key]; return prev; },
+      getPropertyValue(key) { return this[key] ?? ''; },
+    };
     this.scrollTop = 0;
     this._className = '';
     this.classList = new FakeClassList(this);
