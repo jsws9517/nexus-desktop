@@ -124,7 +124,21 @@ globalThis.document = {
   },
 };
 
-const { mountFileBrowser, FILE_DRAG_MIME } = await import(pathToFileURL(join(dist, 'renderer', 'components', 'FileBrowser.js')));
+const rawFb = await import(pathToFileURL(join(dist, 'renderer', 'components', 'FileBrowser.js')));
+const FILE_DRAG_MIME = rawFb.FILE_DRAG_MIME;
+// Track every mounted instance so afterEach can dispose it. The component
+// schedules real timers (3s live-poll interval, idle/git debounce, toasts);
+// if a test forgets to dispose, those open handles keep the `node --test`
+// process alive and the whole regression gate hangs until its job timeout.
+const mountedFb = [];
+function mountFileBrowser(container, ctx, opts) {
+  const handle = rawFb.mountFileBrowser(container, ctx, opts);
+  mountedFb.push(handle);
+  return handle;
+}
+test.afterEach(() => {
+  for (const h of mountedFb.splice(0)) { try { h.dispose?.(); } catch { /* already disposed */ } }
+});
 
 function findEls(root, { cls, text } = {}) {
   const out = [];
