@@ -201,7 +201,7 @@ const DESKTOP_ROUTING: Record<string, ToolRouting> = {
   'bi.chart': { group: 'data', readOnly: true, keywords: ['chart', '图表', '画图', '可视化', 'visualization', 'plot', '柱状图', '饼图'] },
 
   // T7 office write family
-  'docx.write': { group: 'data', keywords: ['写word', '生成word', '写文档', '导出文档', 'word文档', 'docx', '写报告', '生成报告', 'office.write'] },
+  'docx.write': { group: 'data', keywords: ['写word', '生成word', '写文档', '导出文档', 'word文档', 'docx', '写报告', '生成报告', 'office.write', 'doc文档', '写doc', '写入doc', '生成doc', '文档编写', '编写文档', '生成文档', '制作文档', '转docx', 'md转doc', 'md转word', 'markdown转', '出报告'] },
   'pptx.write': {
     group: 'data',
     keywords: [
@@ -223,7 +223,7 @@ const DESKTOP_ROUTING: Record<string, ToolRouting> = {
 
   // T7 office read family (doc-extract extractor; closes the "no docx reader"
   // gap that made unattended office automations dead-end on Gate D/E)
-  'docx.read': { group: 'data', readOnly: true, keywords: ['读word', '读文档', '读取word', '读docx', '提取word', 'word文档', 'docx', '读报告', 'office.read'] },
+  'docx.read': { group: 'data', readOnly: true, keywords: ['读word', '读文档', '读取word', '读docx', '提取word', 'word文档', 'docx', '读报告', 'office.read', '读doc', '读取doc', '读取md', '读md', '提取文档', '解析文档', '解析md', 'doc文档'] },
   'office.read': { group: 'data', readOnly: true, keywords: ['读pdf', '读ppt', '读office', '读取pdf', '读取ppt', '提取文本', '提取文字', 'pptx', 'pdf读取', 'office.read'] },
 
   // one-time attachment RAG (per-session store, desktop)

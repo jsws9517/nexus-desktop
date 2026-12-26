@@ -261,6 +261,69 @@ export const AUTOMATION_OFFICE_PINS: ReadonlySet<string> = new Set([
   'sheet.write',
 ]);
 
+/**
+ * Office write+read families pinned when an interactive round shows a
+ * document-authoring intent.
+ *
+ * `AUTOMATION_OFFICE_PINS` above only fires on headless automation runs
+ * (`setAutomationProfile`). Interactive desktop sessions never pin the office
+ * tools, so a CJK prompt like "帮我测试doc文档编写生成能力" / "验证读取md+写入doc"
+ * can miss the writer on the routing-keyword + bigram channels and the model
+ * falls back to pandoc / hand-rolled scripts. This set is the interactive
+ * analogue: when `hasDocAuthoringIntent` fires, these names are added to the
+ * round's `force`, which both keeps them AND pins them against the MAX_KEPT
+ * cap (see `selectTools` — `force` names survive the cap, keyword hits do not).
+ *
+ * Writers first (the thing the user actually wants to call); readers ride
+ * along so md→doc / report-verification flows have the reader too. Keep in
+ * sync with the routing keywords on the office write/read families in
+ * src/tools/routing.ts.
+ */
+export const OFFICE_AUTHORING_PINS: ReadonlySet<string> = new Set([
+  // office write
+  'docx.write',
+  'pptx.write',
+  'pdf.write',
+  // office read
+  'docx.read',
+  'office.read',
+]);
+
+/**
+ * Does the round's input signal an office-document authoring intent (any
+ * language)? Keyed on the prompt's own wording so it applies to interactive
+ * sessions where `AUTOMATION_OFFICE_PINS` is not in force.
+ *
+ * Deliberately narrow: an authoring verb / conversion phrase applied to a
+ * doc/word/ppt/pdf object. A bare noun mention ("看看这个文档") does NOT fire —
+ * only an authoring goal. Closes the exact gap that left `docx.write`
+ * invisible on "doc文档编写" / "写入doc" prompts.
+ *
+ * Precision guard (negative markers): a coding-agent prompt that names a
+ * code/meta-documentation target — a `readme`, `changelog`, `jsdoc`, a 注释
+ * (code comment) or 文档字符串 (docstring) — is NOT asking for an Office
+ * deliverable. Such a round must not pin the office family, because on a
+ * moderately loaded round the tail budget still has headroom above the
+ * `MAX_TAIL` floor, and a false-positive pin would shrink that headroom and
+ * evict a keyword-matched tool that actually belongs there. Negative dominates
+ * positive; if the round genuinely names `docx`/`word`, the routing-keyword
+ * channel in routing.ts still surfaces the writer — only the extra safety pin
+ * is withheld.
+ */
+export function hasDocAuthoringIntent(input: string): boolean {
+  const lower = (input ?? '').toLowerCase();
+  if (!lower) return false;
+  // Code/meta-documentation markers — the office writer is irrelevant here.
+  if (/readme|changelog|jsdoc|注释|文档字符串/.test(lower)) return false;
+  // Office spellings + CJK authoring verbs. The trailing bounded group
+  // (`写/生成/制作/出 + ≤6 chars + 报告|文档|word|docx`) catches the common
+  // "写一份季度总结报告" / "生成一份文档" shapes without firing on a bare
+  // noun mention ("看看这个文档" has no authoring verb within reach).
+  return /doc文档|写doc|写入doc|生成doc|转docx|转\s*doc|md\s*转|markdown\s*转|文档编写|编写文档|写pdf|生成pdf|导出pdf|幻灯片|演示文稿|写ppt|生成ppt|读取md|读md|提取文档|解析文档|写\s*.{0,6}(报告|文档|word|docx)|生成\s*.{0,6}(报告|文档|word|docx)|出\s*.{0,6}(报告|文档)|制作\s*.{0,6}(报告|文档|word|docx)/.test(
+    lower,
+  );
+}
+
 export interface ScoreOptions {
   /** Raw user input for this round (already includes any mid-turn steer). */
   input: string;

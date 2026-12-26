@@ -974,3 +974,86 @@ test('B-2 a job-status prompt still ranks bg_job first', () => {
   });
   assert.equal(names(out)[0], 'bg_job');
 });
+
+// ---------------------------------------------------------------------------
+// Office authoring intent (A + B): a doc/word/report authoring prompt must
+// surface the office write+read family instead of the model falling back to
+// pandoc / hand-rolled scripts.
+//
+//   A (routing.ts): the CJK "doc文档" / "写入doc" / "md转doc" shapes now hit
+//      docx.write / docx.read keywords, so the keyword channel is no longer
+//      structurally blind to them.
+//   B (tool-relevance.ts + service.ts): hasDocAuthoringIntent → force-pin the
+//      office families (OFFICE_AUTHORING_PINS) so they survive the MAX_KEPT
+//      cap on interactive rounds (AUTOMATION_OFFICE_PINS only covers headless).
+// ---------------------------------------------------------------------------
+const { OFFICE_AUTHORING_PINS, hasDocAuthoringIntent } = await import(
+  pathToFileURL(join(dist, 'tools', 'tool-relevance.js'))
+);
+
+test('doc-authoring intent detector fires on authoring phrasings, not bare nouns', () => {
+  for (const p of [
+    '帮我测试doc文档编写生成能力',
+    '验证读取md+写入doc',
+    '帮我写一份季度总结报告',
+    '把这个 md 转 word 发我',
+  ]) {
+    assert.ok(hasDocAuthoringIntent(p), `must fire: "${p}"`);
+  }
+  for (const p of ['看看这个文档的代码实现', '帮我修一下登录 bug', 'git 提交一下']) {
+    assert.ok(!hasDocAuthoringIntent(p), `must NOT fire: "${p}"`);
+  }
+  // Code/meta-documentation markers: the office writer is irrelevant here —
+  // pinning it would only evict a keyword-matched tool on a loaded round.
+  for (const p of [
+    '写文档注释补充 readme',
+    '更新一下 README 和 changelog',
+    '给这个函数加注释',
+    '补一段 jsdoc 文档字符串',
+  ]) {
+    assert.ok(!hasDocAuthoringIntent(p), `negative marker must suppress the pin: "${p}"`);
+  }
+});
+
+test('OFFICE_AUTHORING_PINS covers the office write + read families', () => {
+  for (const n of ['docx.write', 'pptx.write', 'pdf.write', 'docx.read', 'office.read']) {
+    assert.ok(OFFICE_AUTHORING_PINS.has(n), `missing pin: ${n}`);
+  }
+});
+
+test('A: docx.write routing keywords widened for the incident CJK shapes', () => {
+  const w = TOOL_ROUTING['docx.write'].keywords;
+  for (const kw of ['doc文档', '写doc', '写入doc', '生成doc', '转docx', 'md转doc', 'md转word', 'markdown转', '出报告']) {
+    assert.ok(w.includes(kw), `docx.write should route on "${kw}"`);
+  }
+  const r = TOOL_ROUTING['docx.read'].keywords;
+  for (const kw of ['读doc', '读取doc', '读取md', '读md', '提取文档', '解析文档', '解析md']) {
+    assert.ok(r.includes(kw), `docx.read should route on "${kw}"`);
+  }
+});
+
+test('B: a doc-authoring prompt pins docx.write through a crowded pool (cap-safe)', () => {
+  // Mirror service.ts: an interactive round with authoring intent force-pins the
+  // office families, so even a MAX_KEPT-crowded pool keeps the writer.
+  const mcpStand = Array.from({ length: 30 }, (_, i) =>
+    def(`pyright_${i}`, { server: 'mcp:pyright', group: 'meta', keywords: ['python', '类型', '诊断'] }),
+  );
+  const pool = applyRouting([...BUILTIN_TOOLS, ...ALL_TOOL_DEFS, ...mcpStand]);
+  const prompt = '帮我测试doc文档编写生成能力，就拿刚生成的md文件做素材就行';
+  const force = hasDocAuthoringIntent(prompt) ? new Set(OFFICE_AUTHORING_PINS) : new Set();
+  assert.ok(force.has('docx.write'), 'intent must resolve to the office write pin');
+  const out = selectTools(pool, { input: prompt, used: new Set(), force });
+  assert.ok(
+    out.some((t) => t.name === 'docx.write'),
+    'docx.write must survive a crowded pool when the authoring intent force-pins it',
+  );
+});
+
+test('a non-doc prompt does not drag docx.write in (regression guard)', () => {
+  const mcpStand = Array.from({ length: 30 }, (_, i) =>
+    def(`pyright_${i}`, { server: 'mcp:pyright', group: 'meta', keywords: ['python', '类型', '诊断'] }),
+  );
+  const pool = applyRouting([...BUILTIN_TOOLS, ...ALL_TOOL_DEFS, ...mcpStand]);
+  const out = selectTools(pool, { input: 'git 提交一下', used: new Set() });
+  assert.equal(out.some((t) => t.name === 'docx.write'), false);
+});

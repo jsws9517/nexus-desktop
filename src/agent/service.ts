@@ -70,6 +70,8 @@ import {
   skillToolNames,
   ToolRefreshQueue,
   AUTOMATION_OFFICE_PINS,
+  OFFICE_AUTHORING_PINS,
+  hasDocAuthoringIntent,
   parseSubagentFailureKind,
   subagentFailureKey,
   formatSubagentSteer,
@@ -1234,6 +1236,14 @@ export class AgentService {
       // regardless of keyword/similarity scoring (see AUTOMATION_OFFICE_PINS).
       if (this.automationProfile) {
         for (const name of AUTOMATION_OFFICE_PINS) force.add(name);
+      } else if (hasDocAuthoringIntent(input ?? '')) {
+        // Interactive document-authoring intent: when this round's own wording
+        // signals "write/convert a doc/word/report", pin the office write+read
+        // families so the MAX_KEPT cap can't drop the writer. This fills the
+        // interactive gap that AUTOMATION_OFFICE_PINS (headless-only) left open
+        // — the "model never saw docx.write, fell back to pandoc / hand-rolled
+        // scripts" incident.
+        for (const name of OFFICE_AUTHORING_PINS) force.add(name);
       }
       const selected = selectTools(candidates, {
         input: input ?? '',
