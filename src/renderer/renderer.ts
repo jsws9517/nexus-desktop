@@ -46,6 +46,13 @@ import { AtMentionController } from './at-mention.js';
 import { SlashMenuController, SLASH_COMMANDS, slashCommandsFor } from './slash-menu.js';
 import { VoiceInputController, type VoiceTranscribeResult } from './voice-input.js';
 import { hydrateIcons, iconEl, type IconName } from './icons.js';
+import {
+  applyNoiseFilter,
+  isNoiseEvent,
+  loadNoiseFilter,
+  markNoise,
+  saveNoiseFilter,
+} from './message-filter.js';
 
 interface SessionInfo {
   id: string;
@@ -821,6 +828,8 @@ interface TabInfo {
 const $ = <T extends HTMLElement>(sel: string): T => document.querySelector(sel) as T;
 
 const messagesEl = $('#messages');
+const noiseFilterEl = $('#noise-filter') as HTMLLabelElement;
+const noiseFilterChk = $('#chk-noise-filter') as HTMLInputElement;
 const chatEmptyEl = $('#chat-empty');
 const inputEl = $('#input') as HTMLTextAreaElement;
 const sendBtn = $('#btn-send');
@@ -2104,15 +2113,36 @@ themeSelect.addEventListener('change', () => {
 // Worker-block detection now uses the shared single-source markers
 // (src/shared/constants.ts); the definition here was removed to avoid drift.
 
-function addSystem(text: string): void {
+/** ON: hide non-essential harness / notify lines. OFF: show the full transcript.
+ *  Applied as a CSS class on #messages so toggling never disturbs live streams
+ *  or history reloads, and hidden lines reappear immediately when switched off. */
+function setNoiseFilter(enabled: boolean, persist = true): void {
+  noiseFilterChk.checked = enabled;
+  noiseFilterEl.classList.toggle('active', enabled);
+  applyNoiseFilter(messagesEl, enabled);
+  if (persist) saveNoiseFilter(enabled);
+}
+setNoiseFilter(loadNoiseFilter(), false);
+noiseFilterChk.addEventListener('change', () => setNoiseFilter(noiseFilterChk.checked));
+
+/** Add a system line, optionally tagged as non-essential noise so the switch
+ *  can hide it while leaving actionable / safety notices visible. */
+function addSystem(text: string, level: 'essential' | 'noise' = 'essential'): void {
   const wrap = document.createElement('div');
   wrap.className = 'msg system';
+  if (level === 'noise') markNoise(wrap);
   const bubble = document.createElement('div');
   bubble.className = 'bubble';
   bubble.textContent = text;
   wrap.appendChild(bubble);
   messagesEl.appendChild(wrap);
   scrollToBottom();
+}
+
+/** System line driven by an agent event: the noise policy lives in
+ *  message-filter.ts so event classification stays in one place. */
+function addEventSystem(type: AgentEvent['type'], text: string): void {
+  addSystem(text, isNoiseEvent(type) ? 'noise' : 'essential');
 }
 
 /**
@@ -2865,7 +2895,7 @@ function handleEvent(event: AgentEvent): void {
       // plus a toast when the user has scrolled away. A notice from ANOTHER
       // tab's worker carries that tab's sessionId and is skipped here.
       if (event.sessionId && event.sessionId !== currentSessionId) break;
-      addSystem(event.message);
+      addEventSystem('context_long_session', event.message);
       showToast(event.message, 'warning', 6000);
       break;
     }
@@ -2922,6 +2952,7 @@ function handleEvent(event: AgentEvent): void {
             getUiLang() === 'zh-CN'
               ? `↻ 检测到未完成的运行（${formatRunAge(event.ageMs)}中断），正在自动续跑。`
               : `↻ Detected an unfinished run (interrupted ${formatRunAge(event.ageMs)}) — resuming automatically.`,
+            'noise',
           );
         } else {
           addRunRecoveryNotice(event.sessionId, event);
@@ -3131,6 +3162,7 @@ function handleEvent(event: AgentEvent): void {
       // `aborting: true` means the turn was already aborted (loop signal).
       const wrap = document.createElement('div');
       wrap.className = 'msg thinking-stall';
+      markNoise(wrap);
       const bubble = document.createElement('div');
       bubble.className = 'bubble';
       const title = document.createElement('div');
@@ -3342,7 +3374,7 @@ function handleEvent(event: AgentEvent): void {
           : getUiLang() === 'zh-CN'
             ? `⏸ 已到本段回合上限（${event.cycle}/${event.maxCycles} 段）。工作已保存，发送新消息即可继续。`
             : `⏸ Cycle turn cap reached (segment ${event.cycle}/${event.maxCycles}). Work is saved — send a new message to continue.`;
-      addSystem(text);
+      addEventSystem('run_checkpoint', text);
       break;
     }
     case 'repetition_stall': {
@@ -3350,7 +3382,8 @@ function handleEvent(event: AgentEvent): void {
       // the first time it injects a corrective steer and the turn continues;
       // only a second storm with no progress stops the turn.
       const zh = getUiLang() === 'zh-CN';
-      addSystem(
+      addEventSystem(
+        'repetition_stall',
         (event.recovering
           ? zh
             ? `↻ 检测到 ${event.kind} 重复 ${event.repeatCount} 次，已注入纠偏提示后继续（不中止本轮）。`
@@ -3365,7 +3398,8 @@ function handleEvent(event: AgentEvent): void {
     case 'guard_recover': {
       // Recover-first: a guard tripped and we steered instead of killing the
       // turn. Shown so the reason for the extra step is visible.
-      addSystem(
+      addEventSystem(
+        'guard_recover',
         getUiLang() === 'zh-CN'
           ? `↻ 检测到「${event.reason}」，已注入纠偏提示并继续（第 ${event.attempt} 次）。`
           : `↻ Guard tripped (${event.reason}) — injected a corrective steer and continued (attempt ${event.attempt}).`,
@@ -3373,7 +3407,8 @@ function handleEvent(event: AgentEvent): void {
       break;
     }
     case 'auto_resume': {
-      addSystem(
+      addEventSystem(
+        'auto_resume',
         getUiLang() === 'zh-CN'
           ? `↻ 本轮暂停后可恢复：自动续跑 ${event.attempt}/${event.maxAttempts}（原因：${event.reason}）。已完成的工作保留。`
           : `↻ Resumable stop — auto-resuming ${event.attempt}/${event.maxAttempts} (reason: ${event.reason}). Work so far is kept.`,
@@ -3400,7 +3435,7 @@ function handleEvent(event: AgentEvent): void {
       const zh = getUiLang() === 'zh-CN';
       if (event.status === 'unclaimed') break;
       if (event.status === 'passed') {
-        if (event.claimed) addSystem(zh ? '✅ 本轮完成声明已由可复核证据支持。' : '✅ Completion claim backed by verifiable evidence.');
+        if (event.claimed) addSystem(zh ? '✅ 本轮完成声明已由可复核证据支持。' : '✅ Completion claim backed by verifiable evidence.', 'noise');
         break;
       }
       if (event.status === 'unverified') {
@@ -3442,7 +3477,7 @@ function handleEvent(event: AgentEvent): void {
       if (ev.length) parts.push((zh ? '证据：\n' : 'Evidence:\n') + ev.join('\n'));
       parts.push(zh ? '下一步：模型将按纠偏提示继续修正。' : 'Next: the model will continue with the correction hint.');
       if (event.aborted) parts.push(zh ? '（已中止本轮输出）' : '(this turn output was aborted)');
-      addSystem(parts.join('\n'));
+      addEventSystem('correction', parts.join('\n'));
       break;
     }
     case 'contract_verdict': {
@@ -3454,7 +3489,7 @@ function handleEvent(event: AgentEvent): void {
       ];
       if (failed.length) parts.push((zh ? '缺失/未通过：\n' : 'Missing/failed:\n') + failed.join('\n'));
       parts.push(zh ? '下一步：补齐上述交付物或给出可核验证据。' : 'Next: provide the missing deliverables or verifiable evidence.');
-      addSystem(parts.join('\n'));
+      addEventSystem('contract_verdict', parts.join('\n'));
       break;
     }
     case 'security_probe': {
@@ -3482,7 +3517,7 @@ function handleEvent(event: AgentEvent): void {
       parts.push(exhausted
         ? (zh ? '结果：已达拦截上限，本次放行（请人工确认结果）。' : 'Result: gate limit reached; released this time (please verify manually).')
         : (zh ? '下一步：补齐证据/交付物后再声明完成。' : 'Next: provide evidence/deliverables before claiming completion.'));
-      addSystem(parts.join('\n'));
+      addEventSystem('completion_gate', parts.join('\n'));
       break;
     }
     case 'decision_request': {
@@ -3519,7 +3554,8 @@ function handleEvent(event: AgentEvent): void {
     }
     case 'spin_break': {
       const zh = getUiLang() === 'zh-CN';
-      addSystem(
+      addEventSystem(
+        'spin_break',
         zh
           ? `⏱ 会话级空转熔断（${event.kind} / ${event.severity}）：已停止继续试错。`
           : `⏱ Session-level spin brake (${event.kind} / ${event.severity}): stopped further trial-and-error.`,
@@ -3528,7 +3564,8 @@ function handleEvent(event: AgentEvent): void {
     }
     case 'wake_skipped': {
       const zh = getUiLang() === 'zh-CN';
-      addSystem(
+      addEventSystem(
+        'wake_skipped',
         zh
           ? `⏸ 后台任务已结束，但上一轮结论未被验证，自动续跑已跳过：${event.reason}`
           : `⏸ Background job finished, but the previous turn was unverified — auto-continue skipped: ${event.reason}`,
@@ -3540,7 +3577,8 @@ function handleEvent(event: AgentEvent): void {
       const jobId = String(event.jobId ?? '');
       const route = String(event.route ?? 'unknown');
       const detail = String(event.detail ?? '');
-      addSystem(
+      addEventSystem(
+        'job_notification',
         zh
           ? `✅ 后台任务 ${jobId} 已推送至 ${route}${detail ? ` (${detail})` : ''}`
           : `✅ Background job ${jobId} pushed to ${route}${detail ? ` (${detail})` : ''}`,
@@ -3551,7 +3589,8 @@ function handleEvent(event: AgentEvent): void {
       const zh = getUiLang() === 'zh-CN';
       const jobId = String(event.jobId ?? '');
       const reason = String(event.reason ?? 'no usable route');
-      addSystem(
+      addEventSystem(
+        'job_notification_unavailable',
         zh
           ? `⚠️ 后台任务 ${jobId} 通知渠道不可用：${reason}`
           : `⚠️ Background job ${jobId} notification unavailable: ${reason}`,
@@ -3565,7 +3604,8 @@ function handleEvent(event: AgentEvent): void {
       const zh = getUiLang() === 'zh-CN';
       const jobId = String(event.jobId ?? '');
       const reason = String(event.reason ?? '');
-      addSystem(
+      addEventSystem(
+        'job_notification_suppressed',
         zh
           ? `ℹ️ 后台任务 ${jobId} 未推送外部通知（仅在会话内提示）：${reason || '已静默'}`
           : `ℹ️ Background job ${jobId} not pushed externally (in-session notice only): ${reason || 'suppressed'}`,
@@ -3574,7 +3614,7 @@ function handleEvent(event: AgentEvent): void {
     }
     case 'contract_manifest_error': {
       const zh = getUiLang() === 'zh-CN';
-      addSystem(zh ? `⚠️ 检查清单无法解析：${event.error}` : `⚠️ Check manifest unreadable: ${event.error}`);
+      addEventSystem('contract_manifest_error', zh ? `⚠️ 检查清单无法解析：${event.error}` : `⚠️ Check manifest unreadable: ${event.error}`);
       break;
     }
     case 'steer_applied': {
@@ -3583,7 +3623,7 @@ function handleEvent(event: AgentEvent): void {
       const removed = outbox.applySteer(currentSessionId, event.texts);
       if (removed.length > 0) {
         finalizeSteerBubbles(removed);
-        addSystem(t('steerCommitted', { n: removed.length }));
+        addEventSystem('steer_applied', t('steerCommitted', { n: removed.length }));
       }
       syncSchedulerMirrors();
       refreshQueuedStatus();
@@ -6037,6 +6077,7 @@ function renderCompressNotice(strategy: 'summarizing' | 'truncating' | 'snapshot
         : t('compressNoticeSnapshot', { round });
   const wrap = document.createElement('div');
   wrap.className = 'msg system compress-notice';
+  markNoise(wrap);
   const bubble = document.createElement('div');
   bubble.className = 'bubble';
   bubble.textContent = text;

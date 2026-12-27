@@ -120,10 +120,17 @@
 
       <main id="chat-panel" role="main" data-i18n-aria-label="chatPanelAria" aria-label="聊天面板">
         <div id="tab-bar" class="tab-bar" role="tablist" data-i18n-aria-label="sessionTabsAria" aria-label="会话标签页"></div>
-        <button id="btn-freeze" class="freeze-btn hidden" data-i18n-title="freeze" title="Ctrl+.">
-          <span class="icon-slot" data-icon="snowflake"></span>
-          <span class="btn-label" data-i18n="freeze">冻结视图</span>
-        </button>
+        <div id="chat-view-controls" class="chat-view-controls">
+          <label id="noise-filter" class="noise-filter active" data-i18n-title="noiseFilterTitle" title="隐藏非必需通知；关闭后查看全量消息">
+            <input id="chk-noise-filter" type="checkbox" checked data-i18n-aria-label="noiseFilter" aria-label="精简通知" />
+            <span class="noise-filter-track" aria-hidden="true"></span>
+            <span class="noise-filter-label" data-i18n="noiseFilter">精简通知</span>
+          </label>
+          <button id="btn-freeze" class="freeze-btn hidden" data-i18n-title="freeze" title="Ctrl+.">
+            <span class="icon-slot" data-icon="snowflake"></span>
+            <span class="btn-label" data-i18n="freeze">冻结视图</span>
+          </button>
+        </div>
         <div id="chat-empty" class="chat-empty hidden" data-i18n="chatEmptyHint">点击「＋ 新建」或输入 /new 开始新会话，也可以直接输入第一条消息</div>
         <div id="session-opening" class="session-opening hidden" role="status" aria-live="polite">
           <span class="session-opening-spinner" aria-hidden="true"></span>
