@@ -48,10 +48,12 @@ import { VoiceInputController, type VoiceTranscribeResult } from './voice-input.
 import { hydrateIcons, iconEl, type IconName } from './icons.js';
 import {
   applyNoiseFilter,
+  isHarnessPromptText,
   isNoiseEvent,
   loadNoiseFilter,
   markNoise,
   saveNoiseFilter,
+  splitHarnessCorrections,
 } from './message-filter.js';
 
 interface SessionInfo {
@@ -2293,6 +2295,8 @@ interface AddUserOpts {
   actions?: boolean;
   /** Small caption under the bubble (e.g. the mid-turn follow-up tag). */
   tag?: string;
+  /** Harness-synthesized prompt: hidden while the chat noise filter is ON. */
+  noise?: boolean;
 }
 
 function appendUserActions(wrap: HTMLElement, text: string): void {
@@ -2320,6 +2324,7 @@ function addUser(text: string, mid?: number, opts?: AddUserOpts): void {
   const userIndex = userMessageSeq++;
   const wrap = document.createElement('div');
   wrap.className = 'msg user';
+  if (opts?.noise) markNoise(wrap);
   wrap.dataset.userIndex = String(userIndex);
   if (mid != null) wrap.dataset.mid = String(mid);
   if (opts?.pendingId) wrap.dataset.pendingId = opts.pendingId;
@@ -4607,11 +4612,31 @@ function parseToolCalls(json: string | undefined): ToolCallInfo[] {
 function renderHistoryRow(m: StoredMsg, toolCallInfoMap?: Map<string, ToolCallInfo>): void {
   if (m.role === 'user') {
     const raw = String(m.content ?? '');
+    // Harness-synthesized user rows (bg-job wake, auto-continue/recovery,
+    // checkpoints, raw corrections) are never authored by the user — tag them
+    // as noise so the switch can hide them without touching real messages.
+    if (isHarnessPromptText(raw)) {
+      addUser(raw, m.id, { noise: true });
+      return;
+    }
     // A persisted mid-turn follow-up is wrapped in <user_steer>. Show the
     // speaker's original text plus a tag instead of leaking the raw XML.
+    // Harness corrections share that wrapper; keep them out of the human
+    // bubble (and behind the noise filter) while preserving mixed user text.
     const steered = parseUserSteerBlock(raw);
-    if (steered !== null) addUser(steered, m.id, { tag: t('steerHistoryTag') });
-    else addUser(raw, m.id);
+    if (steered !== null) {
+      const { userText, corrections } = splitHarnessCorrections(steered);
+      if (corrections.length === 0) {
+        addUser(steered, m.id, { tag: t('steerHistoryTag') });
+      } else if (!userText) {
+        addUser(steered, m.id, { tag: t('steerHistoryTag'), noise: true });
+      } else {
+        addUser(userText, m.id, { tag: t('steerHistoryTag') });
+        for (const correction of corrections) addSystem(correction, 'noise');
+      }
+    } else {
+      addUser(raw, m.id);
+    }
   } else if (m.role === 'assistant') {
     if (m.thinking) addThinkingBlock(String(m.thinking));
     const toolCalls = parseToolCalls(m.toolCalls);

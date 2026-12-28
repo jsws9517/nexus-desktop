@@ -24,10 +24,12 @@ const {
   NOISE_CLASS,
   NOISE_EVENT_TYPES,
   applyNoiseFilter,
+  isHarnessPromptText,
   isNoiseEvent,
   loadNoiseFilter,
   markNoise,
   saveNoiseFilter,
+  splitHarnessCorrections,
 } = await import(pathToFileURL(join(ROOT, 'dist', 'renderer', 'message-filter.js')).href);
 const { STR } = await import(pathToFileURL(join(ROOT, 'dist', 'renderer', 'i18n.js')).href);
 
@@ -49,6 +51,45 @@ test('noise policy hides harness corrections and job notifications, not safety a
   ]) {
     assert.equal(isNoiseEvent(type), false, `${type} must stay visible`);
   }
+});
+
+test('synthetic harness user prompts are recognized as noise', () => {
+  for (const text of [
+    '[Background job wake] This turn was triggered automatically by a background job',
+    '【后台作业唤醒】本轮由后台作业自动触发，并非用户消息。',
+    '[harness] The previous cycle stopped:\nmodel stream stalled',
+    '[auto-continue 1/2] Your last reply was cut off by the provider output budget',
+    '[auto-recovery 1/1] Your previous attempt produced no visible answer',
+    '[Unattended Safety Guidance]\nThe safety gate auto-approves...',
+    '<harness_correction kind="repetition">\nThe same tool call repeated\n</harness_correction>',
+    '  \n[Background job wake] leading whitespace',
+  ]) {
+    assert.equal(isHarnessPromptText(text), true, `should be noise: ${text.slice(0, 40)}`);
+  }
+  for (const text of [
+    '帮我验证自动截图和反灌图片视觉理解',
+    '[Bash command output]\nThe user executed the command',
+    '<user_steer>\nThe user sent a follow-up while you were still working.\n\nreal follow-up\n</user_steer>',
+    '普通消息里引用 [harness] 或 <harness_correction>',
+  ]) {
+    assert.equal(isHarnessPromptText(text), false, `must stay visible: ${text.slice(0, 40)}`);
+  }
+});
+
+test('steer rows split real user text from merged harness corrections', () => {
+  const correction = '<harness_correction kind="loop_no_progress">\nretry plan\n</harness_correction>';
+  assert.deepEqual(splitHarnessCorrections('real user follow-up'), {
+    userText: 'real user follow-up',
+    corrections: [],
+  });
+  assert.deepEqual(splitHarnessCorrections(correction), {
+    userText: '',
+    corrections: [correction],
+  });
+  assert.deepEqual(splitHarnessCorrections(`real user follow-up\n\n${correction}`), {
+    userText: 'real user follow-up',
+    corrections: [correction],
+  });
 });
 
 test('switch defaults to ON and persists OFF/ON across loads', () => {
@@ -102,4 +143,10 @@ test('chat view exposes a bilingual switch that hides tagged lines via CSS', () 
   assert.match(renderer, /function addEventSystem\(type: AgentEvent\['type'\], text: string\)/);
   assert.match(renderer, /addEventSystem\(\s*'correction'/);
   assert.match(renderer, /addEventSystem\(\s*'job_notification'/);
+  // Persisted synthetic user rows (wake/checkpoint/harness correction) also
+  // carry the noise marker, so the switch hides them in history reloads too.
+  assert.match(renderer, /isHarnessPromptText\(raw\)/);
+  assert.match(renderer, /splitHarnessCorrections\(steered\)/);
+  assert.match(renderer, /addUser\(raw, m\.id, \{ noise: true \}\)/);
+  assert.match(renderer, /if \(opts\?\.noise\) markNoise\(wrap\)/);
 });

@@ -42,6 +42,36 @@ export function isNoiseEvent(type: string): boolean {
   return NOISE_EVENT_TYPES.has(type);
 }
 
+/** Synthetic user-role prompts the harness injects into the transcript:
+ *  background-job wakes, auto-continue/recovery nudges, unattended guidance,
+ *  harness checkpoints and raw correction blocks. They persist as `role=user`
+ *  rows, so event-only filtering never sees them. */
+const HARNESS_PROMPT_PREFIXES = [
+  '[Background job wake]',
+  '【后台作业唤醒】',
+  '[harness]',
+  '[auto-continue ',
+  '[auto-recovery ',
+  '[Unattended Safety Guidance]',
+  '<harness_correction',
+];
+
+export function isHarnessPromptText(raw: string): boolean {
+  const text = raw.trimStart();
+  return HARNESS_PROMPT_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+
+const HARNESS_CORRECTION_RE = /<harness_correction\b[\s\S]*?<\/harness_correction>/g;
+
+/** Split the body of a persisted `<user_steer>` row into what the user typed
+ *  and any `<harness_correction>` blocks merged into the same row. */
+export function splitHarnessCorrections(body: string): { userText: string; corrections: string[] } {
+  const corrections = body.match(HARNESS_CORRECTION_RE) ?? [];
+  if (corrections.length === 0) return { userText: body, corrections: [] };
+  const userText = body.replace(HARNESS_CORRECTION_RE, '').trim();
+  return { userText, corrections };
+}
+
 export function markNoise(el: HTMLElement): void {
   el.classList.add(NOISE_CLASS);
 }
