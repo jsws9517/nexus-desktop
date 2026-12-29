@@ -244,6 +244,19 @@ async function listDirectoryWithSizes(args: Record<string, unknown>): Promise<To
 }
 // ------------------------------------------------------ allowed directories
 
+/** Is this a real filesystem path argument (not a CLI flag)? */
+function isFilesystemArgPath(arg: string): boolean {
+  if (!arg || arg.startsWith('-')) return false;
+  // Windows drive (`C:\...`), UNC (`\\server\share`), or POSIX absolute path.
+  if (/^[A-Za-z]:[\\/]/.test(arg) || arg.startsWith('\\')) return true;
+  if (!arg.startsWith('/')) return false;
+  // cmd.exe switches (`/c`, `/k`, `/d`, `/s`, `/q`, `/a`, ...) start with `/`
+  // too — a `cmd /c npx ...` wrapper must not turn `/c` into `\c`, which
+  // reads as the C: drive root in the access-boundary report.
+  if (/^\/[A-Za-z](?::.*)?$/.test(arg)) return false;
+  return true;
+}
+
 function listAllowedDirectories(ctx?: ToolContext): ToolResult {
   const cfg = ctx?.getConfig?.();
   const allowedRoots = (cfg as { acp?: { allowedRoots?: string[] } })?.acp?.allowedRoots ?? [];
@@ -261,7 +274,7 @@ function listAllowedDirectories(ctx?: ToolContext): ToolResult {
   allowedRoots.forEach(push);
   fsServerArgs
     .map((a) => a.trim())
-    .filter((a) => /^[A-Za-z]:[\\/]/.test(a) || a.startsWith('\\') || a.startsWith('/'))
+    .filter(isFilesystemArgPath)
     .forEach(push);
 
   const home = process.env.USERPROFILE || process.env.HOME || '';

@@ -358,3 +358,27 @@ test('fs: tool-set completeness (the 3 documented built-ins)', () => {
   for (const n of expected) assert.ok(FILESYSTEM_TOOLS.has(n), `fs tool ${n}`);
   assert.equal(FILESYSTEM_TOOLS.size, 3);
 });
+
+test('fs: list_allowed_directories ignores cmd.exe switches when reading filesystem args', async () => {
+  const { normalize } = await import('node:path');
+  const ctx = {
+    getConfig: () => ({
+      acp: { allowedRoots: ['E:\\allowed'] },
+      mcpServers: {
+        filesystem: {
+          args: ['/c', 'npx', '-y', '@modelcontextprotocol/server-filesystem', 'D:\\work', '/tmp/data'],
+        },
+      },
+    }),
+  };
+  const r = await callFsTool('list_allowed_directories', {}, ctx);
+  const payload = JSON.parse(r.content);
+  // `/c` is cmd.exe's command switch, not the C: drive root (was reported as `\c`).
+  assert.ok(
+    !payload.configuredRoots.some((p) => /^\\*[A-Za-z]$/.test(p) || p.toLowerCase() === 'c:\\'),
+    `unexpected drive root in configuredRoots: ${JSON.stringify(payload.configuredRoots)}`,
+  );
+  assert.ok(payload.configuredRoots.includes(normalize('E:\\allowed')));
+  assert.ok(payload.configuredRoots.includes(normalize('D:\\work')));
+  assert.ok(payload.configuredRoots.includes(normalize('/tmp/data')));
+});
