@@ -55,6 +55,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: 'provider', aliases: ['providers'], usage: '/provider [switch] <name>', category: 'model', descKey: 'slashDescProvider' },
   { name: 'depth', usage: '/depth <level>', category: 'model', descKey: 'slashDescDepth' },
   { name: 'bypass', aliases: ['permissions', 'perm'], usage: '/bypass [basic|auto|unattended|prompt|off|status]', category: 'model', descKey: 'slashDescBypass' },
+  { name: 'paths', usage: '/paths [list | add [--global] <dir> | remove <dir> | reset]', category: 'model', descKey: 'slashDescPaths' },
   { name: 'billing', usage: '/billing [mode|long]', category: 'model', descKey: 'slashDescBilling' },
   // Tools
   { name: 'tools', usage: '/tools', category: 'tools', descKey: 'slashDescTools' },

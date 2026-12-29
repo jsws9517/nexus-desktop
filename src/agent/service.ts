@@ -1633,7 +1633,7 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
   private async installPermissionBridges(): Promise<void> {
     const agent = this.agent;
     if (!agent) return;
-    const { setPermissionPrompter } = await import('nexus-coder/dist/src/desktop-api.js');
+    const { setPermissionPrompter, setPermissionModeProvider } = await import('nexus-coder/dist/src/desktop-api.js');
     // prompt and basic are interactive: an out-of-scope path may surface a
     // path card. In basic this is what lets an `external_path: ask` rule be
     // approved in the UI (the CLI installs no gate, so it behaves the same).
@@ -1648,6 +1648,10 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         return mode === 'prompt' || mode === 'basic';
       },
     );
+    // Live mode source for core attachment exemptions (exact files attached by
+    // the user, auto/unattended non-sandbox only). Re-asserted after agent.init()
+    // so the ACP registration cannot replace it with a differently-scoped read.
+    setPermissionModeProvider(() => this.getActiveMode());
 
     // Audit gates (remember / user_info / dangerous commands) also need a UI
     // bridge; without it the worker falls back to a dead-stdin readline and the

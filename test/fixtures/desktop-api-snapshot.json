@@ -45,6 +45,7 @@
     "resolveBypassArg",
     "revalidateSymlinkGuard",
     "searchVault",
+    "setPermissionModeProvider",
     "setPermissionPrompter",
     "snapshotFromConfig"
   ]
