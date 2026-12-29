@@ -202,6 +202,12 @@ let sessionReadyPromise: Promise<unknown> | null = null;
 const SESSION_GATED_METHODS = new Set<WorkerMethod>([
   'chat', 'steer', 'regenerate', 'withdraw', 'prepareParentMemory',
 ]);
+/**
+ * Upper bound on how long a turn-producing RPC waits for the background
+ * session bind. Without this a wedged startSession left the renderer's
+ * chat() promise pending forever; fail loudly so the UI can recover.
+ */
+const SESSION_READY_WAIT_TIMEOUT_MS = 60_000;
 
 /**
  * P1: extractor packages used to be imported inside earlyInit, which put their
@@ -549,7 +555,23 @@ async function handleRequest(line: string | Record<string, unknown>): Promise<vo
   // message can never run against a half-bound context. Read-only methods
   // (getStatus/getMessages/...) stay ungated — they come from the DB/config.
   if (SESSION_GATED_METHODS.has(req.method as WorkerMethod) && sessionReadyPromise) {
-    await sessionReadyPromise.catch(() => {});
+    let gateTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        sessionReadyPromise.catch(() => {}),
+        new Promise((_, reject) => {
+          gateTimer = setTimeout(
+            () => reject(new Error(`Session still loading after ${SESSION_READY_WAIT_TIMEOUT_MS}ms; ${req.method} aborted`)),
+            SESSION_READY_WAIT_TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } catch (e) {
+      respondError(req.id, e);
+      return;
+    } finally {
+      if (gateTimer) clearTimeout(gateTimer);
+    }
   }
   const handler = HANDLERS[req.method as DispatchMethod];
   if (!handler) {

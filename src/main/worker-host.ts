@@ -63,7 +63,14 @@ interface ChildLike {
 export class WorkerHost {
   private handle: WorkerHandle | null = null;
   private rl: ReturnType<typeof createInterface> | null = null;
-  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private pending = new Map<
+    number,
+    {
+      resolve: (v: unknown) => void;
+      reject: (e: Error) => void;
+      timer?: ReturnType<typeof setTimeout>;
+    }
+  >();
   private nextId = 1;
   private stopping = false;
   private stopTimer: ReturnType<typeof setTimeout> | null = null;
@@ -104,7 +111,11 @@ export class WorkerHost {
     }
   }
 
-  request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
+  request<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+    opts?: { timeoutMs?: number },
+  ): Promise<T> {
     // A stopped/exited host can never answer: registering a pending entry here
     // would leave the promise unsettled FOREVER (failAllPending already ran, and
     // no second exit event is coming). This is the other half of the "app looks
@@ -117,15 +128,26 @@ export class WorkerHost {
     const payload = { id, method, ...(params ? { params } : {}) };
     diag(`request id=${id} method=${method}`);
     return new Promise<T>((resolve, reject) => {
+      const timeoutMs = opts?.timeoutMs;
+      const timer = timeoutMs && timeoutMs > 0
+        ? setTimeout(() => {
+            const p = this.pending.get(id);
+            if (!p) return;
+            this.pending.delete(id);
+            p.reject(new Error(`${method} timed out after ${timeoutMs}ms`));
+          }, timeoutMs)
+        : undefined;
       this.pending.set(id, {
         resolve: resolve as (v: unknown) => void,
         reject,
+        timer,
       });
       if (app.isPackaged) {
         (this.handle as UtilityProcess).postMessage(payload);
       } else {
         const child = this.handle as ChildLike;
         if (!child.stdin?.write) {
+          if (timer) clearTimeout(timer);
           this.pending.delete(id);
           reject(new Error('Worker is not running'));
           return;
@@ -331,6 +353,7 @@ export class WorkerHost {
     const p = this.pending.get(id);
     if (!p) return;
     this.pending.delete(id);
+    if (p.timer) clearTimeout(p.timer);
     if (ok) {
       p.resolve(data);
       return;
@@ -341,7 +364,10 @@ export class WorkerHost {
   }
 
   private failAllPending(err: Error): void {
-    for (const [, p] of this.pending) p.reject(err);
+    for (const [, p] of this.pending) {
+      if (p.timer) clearTimeout(p.timer);
+      p.reject(err);
+    }
     this.pending.clear();
   }
 }

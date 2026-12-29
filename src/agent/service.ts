@@ -510,6 +510,16 @@ export function buildDebugDisciplineOverride(): string {
   );
 }
 
+/**
+ * Slash commands that run an LLM/context workflow of their own and therefore
+ * keep the pre-turn warmup + proactive summary. Every other slash command is
+ * inspection/control and must skip those steps so it cannot queue behind a
+ * 5s MCP warmup or a 2-minute summary call on a resumed long session.
+ */
+const SLASH_PREFLIGHT_COMMANDS: ReadonlySet<string> = new Set([
+  'plan', 'go', 'spec', 'base', 'insight', 'revise', 'commit',
+]);
+
 export class AgentService {
   private agent: Agent | null = null;
   private initialized = false;
@@ -800,6 +810,15 @@ export class AgentService {
    *  being executed; its buffered output is appended to the per-session log
    *  file and surfaced to the UI as a collapsible card. Null for normal turns. */
   private slashTurn: { cmd: string; anchorId?: number; buf: string } | null = null;
+
+  /**
+   * Session id whose resume loaded a context above 95% of the model window.
+   * startSession() no longer awaits the compression (it gates every worker RPC
+   * through sessionReadyPromise); instead the compression runs just before
+   * the next model turn, so pure slash commands on a huge resumed session
+   * return immediately.
+   */
+  private pendingPostResumeCompress: string | null = null;
 
   /**
    * Forwarder to the shared, main-process MCP hub. Set by the worker process
@@ -4257,6 +4276,97 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     return this.agent.restoreFromBackup(backupPath);
   }
 
+  /**
+   * Pre-turn work for messages that will actually reach the model:
+   *  1. MCP cache warmup (capped at 5s) so the one-shot system prompt sees the
+   *     git tools.
+   *  2. A post-resume compression deferred by startSession().
+   *  3. Proactive progressive summary when the token delta exceeds threshold.
+   * Pure slash commands never call this — see SLASH_PREFLIGHT_COMMANDS.
+   */
+  private async runChatPreflight(): Promise<void> {
+    const agent = this.agent;
+    if (!agent) return;
+
+    // Close the first-turn race between the hub tool cache and the core's
+    // one-shot system-prompt assembly: the [Git Operations] policy block
+    // (nexus-coder, byte-static) is gated on git_commit/git_push being visible
+    // via agent.mcp.getAllTools() — which on the desktop is supplied by THIS
+    // worker's mcpToolCache, filled fire-and-forget after init(). If the
+    // first message lands before that, the gate misses and the block is
+    // silently lost for the whole session (the prompt is assembled once).
+    // A capped await here only when the cache is still empty AND the core
+    // prompt is not yet built: later turns and already-populated caches pay
+    // nothing, and a slow hub cannot stall the turn past 5s. The whole
+    // warmup is best-effort: a stub/missing context method (unit tests) or
+    // any failure must never break the turn.
+    const warmupStart = Date.now();
+    try {
+      const ctx = agent.context as unknown as { hasRealSystemPrompt?: () => boolean };
+      if (this.mcpToolCache.length === 0 && typeof ctx?.hasRealSystemPrompt === 'function' && !ctx.hasRealSystemPrompt()) {
+        await Promise.race([
+          this.refreshMcpToolCache(),
+          new Promise((r) => setTimeout(r, 5000)),
+        ]);
+      }
+    } catch { /* cache warmup must never break the turn */ }
+    const warmupMs = Date.now() - warmupStart;
+    if (warmupMs >= 250) this.onLog?.('info', `chat preflight: MCP warmup ${warmupMs}ms`);
+
+    // A resumed session whose context exceeded 95% of the window had its
+    // compression deferred out of startSession()/sessionReadyPromise. Run it
+    // now, on the first real model turn, instead of blocking slash handling.
+    await this.runPendingPostResumeCompress();
+
+    // Proactive progressive summary: compress incrementally before the LLM call
+    // when token delta since last summary exceeds the threshold. Prevents large
+    // sudden compressions and keeps context fresh across long sessions.
+    try {
+      const cw = agent.config.getContextWindow?.();
+      const ctx = agent.context;
+      if (cw && ctx) {
+        const delta = ctx.getTokenCount() - ctx.getLastSummaryTokenCount();
+        if (delta >= ctx.getSummaryThresholdTokens() && ctx.getMessages().length >= ctx.getSummaryAfterMsgs() && ctx.getSummaryCount() < 20) {
+          const started = Date.now();
+          this.onLog?.('info', `chat preflight: proactive summarize start (${delta} tokens over threshold)`);
+          try {
+            await ctx.proactiveSummarize();
+            this.onLog?.('info', `chat preflight: proactive summarize done in ${Date.now() - started}ms`);
+          } catch (e) {
+            this.onLog?.('warn', `chat preflight: proactive summarize failed after ${Date.now() - started}ms: ${(e as Error).message}`);
+          }
+        }
+      }
+    } catch { /* summary must never break the turn */ }
+  }
+
+  /**
+   * Compress a resumed over-budget context on the first turn that needs the
+   * model. The pending marker is consumed before awaiting so a failed/retried
+   * compression cannot loop.
+   */
+  private async runPendingPostResumeCompress(): Promise<void> {
+    const sid = this.pendingPostResumeCompress;
+    if (!sid) return;
+    const agent = this.agent;
+    const current = agent?.getCurrentSessionId?.();
+    this.pendingPostResumeCompress = null;
+    if (!agent || !current || current !== sid) return;
+    try {
+      const tokenCount = agent.context.getTokenCount();
+      const modelLimit = agent.config.getModelContextLimit(agent.provider?.model);
+      const msgs = agent.context.getMessages();
+      if (tokenCount > modelLimit * 0.95 && msgs.length >= 4) {
+        const started = Date.now();
+        this.onLog?.('info', `Session ${sid} resumes with ${tokenCount} tokens (>95% of ${modelLimit}); compressing before next turn…`);
+        await agent.context.compress();
+        this.onLog?.('info', `Post-resume compress done in ${Date.now() - started}ms`);
+      }
+    } catch (e) {
+      this.onLog?.('warn', `Post-resume compress failed: ${(e as Error).message}`);
+    }
+  }
+
   async chat(input: string): Promise<void> {
     if (!this.agent) throw new Error('Agent not initialized');
 
@@ -4275,55 +4385,33 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
 
     if (this.agent.isBusy()) throw new Error('Agent is busy');
 
-    // Close the first-turn race between the hub tool cache and the core's
-    // one-shot system-prompt assembly: the [Git Operations] policy block
-    // (nexus-coder, byte-static) is gated on git_commit/git_push being visible
-    // via agent.mcp.getAllTools() — which on the desktop is supplied by THIS
-    // worker's mcpToolCache, filled fire-and-forget after init(). If the
-    // first message lands before that, the gate misses and the block is
-    // silently lost for the whole session (the prompt is assembled once).
-    // A capped await here only when the cache is still empty AND the core
-    // prompt is not yet built: later turns and already-populated caches pay
-    // nothing, and a slow hub cannot stall the turn past 5s. The whole
-    // warmup is best-effort: a stub/missing context method (unit tests) or
-    // any failure must never break the turn.
-    try {
-      const ctx = this.agent.context as unknown as { hasRealSystemPrompt?: () => boolean };
-      if (this.mcpToolCache.length === 0 && typeof ctx?.hasRealSystemPrompt === 'function' && !ctx.hasRealSystemPrompt()) {
-        await Promise.race([
-          this.refreshMcpToolCache(),
-          new Promise((r) => setTimeout(r, 5000)),
-        ]);
-      }
-    } catch { /* cache warmup must never break the turn */ }
+    const trimmedInput = input.trim();
+    const isSlash = trimmedInput.startsWith('/');
+    const isClear = /^\/clear(?:\s|$)/i.test(trimmedInput);
+    const parsedSlash = isSlash ? this.parseSlash(trimmedInput) : null;
+    // Slash commands that actually enter an LLM/context workflow keep the
+    // pre-turn warmup + proactive summary. Inspection/control commands
+    // (/paths, /status, /clear, /help, /model, ...) must NOT wait on the MCP
+    // cache or a summary LLM call — on a long resumed session those ran before
+    // the slash command and made /paths look hung for tens of seconds.
+    const slashNeedsPreflight =
+      isSlash && parsedSlash !== null && SLASH_PREFLIGHT_COMMANDS.has(parsedSlash.cmd);
 
     // A fresh user send starts with a clean stop state: the flag only gates a
     // fan-out batch that is CURRENTLY executing, never the next turn.
     this.stopRequested = false;
 
-    // Proactive progressive summary: compress incrementally before the LLM call
-    // when token delta since last summary exceeds the threshold. Prevents large
-    // sudden compressions and keeps context fresh across long sessions.
-    if (this.agent) {
-      const cw = this.agent.config.getContextWindow?.();
-      const ctx = this.agent.context;
-      if (cw && ctx) {
-        const delta = ctx.getTokenCount() - ctx.getLastSummaryTokenCount();
-        if (delta >= ctx.getSummaryThresholdTokens() && ctx.getMessages().length >= ctx.getSummaryAfterMsgs() && ctx.getSummaryCount() < 20) {
-          await ctx.proactiveSummarize();
-        }
-      }
+    if (!isSlash || slashNeedsPreflight) {
+      await this.runChatPreflight();
     }
 
-    // Check if fan-out execution should be used
-    if (shouldUseFanout(input)) {
+    // Check if fan-out execution should be used (plain prompts only).
+    if (!isSlash && shouldUseFanout(input)) {
       await this.chatFanout(input);
       return;
     }
     
     // chat() resolves pending askUser with the next user input, otherwise runs a turn
-    const isSlash = input.trim().startsWith('/');
-    const isClear = /^\/clear(?:\s|$)/i.test(input.trim());
     const anchorId = (isSlash && !isClear) ? this.persistSlashInput(input) : null;
     // /clear must NOT be persisted: the clear action itself is not a meaningful
     // conversation turn, and writing it to the DB would add a stale row that a
@@ -4336,7 +4424,7 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     // which is why the /clear card keeps reappearing at the conversation tail.
     // Route /clear through the plain-text channel instead so the output renders
     // as an ordinary message and no log entry is written.
-    this.slashTurn = isSlash && !isClear ? { cmd: input.trim(), anchorId: anchorId ?? undefined, buf: '' } : null;
+    this.slashTurn = isSlash && !isClear ? { cmd: trimmedInput, anchorId: anchorId ?? undefined, buf: '' } : null;
     const bridged = await this.handleDagCommand(input);
     if (bridged) {
       this.finalizeSlashTurn();
@@ -4414,6 +4502,8 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
         // The attachment RAG store is transient by design: /clear empties it too.
         ragClear(clearedSid);
       }
+      // The context was wiped; a deferred post-resume compression is obsolete.
+      this.pendingPostResumeCompress = null;
     }
     // Plain /go is run by the core's own slash handling (its executePlan stamps
     // the session metadata.projectDir with the sandbox ~/.nexus/tasks/outputs/<name>).
@@ -5604,6 +5694,8 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
   ): Promise<string> {
     if (!this.agent) throw new Error('Agent not initialized');
     this.pendingRevise = false;
+    // A new bind invalidates any compression deferred from a previous resume.
+    this.pendingPostResumeCompress = null;
     // Desktop /new: create a derived session inside THIS worker so the core's
     // injectDerivedContext runs in-process (the inherited memory baseline stays
     // in this worker's memory, matching CLI /new exactly). The parent's memory
@@ -5629,20 +5721,22 @@ this.onLog?.('info', `Nexus core ready for reads (cwd=${process.cwd()})`);
     // DB row but performs NO compression — unlike resumeSession which summarises
     // when the transcript exceeds the context window. A bloated session tab
     // reloaded after an app restart therefore fires the "Context too large" guard
-    // on the very next LLM turn. Compress here if the freshly-loaded context
-    // already overshoots the budget, so the user can keep working without an
-    // explicit /clear.
+    // on the very next LLM turn. Compress if the freshly-loaded context already
+    // overshoots the budget, but do NOT await it here: startSession gates the
+    // worker's sessionReadyPromise, so an LLM compression would block every
+    // slash command behind it. Mark it pending and run it on the next real
+    // model turn (runChatPreflight) instead.
     if (sessionId && !name) {
       try {
         const tokenCount = this.agent.context.getTokenCount();
         const modelLimit = this.agent.config.getModelContextLimit(this.agent.provider?.model);
         const msgs = this.agent.context.getMessages();
         if (tokenCount > modelLimit * 0.95 && msgs.length >= 4) {
-          this.onLog?.('info', `Session ${sessionId} resumes with ${tokenCount} tokens (>95% of ${modelLimit}); compressing…`);
-          await this.agent.context.compress();
+          this.pendingPostResumeCompress = sessionId;
+          this.onLog?.('info', `Session ${sessionId} resumes with ${tokenCount} tokens (>95% of ${modelLimit}); deferring compression until next turn`);
         }
       } catch (e) {
-        this.onLog?.('warn', `Post-resume compress failed: ${(e as Error).message}`);
+        this.onLog?.('warn', `Post-resume compress check failed: ${(e as Error).message}`);
       }
     }
     // The core ALWAYS stamps projectDir: process.cwd() onto a freshly created

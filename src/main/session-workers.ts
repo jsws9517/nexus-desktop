@@ -742,11 +742,16 @@ export class SessionWorkers {
   }
 
   /** Route a worker method call to the session's own process. */
-  request<T = unknown>(sessionId: string, method: string, params?: Record<string, unknown>): Promise<T> {
+  request<T = unknown>(
+    sessionId: string,
+    method: string,
+    params?: Record<string, unknown>,
+    opts?: { timeoutMs?: number },
+  ): Promise<T> {
     const b = this.map.get(sessionId);
     if (!b) throw new Error(`No open session worker for ${sessionId}`);
     if (!b.worker.alive) throw new Error(`Open session worker for ${sessionId} is not running`);
-    return b.worker.request<T>(method, params);
+    return b.worker.request<T>(method, params, opts);
   }
 
   /**
